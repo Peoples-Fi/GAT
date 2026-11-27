@@ -1,0 +1,6 @@
+requests>=2.32,<3
+python-dotenv>=1.0,<2
+pydantic>=2.10,<3
+pytest>=8,<10
+solders>=0.26,<1
+streamlit>=1.40,<2
