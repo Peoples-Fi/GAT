@@ -64,6 +64,15 @@ def write_case_files(tmp_path, filter_status="REVIEW", mint=MINT):
             reasons=["Security approval from FILTER is required"],
         ),
         event(
+            "OPPORTUNITY_RANKER",
+            decision_status="WATCH",
+            decision="WATCH",
+            rank=1,
+            rank_score=68.0,
+            data_quality_score=100.0,
+            reasons=["FILTER did not approve this candidate."],
+        ),
+        event(
             "RISK",
             decision_status="BLOCKED",
             reasons=["Security approval from FILTER is required"],
@@ -138,6 +147,9 @@ def test_filter_review_bypass_replays_real_downstream_gates_and_paper(
     assert case["original_filter_decision"]["status"] == "REVIEW"
     assert case["counterfactual_filter"] == "BYPASSED_ANALYTIC_ONLY"
     assert case["counterfactual_analyst"]["security_approved"] is True
+    assert case["actual_downstream_decisions"]["OPPORTUNITY_RANKER"]["decision_status"] == "WATCH"
+    assert case["counterfactual_opportunity_ranker"]["decision"] == "TRADE_CANDIDATE"
+    assert case["counterfactual_opportunity_ranker"]["rank"] == 1
     assert case["counterfactual_risk"]["status"] == "ELIGIBLE_FOR_SIMULATION"
     assert case["counterfactual_executor"]["approved"] is True
     assert case["market_buy_and_hold"]["realized_pnl_usd"] > 0
