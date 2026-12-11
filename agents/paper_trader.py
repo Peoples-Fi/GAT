@@ -238,8 +238,12 @@ def validate_state(state):
     ):
         raise ValueError("last_policy_version inválido.")
 
-    expected_snapshot_keys = set(adaptive_policy.BASELINE_POLICY) | {
+    legacy_snapshot_keys = set(adaptive_policy.BASELINE_POLICY) | {
         "stop_loss_pct", "take_profit_pct", "max_hold_hours",
+    }
+    expected_snapshot_keys = legacy_snapshot_keys | {
+        "risk_multiplier",
+        "effective_risk_per_trade_pct",
     }
 
     for mint, position in state["positions"].items():
@@ -251,8 +255,37 @@ def validate_state(state):
             raise ValueError("policy_version de posición inválido.")
 
         snapshot = position.get("policy_snapshot")
-        if not isinstance(snapshot, dict) or set(snapshot) != expected_snapshot_keys:
+        if not isinstance(snapshot, dict):
             raise ValueError("Snapshot de política de posición inválido.")
+
+        snapshot_keys = set(snapshot)
+        if snapshot_keys == legacy_snapshot_keys:
+            # Compatibilidad con posiciones abiertas antes del multiplicador.
+            snapshot["risk_multiplier"] = 1.0
+            snapshot["effective_risk_per_trade_pct"] = snapshot[
+                "risk_per_trade_pct"
+            ]
+            position.setdefault("risk_multiplier", 1.0)
+            snapshot_keys = set(snapshot)
+
+        if snapshot_keys != expected_snapshot_keys:
+            raise ValueError("Snapshot de política de posición inválido.")
+
+        multiplier = _finite_number(snapshot.get("risk_multiplier"))
+        effective_risk = _finite_number(
+            snapshot.get("effective_risk_per_trade_pct")
+        )
+        configured_risk = _finite_number(snapshot.get("risk_per_trade_pct"))
+        if multiplier is None or not 0 < multiplier <= 1:
+            raise ValueError("Multiplicador de riesgo del snapshot inválido.")
+        if (
+            effective_risk is None
+            or configured_risk is None
+            or effective_risk <= 0
+            or effective_risk > configured_risk + 1e-9
+            or abs(effective_risk - configured_risk * multiplier) > 1e-9
+        ):
+            raise ValueError("Riesgo efectivo del snapshot inválido.")
 
         adaptive_policy.validate_policy({
             key: snapshot[key] for key in adaptive_policy.BASELINE_POLICY
