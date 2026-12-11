@@ -4,9 +4,9 @@ Signal availability is anchored to the wallet report collection timestamp,
 not historical on-chain event timestamps. This avoids look-ahead bias.
 """
 import json
-import math
+import statistics
 from collections import defaultdict
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agents import bi_simulator
@@ -291,9 +291,9 @@ def _measure_horizon(anchor, collected_at, horizon_minutes):
         "total_fees_usd": simulation["total_fees_usd"],
         "favorable_after_costs": simulation["return_pct"] > 0,
         "cost_model": {
-            "commission_rate_per_side": simulation["entry_fee_usd"] / (
-                simulation["notional_usd"]
-            ) if simulation["notional_usd"] else 0.0,
+            "commission_rate_per_side": float(
+                settings.PAPER_COMMISSION_RATE
+            ),
             "slippage_bps_per_side": float(
                 settings.PAPER_SLIPPAGE_BPS
             ),
@@ -329,8 +329,7 @@ def _aggregate_outcomes(rows):
                 sum(returns) / len(returns) if returns else None
             ),
             "median_net_return_pct": (
-                sorted(returns)[len(returns) // 2]
-                if returns else None
+                statistics.median(returns) if returns else None
             ),
         }
     return result
@@ -388,8 +387,7 @@ def _signal_aggregates(rows):
                     sum(returns) / len(returns) if returns else None
                 ),
                 "median_net_return_pct": (
-                    sorted(returns)[len(returns) // 2]
-                    if returns else None
+                    statistics.median(returns) if returns else None
                 ),
             }
         by_signal[signal_type] = {
@@ -434,9 +432,7 @@ def generate_wallet_signal_report(
     if not wallet_path.exists():
         report = {
             "schema_version": 1,
-            "generated_at": __import__("datetime").datetime.now(
-                timezone.utc
-            ).isoformat(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
             "mode": "WALLET_SIGNAL_OUTCOME_ANALYSIS_ONLY",
             "status": "MISSING_WALLET_REPORT",
             "summary": {"tokens_total": 0},
@@ -472,9 +468,7 @@ def generate_wallet_signal_report(
         if isinstance(item, dict) and isinstance(item.get("mint"), str):
             observations_by_mint[item["mint"]].append(item)
 
-    generated_at = __import__("datetime").datetime.now(
-        timezone.utc
-    ).isoformat()
+    generated_at = datetime.now(timezone.utc).isoformat()
     results = []
     seen_mints = set()
     for token in wallet_report["tokens"]:
@@ -485,7 +479,10 @@ def generate_wallet_signal_report(
             continue
         seen_mints.add(mint)
         collected_at = _parse_timestamp(
-            token.get("observed_at") or wallet_report.get("generated_at")
+            token.get("completed_at")
+            or wallet_report.get("completed_at")
+            or token.get("observed_at")
+            or wallet_report.get("generated_at")
         )
         if collected_at is None:
             results.append({
