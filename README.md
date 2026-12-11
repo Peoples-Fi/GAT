@@ -96,6 +96,16 @@ La primera versión analiza como máximo un candidato por recolección, hasta 10
 
 Un aumento positivo de saldo es un **receptor temprano candidato**, no prueba una compra DEX. El nuevo clasificador cuenta BUY/SELL solo cuando Parsed Events identifica `summary.type=swap` y los mints de entrada/salida prueban dirección; las transferencias no se cuentan como compras. El creador se identifica solo si una instrucción Pump.fun `create`/`create_v2` decodificada contiene el argumento `creator` y la cuenta `mint` exacta. Su historial escanea las instrucciones `create`/`create_v2` del programa Pump.fun (máximo 1,000 transacciones escaneadas y 20 resultados) y filtra el argumento `creator` exacto. Si el escaneo llega al límite, se declara parcial; no se confunde con historial completo. No cubre otros launchpads ni contiene resultados de market cap o PnL. El fee payer no se considera automáticamente el trader ni el creador. Grok Director puede citar el informe mediante `SMART_MONEY`; no puede cambiar FILTER, Opportunity Ranker, RISK ni la autorización de ejecución. No habilites el proveedor mientras la cuota de Helius esté agotada.
 
+### BI: validación de señales de wallets
+
+El informe `data/bi_wallet_signal_report.json` contrasta la evidencia de wallets con los precios de mercado observados posteriormente. Se refresca después de cada recolección BI de mercado cuando existe `wallet_intelligence_report.json`; esta evaluación es local, de solo lectura y no realiza consultas adicionales a Helius.
+
+La disponibilidad de la señal se ancla a `completed_at` (fin de la recolección), nunca a los antiguos `blockTime` de las transacciones. La entrada usa la última observación no vacía del mismo pool SCOUT, con antigüedad máxima de 600 segundos. Se miden 5m, 15m, 1h, 6h y 24h; el precio de salida es la primera observación posterior al horizonte y debe quedar dentro de una tolerancia de 900 segundos. Sin precio válido o seguimiento suficiente, el horizonte queda sin evaluar; no se inventan retornos.
+
+El resultado neto reutiliza el simulador BI e incluye comisión y slippage configurados en ambos lados. Los receptores tempranos y la presión neta de compras se tratan como candidatos alcistas; un falso positivo significa retorno neto menor o igual a cero. El historial del creador y la financiación compartida son señales contextuales, no predicciones alcistas. El informe compara también el baseline sin señales e indica muestras evaluadas, cobertura, tasas favorables y falsas alarmas.
+
+El informe Helius mantiene únicamente la última observación por mint. Por ello, las métricas iniciales son una muestra transversal, no una serie histórica ni una prueba causal. Ningún resultado de este módulo modifica FILTER, Opportunity Ranker, RISK, EXECUTOR o PAPER.
+
 ## Seguridad
 
 Los límites de riesgo configurados y los techos independientes de RISK prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
