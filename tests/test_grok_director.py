@@ -115,7 +115,7 @@ def proposal_payload():
         ],
         "policy_changes": [{
             "parameter": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
         "strategy_changes": [],
         "required_validation": [
@@ -237,7 +237,7 @@ def test_director_accepts_proposal_only_with_comparable_evidence(tmp_path):
     result = director.analyze(context=make_context())
 
     assert result["decision"]["action"] == "PROPOSE_POLICY"
-    assert result["proposed_policy"]["risk_per_trade_pct"] == 1.5
+    assert result["proposed_policy"]["risk_per_trade_pct"] == 0.75
     assert result["active_policy"] == BASELINE_POLICY
     assert result["policy_proposal_recorded"] is False
     assert result["policy_activated"] is False
