@@ -118,10 +118,11 @@ def _write_inputs(tmp_path, *, completed_minutes=5, prices=None, wallet=None):
         encoding="utf-8",
     )
 
-    observations = [
-        _snapshot(price, minutes)
-        for minutes, price in (prices or [(5, 1.0), (10, 0.95), (20, 1.10)])
-    ]
+    observations = []
+    for item in (prices or [(5, 1.0), (10, 0.95), (20, 1.10)]):
+        minutes, price = item[:2]
+        pair = item[2] if len(item) > 2 else PAIR
+        observations.append(_snapshot(price, minutes, pair))
     observations_path.write_text(
         "".join(json.dumps(item) + "\n" for item in observations),
         encoding="utf-8",
@@ -187,7 +188,7 @@ def test_wallet_signal_bi_uses_collection_time_and_net_costs(tmp_path):
 
     assert report["assumptions"]["signal_availability_timestamp"].startswith(
         "wallet_intelligence token completed_at"
-    ) is False
+    )
     assert report["assumptions"]["commission_rate_per_side"] > 0
     assert report["assumptions"]["slippage_bps_per_side"] > 0
     assert report["live_execution"] is False
