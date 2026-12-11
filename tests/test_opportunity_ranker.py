@@ -231,3 +231,51 @@ def test_missing_or_untimestamped_price_stays_watch():
     assert result["decision"] == "WATCH"
     assert result["security_approved"] is True
     assert result["trading_allowed"] is False
+
+
+
+def test_allowlisted_review_ranks_as_conditional_paper_candidate():
+    item = _analyst_candidate(
+        "ConditionalMint123",
+        filter_status="REVIEW",
+        security_approved=False,
+        security_conditional=True,
+        security_assessment={
+            "severity": "ELEVATED",
+            "verification_complete": True,
+            "conditional_eligible": True,
+            "critical_findings": [],
+            "elevated_findings": ["RugCheck moderate risk score: 25"],
+            "verification_gaps": [],
+        },
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "TRADE_CANDIDATE"
+    assert result["security_approved"] is False
+    assert result["security_conditional"] is True
+    assert result["security_classification"] == "ELEVATED"
+    assert result["trading_allowed"] is False
+    assert result["simulation_allowed"] is False
+    assert result["rank_score"] < 85.6
+
+
+def test_unrecognized_elevated_warning_stays_watch():
+    item = _analyst_candidate(
+        "UnlistedWarningMint123",
+        filter_status="REVIEW",
+        security_approved=False,
+        security_conditional=False,
+        security_assessment={
+            "severity": "ELEVATED",
+            "verification_complete": True,
+            "conditional_eligible": False,
+            "critical_findings": [],
+            "elevated_findings": ["Creator history: suspicious prior launches"],
+            "verification_gaps": [],
+        },
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "WATCH"
+    assert result["security_conditional"] is False
