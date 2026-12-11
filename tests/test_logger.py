@@ -83,7 +83,7 @@ def test_main_appends_history(tmp_path, monkeypatch):
 
     result = json.loads(entries[0])
     assert result["live_trading_enabled"] is False
-    assert len(result["agents"]) == 6
+    assert len(result["agents"]) == 7
 
 
 def test_create_log_entry_includes_cycle_context():
