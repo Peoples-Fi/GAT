@@ -376,6 +376,8 @@ LP_VERIFIER_TIMEOUT = 20
 # ============================================================
 
 SCOUT_INPUT = DATA_DIR / "scout_candidates.json"
+SCOUT_WATCHLIST_OUTPUT = DATA_DIR / "scout_watchlist.json"
+OPPORTUNITY_RANKER_OUTPUT = DATA_DIR / "opportunity_rankings.json"
 FILTER_OUTPUT = DATA_DIR / "filter_results.json"
 ANALYST_INPUT = FILTER_OUTPUT
 ANALYST_OUTPUT = DATA_DIR / "analyst_results.json"
