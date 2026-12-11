@@ -1,0 +1,302 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agents import bi_wallet_intelligence
+
+
+MINT = "So11111111111111111111111111111111111111112"
+WALLET_A = "11111111111111111111111111111111"
+WALLET_B = "Vote111111111111111111111111111111111111111"
+FUNDER = "SysvarRent111111111111111111111111111111111"
+START = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+PAIR = "TEST_PAIR"
+
+
+def _stamp(minutes):
+    return (START + timedelta(minutes=minutes)).isoformat()
+
+
+def _snapshot(price, minutes, pair=PAIR):
+    return {
+        "mint": MINT,
+        "pair_address": pair,
+        "price_usd": price,
+        "observed_at": _stamp(minutes),
+        "source": "test",
+    }
+
+
+def _write_inputs(tmp_path, *, completed_minutes=5, prices=None, wallet=None):
+    wallet_path = tmp_path / "wallet_intelligence_report.json"
+    history_path = tmp_path / "scout_history.json"
+    observations_path = tmp_path / "market_observations.jsonl"
+    output_path = tmp_path / "bi_wallet_signal_report.json"
+
+    completed_at = _stamp(completed_minutes)
+    wallet_token = wallet or {
+        "mint": MINT,
+        "symbol": "TEST",
+        "status": "COMPLETED",
+        "observed_at": completed_at,
+        "completed_at": completed_at,
+        "coverage": {
+            "transaction_history": "RETURNED",
+            "dex_swaps": "AVAILABLE",
+            "creator_history": "AVAILABLE",
+        },
+        "early_wallets": [
+            {
+                "wallet": WALLET_A,
+                "first_observed_at": _stamp(1),
+                "signature": "early-a",
+            },
+            {
+                "wallet": WALLET_B,
+                "first_observed_at": _stamp(2),
+                "signature": "early-b",
+            },
+        ],
+        "dex_swaps": {
+            "status": "AVAILABLE",
+            "transactions": [
+                {
+                    "signature": "buy-before",
+                    "block_time": _stamp(3),
+                    "direction": "BUY",
+                    "trader_wallet": WALLET_A,
+                },
+                {
+                    "signature": "sell-after",
+                    "block_time": _stamp(6),
+                    "direction": "SELL",
+                    "trader_wallet": WALLET_B,
+                },
+            ],
+        },
+        "creator_history": {
+            "status": "AVAILABLE",
+            "launches": [
+                {
+                    "mint": WALLET_A,
+                    "created_at": (START - timedelta(days=1)).isoformat(),
+                },
+                {
+                    "mint": MINT,
+                    "created_at": _stamp(1),
+                },
+            ],
+        },
+        "shared_funders": [
+            {
+                "funder": FUNDER,
+                "wallets": [WALLET_A, WALLET_B],
+                "wallet_count": 2,
+            },
+        ],
+    }
+    wallet_path.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "generated_at": completed_at,
+            "completed_at": completed_at,
+            "tokens": [wallet_token],
+        }),
+        encoding="utf-8",
+    )
+    history_path.write_text(
+        json.dumps({
+            MINT: {
+                "first_market_price_usd": 1.0,
+                "first_market_observation_at": _stamp(0),
+                "first_market_pair_address": PAIR,
+                "first_market_source": "dexscreener",
+                "symbol": "TEST",
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    observations = [
+        _snapshot(price, minutes)
+        for minutes, price in (prices or [(5, 1.0), (10, 0.95), (20, 1.10)])
+    ]
+    observations_path.write_text(
+        "".join(json.dumps(item) + "\n" for item in observations),
+        encoding="utf-8",
+    )
+    return wallet_path, history_path, observations_path, output_path
+
+
+def _generate(paths):
+    return bi_wallet_intelligence.generate_wallet_signal_report(
+        wallet_report_path=paths[0],
+        history_path=paths[1],
+        observations_path=paths[2],
+        ohlcv_path=paths[2].parent / "missing_ohlcv.jsonl",
+        output_path=paths[3],
+    )
+
+
+def test_wallet_signal_bi_uses_collection_time_and_net_costs(tmp_path):
+    paths = _write_inputs(tmp_path)
+    report = _generate(paths)
+
+    token = report["tokens"][0]
+    assert token["market_anchor"]["status"] == "AVAILABLE"
+    assert token["market_anchor"]["observed_at"] == _stamp(5)
+    assert token["market_anchor"]["price_usd"] == 1.0
+
+    signal_types = {item["type"] for item in token["signals"]}
+    assert signal_types == {
+        "EARLY_TOKEN_BALANCE_INCREASE",
+        "PARSED_DEX_NET_BUY_PRESSURE",
+        "CREATOR_PRIOR_PUMPFUN_LAUNCHES",
+        "SHARED_INCOMING_SOL_FUNDER",
+    }
+
+    dex_signal = next(
+        item for item in token["signals"]
+        if item["type"] == "PARSED_DEX_NET_BUY_PRESSURE"
+    )
+    assert dex_signal["buy_count"] == 1
+    assert dex_signal["sell_count"] == 0
+
+    five_minute = token["outcomes"]["5m"]
+    assert five_minute["status"] == "SIMULATED"
+    assert five_minute["exit_observed_at"] == _stamp(10)
+    assert five_minute["gross_price_change_pct"] < 0
+    assert five_minute["net_return_pct"] < five_minute["gross_price_change_pct"]
+    assert five_minute["total_fees_usd"] > 0
+    assert five_minute["live_execution"] is False
+    assert five_minute["orders_submitted"] == 0
+
+    fifteen_minute = token["outcomes"]["15m"]
+    assert fifteen_minute["status"] == "SIMULATED"
+    assert fifteen_minute["exit_observed_at"] == _stamp(20)
+    assert fifteen_minute["net_return_pct"] > 0
+
+    early_summary = report["by_signal"]["EARLY_TOKEN_BALANCE_INCREASE"]
+    assert early_summary["direction"] == "BULLISH_CANDIDATE"
+    assert early_summary["horizons"]["5m"]["false_positives"] == 1
+    assert early_summary["horizons"]["15m"]["false_positives"] == 0
+
+    creator_summary = report["by_signal"]["CREATOR_PRIOR_PUMPFUN_LAUNCHES"]
+    assert creator_summary["horizons"]["5m"]["false_positives"] is None
+
+    assert report["assumptions"]["signal_availability_timestamp"].startswith(
+        "wallet_intelligence token completed_at"
+    ) is False
+    assert report["assumptions"]["commission_rate_per_side"] > 0
+    assert report["assumptions"]["slippage_bps_per_side"] > 0
+    assert report["live_execution"] is False
+    assert report["orders_submitted"] == 0
+
+    saved = json.loads(paths[3].read_text(encoding="utf-8"))
+    assert saved["summary"]["tokens_total"] == 1
+
+
+def test_wallet_signal_bi_marks_stale_market_anchor_without_fabricating_returns(
+    tmp_path,
+):
+    paths = _write_inputs(
+        tmp_path,
+        completed_minutes=20,
+        prices=[(5, 1.0)],
+    )
+    report = _generate(paths)
+    token = report["tokens"][0]
+
+    assert token["market_anchor"]["status"] == (
+        "STALE_MARKET_PRICE_AT_SIGNAL_TIME"
+    )
+    assert token["outcomes"]["5m"]["status"] == (
+        "STALE_MARKET_PRICE_AT_SIGNAL_TIME"
+    )
+    assert token["outcomes"]["24h"]["status"] == (
+        "STALE_MARKET_PRICE_AT_SIGNAL_TIME"
+    )
+
+
+def test_wallet_signal_bi_ignores_other_pool_prices(tmp_path):
+    paths = _write_inputs(
+        tmp_path,
+        prices=[
+            (5, 1.0, PAIR),
+            (10, 9.0, "OTHER_POOL"),
+            (20, 10.0, "OTHER_POOL"),
+        ],
+    )
+    report = _generate(paths)
+    token = report["tokens"][0]
+
+    assert token["market_anchor"]["status"] == "AVAILABLE"
+    assert token["outcomes"]["5m"]["status"] == (
+        "INSUFFICIENT_FOLLOWUP_DATA"
+    )
+
+
+def test_wallet_signal_bi_does_not_treat_old_chain_events_as_available_early(
+    tmp_path,
+):
+    paths = _write_inputs(tmp_path)
+    wallet_data = json.loads(paths[0].read_text(encoding="utf-8"))
+    wallet_data["tokens"][0]["early_wallets"].append({
+        "wallet": "Stake11111111111111111111111111111111111111",
+        "first_observed_at": _stamp(99),
+    })
+    wallet_data["tokens"][0]["dex_swaps"]["transactions"].append({
+        "signature": "future-buy",
+        "block_time": _stamp(99),
+        "direction": "BUY",
+        "trader_wallet": WALLET_B,
+    })
+    paths[0].write_text(json.dumps(wallet_data), encoding="utf-8")
+
+    report = _generate(paths)
+    token = report["tokens"][0]
+    early = next(
+        item for item in token["signals"]
+        if item["type"] == "EARLY_TOKEN_BALANCE_INCREASE"
+    )
+    dex = next(
+        item for item in token["signals"]
+        if item["type"] == "PARSED_DEX_NET_BUY_PRESSURE"
+    )
+    assert early["wallet_count"] == 2
+    assert dex["buy_count"] == 1
+
+
+def test_wallet_signal_bi_reports_missing_market_anchor(tmp_path):
+    paths = _write_inputs(tmp_path)
+    history = json.loads(paths[1].read_text(encoding="utf-8"))
+    history[MINT]["first_market_price_usd"] = None
+    paths[1].write_text(json.dumps(history), encoding="utf-8")
+
+    report = _generate(paths)
+    token = report["tokens"][0]
+    assert token["market_anchor"]["status"] == "MISSING_FIRST_MARKET_PRICE"
+    assert all(
+        outcome["status"] == "MISSING_FIRST_MARKET_PRICE"
+        for outcome in token["outcomes"].values()
+    )
+
+
+def test_wallet_signal_bi_handles_missing_wallet_report(tmp_path):
+    report = bi_wallet_intelligence.generate_wallet_signal_report(
+        wallet_report_path=tmp_path / "absent.json",
+        history_path=tmp_path / "history.json",
+        observations_path=tmp_path / "observations.jsonl",
+        ohlcv_path=tmp_path / "ohlcv.jsonl",
+        output_path=tmp_path / "report.json",
+    )
+    assert report["status"] == "MISSING_WALLET_REPORT"
+    assert report["tokens"] == []
+
+
+def test_wallet_signal_bi_rejects_invalid_wallet_report_schema(tmp_path):
+    paths = _write_inputs(tmp_path)
+    paths[0].write_text(json.dumps({"schema_version": 2, "tokens": []}))
+    with pytest.raises(ValueError, match="schema is invalid"):
+        _generate(paths)
