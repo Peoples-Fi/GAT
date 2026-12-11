@@ -719,6 +719,7 @@ def test_run_service_wallet_worker_is_non_blocking(monkeypatch):
     monkeypatch.setattr(main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid")
     monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
     monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", True)
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", False)
     monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(main.wallet_intelligence, "collect_pending_wallet_intelligence", collect)
     monkeypatch.setattr(main, "main", fake_pipeline)
@@ -743,6 +744,7 @@ def test_run_service_does_not_start_wallet_worker_when_disabled(monkeypatch):
     monkeypatch.setattr(main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid")
     monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
     monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", False)
     monkeypatch.setattr(
         main.wallet_intelligence, "collect_pending_wallet_intelligence",
         lambda: calls.append(True),

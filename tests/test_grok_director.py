@@ -303,7 +303,7 @@ def test_director_accepts_smart_money_provenance_from_wallet_report(tmp_path):
     )
     result = director.analyze(context=make_context())
     assert result["decision"]["action"] == "NO_CHANGE"
-    assert result["evidence_status"][0]["source_role"] == (
+    assert result["evidence_validation"][0]["source_role"] == (
         "ONCHAIN_WALLET_INTELLIGENCE"
     )
 
