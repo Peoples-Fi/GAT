@@ -180,3 +180,54 @@ def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
         "ApprovedMint123",
         "WatchMint123",
     ]
+
+
+
+def test_passed_filter_with_incomplete_security_assessment_stays_watch():
+    item = _analyst_candidate(
+        "UnverifiedMint123",
+        security_assessment={
+            "severity": "UNVERIFIED",
+            "verification_complete": False,
+            "verification_gaps": ["RPC holder information unavailable"],
+        },
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "WATCH"
+    assert result["security_approved"] is False
+    assert result["security_classification"] == "UNVERIFIED"
+
+
+def test_passed_filter_with_critical_assessment_is_rejected():
+    item = _analyst_candidate(
+        "CriticalMint123",
+        security_assessment={
+            "severity": "CRITICAL",
+            "verification_complete": True,
+            "critical_findings": ["Active mint authority"],
+        },
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "REJECT"
+    assert result["security_approved"] is False
+
+
+def test_missing_or_untimestamped_price_stays_watch():
+    item = _analyst_candidate(
+        "StaleQuoteMint123",
+        market_data={
+            "price_usd": None,
+            "price_observed_at": None,
+            "liquidity": 50000,
+            "volume_1h": 60000,
+            "market_cap": 150000,
+            "age_hours": 5.0,
+        },
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "WATCH"
+    assert result["security_approved"] is True
+    assert result["trading_allowed"] is False
