@@ -16,6 +16,11 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         )
 
     monkeypatch.setattr(
+        main.opportunity_ranker,
+        "main",
+        lambda: calls.append("opportunity_ranker"),
+    )
+    monkeypatch.setattr(
         main.logger,
         "main",
         lambda *args, **kwargs: calls.append("logger"),
@@ -30,6 +35,7 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "risk",
         "executor",
         "paper_trader",
+        "opportunity_ranker",
         "logger",
     ]
 
