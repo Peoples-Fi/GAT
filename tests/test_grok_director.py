@@ -227,6 +227,11 @@ def test_director_uses_structured_output_and_store_false(tmp_path):
     assert call["response_format"]["type"] == "json_schema"
     assert call["response_format"]["name"] == "gat_director_decision"
     assert "no inventes" in call["instructions"].lower()
+    assert "MÓDULO GAT: risk_controller" in call["instructions"]
+    assert "MÓDULO GAT: strategy_lab" in call["instructions"]
+    assert "MÓDULO GAT: wallet_intelligence" in call["instructions"]
+    assert "no altera el estado filter" in call["instructions"].lower()
+    assert "no cambies la estrategia activa" in call["instructions"].lower()
 
 
 def test_director_accepts_proposal_only_with_comparable_evidence(tmp_path):
