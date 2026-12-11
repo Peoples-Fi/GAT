@@ -364,7 +364,7 @@ def test_wallet_signal_bi_persists_and_updates_repeated_mint_samples(
         _snapshot(1.20, 35),
     ]
     paths[2].write_text(
-        "".join(json.dumps(item) + "\\n" for item in observations),
+        "".join(json.dumps(item) + "\n" for item in observations),
         encoding="utf-8",
     )
 
