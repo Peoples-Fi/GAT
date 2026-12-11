@@ -563,6 +563,11 @@ def _close_position(state, mint, price, reason, now):
         ),
         "exit_reason": reason,
         "policy_version": position["policy_version"],
+        "risk_multiplier": position.get("risk_multiplier", 1.0),
+        "effective_risk_per_trade_pct": position["policy_snapshot"].get(
+            "effective_risk_per_trade_pct",
+            position["policy_snapshot"].get("risk_per_trade_pct"),
+        ),
         "policy_snapshot": copy.deepcopy(position["policy_snapshot"]),
         "live_execution": False,
         "order_submitted": False,
@@ -747,6 +752,24 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
             block("EXECUTOR_APPROVAL_REQUIRED")
             continue
 
+        raw_risk_multiplier = candidate.get("risk_multiplier", 1.0)
+        if isinstance(raw_risk_multiplier, bool):
+            block("INVALID_RISK_MULTIPLIER")
+            continue
+        try:
+            risk_multiplier = float(raw_risk_multiplier)
+        except (TypeError, ValueError):
+            block("INVALID_RISK_MULTIPLIER")
+            continue
+
+        if (
+            not math.isfinite(risk_multiplier)
+            or risk_multiplier <= 0
+            or risk_multiplier > 1.0
+        ):
+            block("INVALID_RISK_MULTIPLIER")
+            continue
+
         quote = fresh_quotes.get(mint)
 
         if quote is None:
@@ -794,7 +817,10 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
             max_exposure - account["market_exposure_usd"],
         )
 
-        risk_budget = equity * active_policy["risk_per_trade_pct"] / 100.0
+        effective_risk_per_trade_pct = (
+            active_policy["risk_per_trade_pct"] * risk_multiplier
+        )
+        risk_budget = equity * effective_risk_per_trade_pct / 100.0
 
         notional_by_risk = risk_budget / stop_loss_fraction
         notional_by_cash = account["cash_balance"] / (1.0 + fee)
@@ -825,6 +851,8 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
 
         policy_snapshot = {
             **copy.deepcopy(active_policy),
+            "risk_multiplier": risk_multiplier,
+            "effective_risk_per_trade_pct": effective_risk_per_trade_pct,
             "stop_loss_pct": STOP_LOSS_PCT,
             "take_profit_pct": TAKE_PROFIT_PCT,
             "max_hold_hours": MAX_HOLD_HOURS,
@@ -847,6 +875,8 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
             "entry_fee_usd": entry_fee,
             "cost_basis_usd": cost_basis,
             "risk_budget_usd": risk_budget,
+            "risk_multiplier": risk_multiplier,
+            "effective_risk_per_trade_pct": effective_risk_per_trade_pct,
             "estimated_stop_loss_usd": (
                 notional * stop_loss_fraction
             ),
@@ -874,6 +904,8 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
             "entry_fill_price": entry_fill,
             "entry_fee_usd": entry_fee,
             "risk_budget_usd": risk_budget,
+            "risk_multiplier": risk_multiplier,
+            "effective_risk_per_trade_pct": effective_risk_per_trade_pct,
             "estimated_stop_loss_usd": (
                 position["estimated_stop_loss_usd"]
             ),
