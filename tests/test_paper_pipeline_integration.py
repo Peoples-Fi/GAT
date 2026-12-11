@@ -322,6 +322,9 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
     monkeypatch.setattr(scout, "SCOUT_HISTORY_FILE", history_scout)
     monkeypatch.setattr(scout, "SCOUT_OUTPUT_FILE", scout_file)
     monkeypatch.setattr(
+        scout, "SCOUT_WATCHLIST_FILE", tmp_path / "scout_watchlist.json"
+    )
+    monkeypatch.setattr(
         scout,
         "SCOUT_MARKET_OBSERVATIONS_FILE",
         tmp_path / "market_observations.jsonl",
