@@ -585,7 +585,7 @@ def test_existing_position_keeps_original_policy_snapshot_after_change():
 
     proposal = adaptive_policy.propose_policy(
         paper_trader.POLICY_FILE,
-        {"risk_per_trade_pct": 1.5},
+        {"risk_per_trade_pct": 0.75},
         "Nueva versión para entradas futuras",
     )
     adaptive_policy.activate_policy(
@@ -606,7 +606,7 @@ def test_existing_position_keeps_original_policy_snapshot_after_change():
     assert state["positions"]["MintA"]["policy_version"] == 0
     assert state["positions"]["MintA"]["policy_snapshot"] == original_snapshot
     assert state["positions"]["MintB"]["policy_version"] == 1
-    assert state["positions"]["MintB"]["policy_snapshot"]["risk_per_trade_pct"] == 1.5
+    assert state["positions"]["MintB"]["policy_snapshot"]["risk_per_trade_pct"] == 0.75
 
 
 def test_policy_controls_exposure_and_position_count():
