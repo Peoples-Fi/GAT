@@ -73,14 +73,22 @@ def _wallet_features(token, collected_at):
         if not isinstance(item, dict):
             continue
         observed_at = _parse_timestamp(item.get("first_observed_at"))
-        if observed_at is not None and observed_at <= collected_at:
+        wallet = item.get("wallet")
+        if (
+            observed_at is not None
+            and observed_at <= collected_at
+            and isinstance(wallet, str)
+            and wallet.strip()
+        ):
             valid_early.append(item)
 
     if valid_early:
         features.append({
             "type": "EARLY_TOKEN_BALANCE_INCREASE",
             "direction": SIGNAL_DIRECTIONS["EARLY_TOKEN_BALANCE_INCREASE"],
-            "wallet_count": len({item.get("wallet") for item in valid_early}),
+            "wallet_count": len({
+                item["wallet"] for item in valid_early
+            }),
             "evidence_basis": "POSITIVE_TOKEN_BALANCE_DELTA",
             "interpretation": (
                 "Early token recipients; these may be transfers and are not "
@@ -128,6 +136,7 @@ def _wallet_features(token, collected_at):
                 if isinstance(item.get("trader_wallet"), str)
             }),
             "sampled_swap_count": len(swaps),
+            "metric_basis": "TRANSACTION_COUNT_NOT_TOKEN_VOLUME",
             "source_status": dex.get("status", "UNKNOWN"),
             "evidence_basis": "PARSED_SWAP_INPUT_OUTPUT_MINTS",
             "interpretation": (
@@ -144,7 +153,13 @@ def _wallet_features(token, collected_at):
     valid_launches = []
     mint = token.get("mint")
     for item in launches if isinstance(launches, list) else []:
-        if not isinstance(item, dict) or item.get("mint") == mint:
+        launch_mint = item.get("mint") if isinstance(item, dict) else None
+        if (
+            not isinstance(item, dict)
+            or not isinstance(launch_mint, str)
+            or not launch_mint.strip()
+            or launch_mint == mint
+        ):
             continue
         created_at = _parse_timestamp(item.get("created_at"))
         if created_at is not None and created_at <= collected_at:
@@ -154,7 +169,7 @@ def _wallet_features(token, collected_at):
             "type": "CREATOR_PRIOR_PUMPFUN_LAUNCHES",
             "direction": SIGNAL_DIRECTIONS["CREATOR_PRIOR_PUMPFUN_LAUNCHES"],
             "prior_launches_observed": len({
-                item.get("mint") for item in valid_launches
+                item["mint"] for item in valid_launches
             }),
             "source_status": creator_history.get("status", "UNKNOWN"),
             "evidence_basis": (
