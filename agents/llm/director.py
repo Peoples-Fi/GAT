@@ -26,6 +26,7 @@ from agents.llm.decision_journal import (
     append_decision,
 )
 from agents.llm.xai_client import XAIResponsesClient
+from agents.llm.prompt_library import compose_prompts
 
 
 class GrokDirectorError(RuntimeError):
@@ -82,6 +83,18 @@ propuesta.
 10. Una propuesta estratégica es un challenger pendiente. No afirmes que está
     activa ni que fue validada si no existen resultados verificables.
 """.strip()
+
+
+def build_system_instructions():
+    """Combine the GAT contract with local, attributed research prompts."""
+    return SYSTEM_INSTRUCTIONS + "\\n\\n" + compose_prompts(
+        "market_analyst",
+        "token_safety",
+        "wallet_intelligence",
+        "risk_controller",
+        "strategy_lab",
+        "paper_review",
+    )
 
 
 def _parse_datetime(value):
@@ -471,7 +484,7 @@ class GrokDirector:
 
         response = self.client.create_response(
             input=request_text,
-            instructions=SYSTEM_INSTRUCTIONS,
+            instructions=build_system_instructions(),
             response_format=director_response_format(),
             store=False,
         )
