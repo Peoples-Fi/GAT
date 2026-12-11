@@ -376,6 +376,80 @@ def test_wallet_intelligence_is_included_as_sanitized_evidence(tmp_path):
                 ],
                 "wallet_count": 2,
             }],
+            "creator": {
+                "address": "CreatorWallet1111111111111111111111111111",
+                "status": "IDENTIFIED",
+                "instruction": "create_v2",
+                "program_id": "PumpFunProgram",
+                "signature": "CreatorSignature",
+                "created_at": NOW.isoformat(),
+                "fee_payer": "FeePayer11111111111111111111111111111111",
+                "evidence_basis": "HELIUS_PARSED_PUMPFUN_CREATE_ARGUMENT",
+                "private_key": "NEVER_FORWARD_THIS",
+            },
+            "creator_history": {
+                "creator": "CreatorWallet1111111111111111111111111111",
+                "status": "AVAILABLE",
+                "history_scope": "PUMPFUN_CREATE_AND_CREATE_V2_ONLY",
+                "launches_returned": 1,
+                "launches_last_24h": 1,
+                "launches_last_7d": 1,
+                "launches_last_30d": 1,
+                "earliest_launch": NOW.isoformat(),
+                "latest_launch": NOW.isoformat(),
+                "median_launch_interval_hours": None,
+                "coverage": {
+                    "stopped_on": "windowEnd",
+                    "scanned_transactions": 10,
+                    "matched_transactions": 1,
+                    "pagination_pending": False,
+                    "complete_for_scanned_scope": True,
+                    "credits_charged": 11,
+                },
+                "launches": [{
+                    "mint": "PriorMint11111111111111111111111111111111",
+                    "created_at": NOW.isoformat(),
+                    "signature": "PriorLaunchSignature",
+                    "instruction": "create_v2",
+                    "program_id": "PumpFunProgram",
+                    "evidence_basis": "HELIUS_PARSED_PUMPFUN_CREATE_ARGUMENT",
+                }],
+                "limitations": ["Only Pump.fun launches are covered."],
+            },
+            "dex_swaps": {
+                "status": "AVAILABLE",
+                "buys": 1,
+                "sells": 1,
+                "round_trip_or_complex": 0,
+                "unique_signer_wallets": 1,
+                "fee_payers": 1,
+                "first_observed_swap": NOW.isoformat(),
+                "last_observed_swap": NOW.isoformat(),
+                "coverage": {
+                    "stopped_on": "windowEnd",
+                    "scanned_transactions": 20,
+                    "matched_transactions": 2,
+                    "pagination_pending": False,
+                    "complete_for_scanned_scope": True,
+                    "credits_charged": 11,
+                },
+                "transactions": [{
+                    "signature": "SwapSignature",
+                    "block_time": NOW.isoformat(),
+                    "direction": "BUY",
+                    "protocol": "jupiter",
+                    "trader_wallet": "EarlyWallet111111111111111111111111111111",
+                    "fee_payer": "FeePayer11111111111111111111111111111111",
+                    "input_mint": "So11111111111111111111111111111111111111112",
+                    "input_amount": "1000",
+                    "output_mint": "MintA",
+                    "output_amount": "2000",
+                    "description": "decoded swap",
+                    "evidence_basis": "HELIUS_PARSED_SWAP_INPUT_OUTPUT_MINTS",
+                    "secret": "NEVER_FORWARD_THIS",
+                }],
+                "limitations": ["Transfers are not counted as swaps."],
+            },
             "coverage": {
                 "transaction_history": "RETURNED",
                 "funding_history": "COMPLETE_FOR_SELECTED_WALLETS",
@@ -392,9 +466,18 @@ def test_wallet_intelligence_is_included_as_sanitized_evidence(tmp_path):
     assert evidence["provider"] == "HELIUS"
     assert evidence["summary"]["early_wallet_candidates"] == 1
     assert evidence["tokens"][0]["shared_funders"][0]["wallet_count"] == 2
+    assert evidence["tokens"][0]["creator"]["address"] == (
+        "CreatorWallet1111111111111111111111111111"
+    )
+    assert evidence["tokens"][0]["creator_history"]["launches_returned"] == 1
+    assert evidence["tokens"][0]["dex_swaps"]["buys"] == 1
+    assert evidence["summary"]["dex_sells"] == 1
+    assert evidence["summary"]["creators_identified"] == 1
     encoded = context_to_json(context)
     assert "NEVER_FORWARD_THIS" not in encoded
     assert str(data) not in encoded
+    assert "secret" not in encoded
+    assert "private_key" not in encoded
 
 
 def test_stale_wallet_intelligence_is_historical_only(tmp_path):

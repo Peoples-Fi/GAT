@@ -135,7 +135,10 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
         wallet.settings, "WALLET_INTELLIGENCE_RPC_URL",
         "https://mainnet.helius-rpc.com/?api-key=redacted",
     )
-    monkeypatch.setattr(wallet.settings, "WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE", 6)
+    monkeypatch.setattr(wallet.settings, "WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE", 9)
+    monkeypatch.setattr(
+        wallet.settings, "WALLET_INTELLIGENCE_PARSED_SCAN_MAX_TRANSACTIONS", 1000
+    )
     monkeypatch.setattr(wallet.settings, "WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY", 150)
     monkeypatch.setattr(wallet.settings, "WALLET_INTELLIGENCE_MAX_TRANSACTIONS", 100)
     monkeypatch.setattr(wallet.settings, "WALLET_INTELLIGENCE_MAX_EARLY_WALLETS", 5)
@@ -148,8 +151,32 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
     calls = []
 
     def fake_post(url, json, **kwargs):
-        calls.append(json["method"])
-        if json["method"] == "getTransactionsForAddress":
+        if "/v1/parsed-events/scan" in url:
+            match = json.get("match", {})
+            calls.append(("parsed_scan", json.get("address")))
+            if "mints" in match:
+                data = [parsed_result(timestamp=stamp)]
+            elif json.get("address") == MINT:
+                data = [pumpfun_create_event(MINT, FUNDER, stamp - 100, "creator")]
+            else:
+                data = [
+                    pumpfun_create_event(
+                        WALLET_B, FUNDER, stamp - 10_000, "prior-launch"
+                    )
+                ]
+            return FakeResponse({
+                "data": data,
+                "scan": {
+                    "stoppedOn": "windowEnd",
+                    "scannedTransactions": 300,
+                    "matchedTransactions": len(data),
+                    "creditsCharged": 11,
+                },
+            })
+
+        method = json["method"]
+        calls.append((method, json["params"][0]))
+        if method == "getTransactionsForAddress":
             return FakeResponse({"result": [
                 tx("first-a", stamp - 300, WALLET_A),
                 tx("first-b", stamp - 200, WALLET_B),
@@ -168,19 +195,30 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
         now=now,
     )
     assert result["status"] == "COMPLETED"
-    assert result["requests_used"] == 3
-    assert result["credits_estimated"] == 120
+    assert result["requests_used"] == 6
+    assert result["credits_estimated"] == 63
     assert result["shared_funder_signals"] == 1
-    assert calls == [
+    assert result["dex_buys"] == 1
+    assert result["dex_sells"] == 0
+    assert result["creator_status"] == "IDENTIFIED"
+    assert result["creator_launches"] == 1
+    assert [item[0] for item in calls] == [
         "getTransactionsForAddress",
         "getTransfersByAddress",
         "getTransfersByAddress",
+        "parsed_scan",
+        "parsed_scan",
+        "parsed_scan",
     ]
 
     budget = json.loads(budget_path.read_text(encoding="utf-8"))
-    assert budget["credits_used"] == 120
+    assert budget["credits_used"] == 63
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["tokens"][0]["shared_funders"][0]["wallet_count"] == 2
+    saved = report["tokens"][0]
+    assert saved["shared_funders"][0]["wallet_count"] == 2
+    assert saved["dex_swaps"]["buys"] == 1
+    assert saved["creator"]["address"] == FUNDER
+    assert saved["creator_history"]["launches_returned"] == 1
 
     cached = wallet.collect_pending_wallet_intelligence(
         rankings_path=ranking_path,
@@ -190,7 +228,7 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
         now=now,
     )
     assert cached["status"] == "CACHED"
-    assert len(calls) == 3
+    assert len(calls) == 6
 
 
 
