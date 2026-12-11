@@ -217,3 +217,54 @@ def test_incomplete_security_assessment_blocks_even_if_filter_passed():
         )
     )
     assert result["simulation_allowed"] is False
+
+
+
+def test_allowlisted_review_is_simulation_eligible_at_half_risk():
+    result = risk.evaluate_candidate(
+        make_candidate(
+            filter_status="REVIEW",
+            security_approved=False,
+            security_conditional=True,
+            decision="TRADE_CANDIDATE",
+            security_assessment={
+                "severity": "ELEVATED",
+                "verification_complete": True,
+                "conditional_eligible": True,
+                "critical_findings": [],
+                "elevated_findings": ["RugCheck moderate risk score: 25"],
+                "verification_gaps": [],
+            },
+        )
+    )
+
+    assert result["risk_status"] == "ELIGIBLE_FOR_SIMULATION"
+    assert result["simulation_allowed"] is True
+    assert result["security_approved"] is False
+    assert result["security_conditional"] is True
+    assert result["risk_multiplier"] == 0.5
+    assert result["effective_risk_per_trade_pct"] == 0.5
+    assert result["risk_budget_usd"] == 0.2
+    assert result["trading_allowed"] is False
+
+
+def test_conditional_flag_without_allowlisted_assessment_is_blocked():
+    result = risk.evaluate_candidate(
+        make_candidate(
+            filter_status="REVIEW",
+            security_approved=False,
+            security_conditional=True,
+            decision="TRADE_CANDIDATE",
+            security_assessment={
+                "severity": "ELEVATED",
+                "verification_complete": False,
+                "conditional_eligible": False,
+                "critical_findings": [],
+                "elevated_findings": ["RugCheck moderate risk score: 25"],
+                "verification_gaps": ["RPC data unavailable"],
+            },
+        )
+    )
+
+    assert result["risk_status"] == "BLOCKED"
+    assert result["simulation_allowed"] is False
