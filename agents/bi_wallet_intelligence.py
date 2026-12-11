@@ -418,7 +418,10 @@ def _signal_aggregates(rows):
             }
         by_signal[signal_type] = {
             "direction": direction,
-            "tokens_with_signal": len(matching),
+            "evaluation_samples_with_signal": len(matching),
+            "unique_mints_with_signal": len({
+                row["mint"] for row, _ in matching
+            }),
             "horizons": horizons,
         }
     return by_signal
@@ -560,7 +563,7 @@ def _atomic_write_jsonl(path, records):
                 allow_nan=False,
                 separators=(",", ":"),
             ))
-            stream.write("\\n")
+            stream.write("\n")
         stream.flush()
     temporary.replace(output)
 
