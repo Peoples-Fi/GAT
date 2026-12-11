@@ -1,122 +1,95 @@
-# GAT v1.0.0
-## Grok Autonomous Trader
+# GAT · Grok Autonomous Trader
 
-Sistema de análisis e inteligencia para identificar y evaluar oportunidades
-en tokens de Solana.
+Sistema de descubrimiento, investigación, evaluación de riesgo y simulación para tokens Solana. GAT no ha demostrado rentabilidad y no debe considerarse listo para operar con dinero real.
 
-## 1. Estado del proyecto
+## Estado y autoridad
 
-- Versión: 1.0.0
-- Estado: primera versión funcional.
-- Modo: SECURITY ANALYSIS ONLY.
-- Trading real: DESHABILITADO.
-- Envío de órdenes reales: NO IMPLEMENTADO.
-- Capital de referencia para el análisis de riesgo: $40.
+- Trading real: deshabilitado y no implementado.
+- PAPER_TRADING: deshabilitado por defecto; requiere configuración explícita.
+- Grok Scout: deshabilitado por defecto y limitado por presupuesto diario cuando se activa.
+- Grok Director / xAI: deshabilitado por defecto.
+- Listener on-chain: deshabilitado por defecto.
+- Ningún modelo puede conceder aprobación FILTER, cambiar la política activa ni enviar órdenes.
 
-GAT no debe considerarse un sistema validado para operar con dinero real.
+## Arquitectura
 
-## 2. Arquitectura
+Pipeline principal:
 
-El pipeline principal está compuesto por:
+`SCOUT → FILTER → ANALYST → OPPORTUNITY_RANKER → RISK → EXECUTOR → PAPER_TRADER → LOGGER`
 
-1. SCOUT: descubre y filtra candidatos de Solana.
-2. FILTER: analiza riesgos de seguridad y liquidez.
-3. ANALYST: evalúa las oportunidades que superan los filtros.
-4. RISK: determina la elegibilidad para simulación.
-5. EXECUTOR: valida las autorizaciones de simulación, sin enviar órdenes.
-6. LOGGER: registra el estado de las ejecuciones.
+- **SCOUT:** descubrimiento de candidatos mediante fuentes de mercado. Mantiene separados candidatos calificados y WATCHLIST.
+- **FILTER:** verifica señales de contrato, liquidez, holders, autoridades y calidad de los datos.
+- **ANALYST:** calcula puntuación de oportunidad con el perfil de estrategia activo.
+- **OPPORTUNITY_RANKER:** ordena candidatos por potencial y calidad de datos; no sustituye la seguridad ni autoriza ejecución.
+- **RISK:** verifica elegibilidad, límites y controles independientes.
+- **EXECUTOR:** valida autorización de simulación; no envía transacciones.
+- **PAPER_TRADER:** motor de posiciones y fills simulados, con comisiones, slippage, stops, objetivos y registro persistente.
+- **LOGGER / BI:** conserva decisiones por ciclo y resultados para auditoría y aprendizaje.
 
-El proyecto también incluye un dashboard de monitoreo.
+Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidencia y puede producir propuestas pendientes, pero no activa políticas ni estrategias.
 
-## 3. Requisitos
+## Prompt pack GrokBots
 
-- Python 3.14 o compatible con las dependencias.
+GAT incluye un paquete local de prompts en [agents/llm/prompts](agents/llm/prompts/README.md), adaptado al contexto Solana a partir de los materiales públicos de [GrokBots.trade](https://grokbots.trade/) y [AI Trading Desk](https://github.com/blsssdsavip/ai-trading-desk).
+
+Incluye instrucciones para descubrimiento de memecoins, wallet intelligence, seguridad multicapa, análisis de mercado, control de riesgo, laboratorio de estrategias, revisión PAPER/BI y rutinas de informes. Grok Scout y Grok Director ya consumen los módulos correspondientes. Los informes de mañana, post-mortem y revisión semanal son plantillas; no son tareas programadas.
+
+El contenido escrito original de AI Trading Desk está publicado bajo CC BY 4.0. GAT atribuye la fuente y documenta las adaptaciones en el README del paquete. Los prompts no conceden permisos, no ejecutan operaciones y no sustituyen controles deterministas.
+
+## Requisitos
+
+- Python compatible con `requirements.txt`.
 - pip.
-- Conexión a Internet.
-- Una URL RPC de Solana para las consultas que la requieren.
+- Conexión a Internet para las fuentes configuradas.
+- URL RPC Solana para las verificaciones que la requieren.
 
-## 4. Instalación
+## Instalación
 
-Instalar las dependencias:
+```bash
+python -m pip install -r requirements.txt
+cp .env.example .env
+```
 
-    python -m pip install -r requirements.txt
+Configura solo las variables necesarias en `.env`. No compartas el archivo, API keys, credenciales ni claves privadas. Nunca se necesitan seed phrases ni claves privadas para el análisis.
 
-Crear el archivo de configuración local:
+## Ejecución
 
-    cp .env.example .env
+Desde la raíz del repositorio:
 
-Configurar SOLANA_RPC_URL en el archivo .env.
+```bash
+python main.py
+```
 
-No compartir el archivo .env ni publicar claves privadas o credenciales.
+El proceso sigue el orden del pipeline mostrado arriba y registra el resultado en `data/`. No habilites PAPER ni Grok por cambiar su valor por defecto sin revisar primero presupuesto, configuración y pruebas.
 
-## 5. Ejecutar GAT
+Dashboard de solo lectura:
 
-Desde la carpeta raíz del proyecto:
+```bash
+python -m streamlit run dashboard/app.py
+```
 
-    python main.py
+## Pruebas
 
-El pipeline ejecuta los agentes en el orden definido por main.py.
+```bash
+python -m pytest -q
+```
 
-Los resultados se guardan en la carpeta data/.
+CI valida Python 3.12 y 3.14. Las pruebas no habilitan servicios, listener, llamadas reales xAI ni trading real.
 
-## 6. Dashboard
+## Resultados y auditoría
 
-Iniciar el panel de monitoreo:
+Los artefactos de `data/` incluyen, según las funciones habilitadas:
 
-    python -m streamlit run dashboard/app.py
+- candidatos SCOUT, WATCHLIST y evaluaciones de fuentes;
+- resultados FILTER, ANALYST, Opportunity Ranker y RISK;
+- autorizaciones EXECUTOR y estado PAPER;
+- diario append-only de decisiones por ciclo;
+- observaciones de mercado, simulaciones BI y análisis contrafactual.
 
-El dashboard es de solo lectura. Permite consultar resultados,
-estado de los agentes e historial de ejecuciones.
+Los artefactos pueden contener ciclos anteriores. Comprueba siempre timestamps, `cycle_id`, cobertura, estado de fuente y supuestos de fees/slippage antes de interpretar una cifra.
 
-No habilita operaciones reales.
+## Seguridad
 
-## 7. Pruebas
+Los límites de riesgo configurados y los techos independientes de RISK prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
 
-Ejecutar la suite completa:
-
-    python -m pytest -q
-
-Última verificación registrada durante el desarrollo de v1.0.0:
-
-    101 passed in 0.34s
-
-Esta cifra corresponde a la ejecución de pruebas realizada durante
-el cierre de esta versión.
-
-## 8. Archivos de resultados
-
-Los principales archivos generados en data/ son:
-
-- scout_candidates.json
-- filter_results.json
-- analyst_results.json
-- risk_results.json
-- execution_results.json
-- gat_history.jsonl
-
-Los archivos pueden contener resultados de ejecuciones anteriores.
-Se debe comprobar su fecha de modificación antes de interpretarlos
-como resultados actuales.
-
-## 9. Limitaciones conocidas
-
-- SCOUT puede terminar sin candidatos que cumplan los umbrales.
-- FILTER combina fuentes externas y verificaciones RPC, pero no
-  garantiza la detección de todos los rugpulls.
-- La verificación de bloqueos de liquidez depende del protocolo
-  y de la disponibilidad de datos verificables.
-- RISK no implementa todavía un control persistente completo
-  de pérdidas diarias, exposición total y posiciones abiertas.
-- EXECUTOR funciona en modo de simulación y no envía órdenes.
-- El dashboard muestra datos almacenados; no garantiza que todos
-  los archivos correspondan a la última ejecución.
-
-## 10. Política de seguridad
-
-La ejecución de operaciones reales debe permanecer deshabilitada.
-
-No introducir claves privadas ni habilitar transacciones reales
-como parte de esta versión.
-
-GAT v1.0.0 es una versión de análisis y simulación, no una garantía
-de rentabilidad ni de protección total frente a pérdidas.
+GAT es software experimental. Los backtests y la simulación no demuestran rentabilidad futura ni protección completa frente a pérdidas.
