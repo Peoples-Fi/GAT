@@ -681,3 +681,17 @@ def test_legacy_position_snapshot_migrates_with_full_risk_multiplier(tmp_path):
     assert migrated["risk_multiplier"] == 1.0
     assert migrated["policy_snapshot"]["risk_multiplier"] == 1.0
     assert migrated["policy_snapshot"]["effective_risk_per_trade_pct"] == 1.0
+
+
+
+def test_conditional_paper_entry_rejects_full_risk_multiplier():
+    item = candidate()
+    item["security_conditional"] = True
+    item["risk_multiplier"] = 1.0
+
+    state, summary = paper_trader.process_cycle([item], now=NOW)
+
+    assert state["positions"] == {}
+    assert summary["decisions"][0]["reason"] == (
+        "CONDITIONAL_RISK_MULTIPLIER_REQUIRED"
+    )
