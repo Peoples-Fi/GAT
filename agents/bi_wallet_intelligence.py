@@ -584,7 +584,7 @@ def generate_wallet_signal_report(
             "tokens_with_signals": sum(bool(row["signals"]) for row in results),
             "tokens_without_signals": len(no_signal_rows),
             "tokens_with_market_anchor": sum(
-                row["market_anchor"].get("status") == "AVAILABLE"
+                row.get("market_anchor", {}).get("status") == "AVAILABLE"
                 for row in results
             ),
             "tokens_with_any_evaluated_horizon": len(baseline_rows),
