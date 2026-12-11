@@ -107,6 +107,16 @@ def _decision_snapshot(item):
         return None
     return {
         "decision_status": item.get("decision_status"),
+        "decision": item.get("decision"),
+        "rank": item.get("rank"),
+        "rank_score": item.get("rank_score"),
+        "data_quality_score": item.get("data_quality_score"),
+        "security_classification": item.get("security_classification"),
+        "security_conditional": item.get("security_conditional"),
+        "risk_multiplier": item.get("risk_multiplier"),
+        "effective_risk_per_trade_pct": item.get(
+            "effective_risk_per_trade_pct"
+        ),
         "score": item.get("score"),
         "reasons": item.get("reasons", []),
     }
