@@ -6,8 +6,8 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
     calls = []
 
     for name in (
-        "scout", "filter_agent", "analyst", "risk",
-        "executor", "paper_trader",
+        "scout", "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor", "paper_trader",
     ):
         monkeypatch.setattr(
             getattr(main, name),
@@ -15,11 +15,6 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
             lambda name=name: calls.append(name),
         )
 
-    monkeypatch.setattr(
-        main.opportunity_ranker,
-        "main",
-        lambda: calls.append("opportunity_ranker"),
-    )
     monkeypatch.setattr(
         main.logger,
         "main",
@@ -32,10 +27,10 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "scout",
         "filter_agent",
         "analyst",
+        "opportunity_ranker",
         "risk",
         "executor",
         "paper_trader",
-        "opportunity_ranker",
         "logger",
     ]
 
@@ -50,7 +45,8 @@ def test_pipeline_stops_after_agent_failure(monkeypatch):
     monkeypatch.setattr(main.scout, "main", fail_scout)
 
     for name in (
-        "filter_agent", "analyst", "risk", "executor", "paper_trader"
+        "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor", "paper_trader"
     ):
         monkeypatch.setattr(
             getattr(main, name),
@@ -96,7 +92,7 @@ def test_pipeline_records_cycle_and_agent_states(monkeypatch):
     assert result["cycle_id"]
     assert result["pipeline_status"] == "COMPLETED"
     assert result["failed_agent"] is None
-    assert len(result["agents"]) == 6
+    assert len(result["agents"]) == 7
     assert all(
         agent["status"] == "COMPLETED"
         for agent in result["agents"]
@@ -594,7 +590,8 @@ def test_pipeline_records_paper_trader_as_disabled(monkeypatch):
     logged_cycles = []
 
     for name in (
-        "scout", "filter_agent", "analyst", "risk", "executor"
+        "scout", "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor"
     ):
         monkeypatch.setattr(
             getattr(main, name),
