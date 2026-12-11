@@ -42,15 +42,15 @@ def test_inspect_non_list_json(tmp_path):
     assert result["status"] == "INVALID"
 
 
-def test_create_log_entry_has_six_agents_including_paper():
+def test_create_log_entry_has_seven_agents_including_paper():
     result = logger.create_log_entry()
 
-    assert len(result["agents"]) == 6
+    assert len(result["agents"]) == 7
     assert [
         item["agent"] for item in result["agents"]
     ] == [
-        "SCOUT", "FILTER", "ANALYST", "RISK", "EXECUTOR",
-        "PAPER_TRADER",
+        "SCOUT", "FILTER", "ANALYST", "OPPORTUNITY_RANKER",
+        "RISK", "EXECUTOR", "PAPER_TRADER",
     ]
     assert result["agents"][-1]["status"] == "DISABLED"
 
@@ -362,6 +362,19 @@ def test_append_pipeline_decisions_enriches_risk_and_executor_price(
                 "price_observed_at": "2026-12-04T08:30:00+00:00",
             },
         },
+        "OPPORTUNITY_RANKER": {
+            "mint": "SharedMint",
+            "decision": "TRADE_CANDIDATE",
+            "rank": 1,
+            "rank_score": 92.0,
+            "data_quality_score": 100.0,
+            "filter_status": "PASSED",
+            "security_approved": True,
+            "market_data": {
+                "price_usd": 0.001,
+                "price_observed_at": "2026-12-04T08:30:00+00:00",
+            },
+        },
         "RISK": {
             "mint": "SharedMint",
             "risk_status": "ELIGIBLE_FOR_SIMULATION",
@@ -385,19 +398,29 @@ def test_append_pipeline_decisions_enriches_risk_and_executor_price(
         "scout_evaluations_offset": 0,
         "agents": [
             {"agent": name, "status": "COMPLETED"}
-            for name in ("SCOUT", "FILTER", "ANALYST", "RISK", "EXECUTOR")
+            for name in (
+                "SCOUT", "FILTER", "ANALYST",
+                "OPPORTUNITY_RANKER", "RISK", "EXECUTOR",
+            )
         ],
     }
 
-    assert logger.append_pipeline_decisions(cycle) == 5
+    assert logger.append_pipeline_decisions(cycle) == 6
 
     saved = [
         json.loads(line)
         for line in output.read_text(encoding="utf-8").splitlines()
     ]
+    rank_record = next(
+        x for x in saved if x["agent"] == "OPPORTUNITY_RANKER"
+    )
     risk_record = next(x for x in saved if x["agent"] == "RISK")
     executor_record = next(x for x in saved if x["agent"] == "EXECUTOR")
 
+    assert rank_record["decision_status"] == "TRADE_CANDIDATE"
+    assert rank_record["opportunity_rank"] == 1
+    assert rank_record["rank_score"] == 92.0
+    assert rank_record["upstream_statuses"]["ANALYST"] == "SECURITY_APPROVED"
     assert risk_record["market_data"]["price_usd"] == 0.001
     assert executor_record["market_data"]["price_usd"] == 0.001
     assert executor_record["upstream_statuses"]["RISK"] == (
