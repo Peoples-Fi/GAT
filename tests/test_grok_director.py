@@ -408,7 +408,7 @@ def test_director_never_changes_active_policy_file(tmp_path):
 
     result = director.analyze(context=make_context())
 
-    assert result["proposed_policy"]["risk_per_trade_pct"] == 1.5
+    assert result["proposed_policy"]["risk_per_trade_pct"] == 0.75
     assert not policy_path.exists()
 
 
@@ -547,7 +547,7 @@ def test_director_journals_proposal_without_registering_or_activating_it(
     assert records[0]["decision"]["action"] == "PROPOSE_POLICY"
     assert result["policy_proposal_recorded"] is False
     assert result["policy_activated"] is False
-    assert result["proposed_policy"]["risk_per_trade_pct"] == 1.5
+    assert result["proposed_policy"]["risk_per_trade_pct"] == 0.75
     assert not policy_path.exists()
 
 
