@@ -124,7 +124,7 @@ def test_proposal_requires_evidence():
         action="PROPOSE_POLICY",
         policy_changes=[{
             "parameter": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
         required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
     )
@@ -139,7 +139,7 @@ def test_proposal_requires_all_validation_gates():
         evidence=evidence(),
         policy_changes=[{
             "parameter": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
         required_validation=["BACKTEST"],
     )
@@ -152,7 +152,7 @@ def test_no_change_cannot_include_policy_changes():
     payload = base_decision(
         policy_changes=[{
             "parameter": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
     )
 
@@ -217,7 +217,7 @@ def test_evidence_timestamp_requires_timezone():
         }],
         policy_changes=[{
             "parameter": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
         required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
     )
@@ -301,7 +301,7 @@ def test_strategy_proposal_rejects_unregistered_path():
         evidence=evidence(),
         strategy_changes=[{
             "path": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
         required_validation=[
             "BACKTEST",
