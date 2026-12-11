@@ -561,7 +561,7 @@ def test_v2_file_migration_creates_exclusive_backup(tmp_path):
 def test_active_policy_controls_risk_and_is_snapshotted():
     proposal = adaptive_policy.propose_policy(
         paper_trader.POLICY_FILE,
-        {"risk_per_trade_pct": 1.5},
+        {"risk_per_trade_pct": 0.75},
         "Prueba controlada de riesgo PAPER",
     )
     adaptive_policy.activate_policy(
@@ -575,8 +575,8 @@ def test_active_policy_controls_risk_and_is_snapshotted():
 
     assert summary["policy_version"] == 1
     assert position["policy_version"] == 1
-    assert position["risk_budget_usd"] == pytest.approx(0.60)
-    assert position["policy_snapshot"]["risk_per_trade_pct"] == 1.5
+    assert position["risk_budget_usd"] == pytest.approx(0.30)
+    assert position["policy_snapshot"]["risk_per_trade_pct"] == 0.75
 
 
 def test_existing_position_keeps_original_policy_snapshot_after_change():
@@ -614,8 +614,8 @@ def test_policy_controls_exposure_and_position_count():
         paper_trader.POLICY_FILE,
         {
             "risk_per_trade_pct": 0.5,
-            "max_total_exposure_pct": 35.0,
-            "max_open_positions": 5,
+            "max_total_exposure_pct": 20.0,
+            "max_open_positions": 3,
         },
         "Prueba de capacidad adaptativa dentro de límites",
     )
@@ -628,7 +628,7 @@ def test_policy_controls_exposure_and_position_count():
     candidates = [candidate(f"Mint{i}") for i in range(5)]
     state, summary = paper_trader.process_cycle(candidates, now=NOW)
 
-    assert len(state["positions"]) == 5
-    assert summary["open_positions"] == 5
-    assert summary["market_exposure_usd"] <= 40.0 * 0.35
+    assert len(state["positions"]) == 3
+    assert summary["open_positions"] == 3
+    assert summary["market_exposure_usd"] <= 40.0 * 0.20
     assert summary["policy_version"] == 1
