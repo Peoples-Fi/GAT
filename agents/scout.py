@@ -25,6 +25,7 @@ BATCH_SIZE = settings.SCOUT_BATCH_SIZE
 SCOUT_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 SCOUT_HISTORY_FILE = SCOUT_DATA_DIR / "scout_history.json"
 SCOUT_OUTPUT_FILE = SCOUT_DATA_DIR / "scout_candidates.json"
+SCOUT_WATCHLIST_FILE = SCOUT_DATA_DIR / "scout_watchlist.json"
 SCOUT_MARKET_OBSERVATIONS_FILE = SCOUT_DATA_DIR / "market_observations.jsonl"
 SCOUT_EVALUATIONS_FILE = SCOUT_DATA_DIR / "scout_evaluations.jsonl"
 
@@ -251,6 +252,7 @@ def save_candidates(results):
                 "price_usd": metrics.get("price_usd"),
                 "price_observed_at": metrics.get("price_observed_at"),
                 "sources": metrics["sources"],
+                "grok_discovery": metrics.get("grok_discovery"),
             })
 
     # Una misma dirección puede calificar en más de una estrategia.
@@ -314,6 +316,121 @@ def save_candidates(results):
 
     print(f"\\n[SCOUT] Candidates saved: {len(unique)}")
     print(f"[SCOUT] File: {output_file}")
+
+
+
+def save_watchlist(results):
+    """Persiste candidatos WATCHLIST sin incorporarlos al flujo de FILTER."""
+    if not isinstance(results, dict):
+        raise ValueError("Los resultados WATCHLIST deben ser un diccionario.")
+
+    qualified_mints = {
+        item.get("metrics", {}).get("address")
+        for tokens in results.values()
+        for item in tokens
+        if isinstance(item, dict)
+        and item.get("status") == "QUALIFIED"
+        and isinstance(item.get("metrics"), dict)
+        and isinstance(item.get("metrics", {}).get("address"), str)
+    }
+
+    unique = {}
+
+    for strategy, tokens in results.items():
+        if not isinstance(tokens, list):
+            continue
+
+        for item in tokens:
+            if not isinstance(item, dict) or item.get("status") != "WATCHLIST":
+                continue
+
+            metrics = item.get("metrics")
+            if not isinstance(metrics, dict):
+                continue
+
+            mint = metrics.get("address")
+            if not isinstance(mint, str) or not mint.strip():
+                continue
+
+            mint = mint.strip()
+            # Una calificación QUALIFIED en cualquier estrategia tiene
+            # precedencia y evita duplicar el mismo mint en WATCHLIST.
+            if mint in qualified_mints:
+                continue
+
+            candidate = {
+                "status": "WATCHLIST",
+                "strategy": strategy,
+                "strategies": [strategy],
+                "strategy_version": item.get("strategy_version", 0),
+                "score": item.get("score"),
+                "mint": mint,
+                "symbol": metrics.get("symbol"),
+                "name": metrics.get("name"),
+                "pair_address": metrics.get("pair_address"),
+                "liquidity": metrics.get("liquidity"),
+                "market_cap": metrics.get("market_cap"),
+                "volume_1h": metrics.get("volume_1h"),
+                "age_hours": metrics.get("age_hours"),
+                "price_usd": metrics.get("price_usd"),
+                "price_observed_at": metrics.get("price_observed_at"),
+                "sources": metrics.get("sources", []),
+                "reasons": item.get("reasons", []),
+                "grok_discovery": metrics.get("grok_discovery"),
+            }
+
+            if mint not in unique:
+                unique[mint] = candidate
+                continue
+
+            existing = unique[mint]
+            existing["strategies"] = sorted(set(
+                existing["strategies"] + [strategy]
+            ))
+            existing["reasons"] = list(dict.fromkeys(
+                existing["reasons"] + candidate["reasons"]
+            ))
+            existing["sources"] = sorted(set(
+                existing["sources"] + candidate["sources"]
+            ))
+
+    output_file = Path(SCOUT_WATCHLIST_FILE)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=output_file.parent,
+            prefix=f".{output_file.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temp_path = Path(file.name)
+            json.dump(
+                list(unique.values()),
+                file,
+                indent=2,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            file.flush()
+            os.fsync(file.fileno())
+
+        os.replace(temp_path, output_file)
+        temp_path = None
+
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    print(f"[SCOUT] WATCHLIST saved: {len(unique)}")
+    print(f"[SCOUT] WATCHLIST file: {output_file}")
+    return len(unique)
 
 
 def as_list(data):
@@ -1067,6 +1184,102 @@ def merge_listener_tokens(discovered, listener_tokens=None):
     return merged
 
 
+
+def discover_grok_candidates():
+    """Consulta Grok Scout solo si su bandera independiente está habilitada."""
+    try:
+        from agents.llm.grok_scout import GrokScout
+
+        result = GrokScout().discover()
+    except Exception as exc:
+        return {
+            "status": "ERROR",
+            "candidates": [],
+            "error_type": type(exc).__name__,
+        }
+
+    if not isinstance(result, dict):
+        return {
+            "status": "INVALID_RESPONSE",
+            "candidates": [],
+        }
+
+    return result
+
+
+def merge_grok_candidates(discovered, grok_result):
+    """Añade únicamente mints Solana validados y conserva su evidencia."""
+    if not isinstance(discovered, dict):
+        raise TypeError("SCOUT discovery result must be a dictionary")
+
+    merged = DiscoveryResults()
+    for address, sources in discovered.items():
+        merged[address] = set(sources)
+
+    previous_status = getattr(discovered, "query_status", None)
+    if isinstance(previous_status, dict):
+        merged.query_status = {
+            "successful_sources": list(
+                previous_status.get("successful_sources", [])
+            ),
+            "failed_sources": list(
+                previous_status.get("failed_sources", [])
+            ),
+        }
+
+    metadata_by_mint = {}
+    if (
+        not isinstance(grok_result, dict)
+        or grok_result.get("status") != "COMPLETED"
+        or not isinstance(grok_result.get("candidates"), list)
+    ):
+        return merged, metadata_by_mint
+
+    from solders.pubkey import Pubkey
+
+    for candidate in grok_result["candidates"]:
+        if not isinstance(candidate, dict):
+            continue
+
+        mint = candidate.get("mint")
+        if not isinstance(mint, str):
+            continue
+
+        mint = mint.strip()
+        try:
+            parsed_mint = Pubkey.from_string(mint)
+        except (TypeError, ValueError):
+            continue
+
+        if str(parsed_mint) != mint:
+            continue
+
+        merged.setdefault(mint, set()).add("GROK_SCOUT")
+        evidence_urls = candidate.get("evidence_urls")
+        if not isinstance(evidence_urls, list):
+            evidence_urls = []
+
+        metadata_by_mint[mint] = {
+            "summary": (
+                candidate.get("summary")
+                if isinstance(candidate.get("summary"), str)
+                else ""
+            ),
+            "confidence": candidate.get("confidence"),
+            "sources": (
+                candidate.get("sources")
+                if isinstance(candidate.get("sources"), list)
+                else ["GROK_SCOUT"]
+            ),
+            "evidence_urls": [
+                url for url in evidence_urls
+                if isinstance(url, str)
+            ][:5],
+        }
+
+    return merged, metadata_by_mint
+
+
 def main(listener_tokens=None):
     print("=" * 60)
     print("GAT | SCOUT MODULE")
@@ -1088,6 +1301,7 @@ def main(listener_tokens=None):
 
     history = load_scout_history()
     discovered = discover_tokens()
+    grok_result = discover_grok_candidates()
 
     discovery_status = getattr(discovered, "query_status", {})
     failed_sources = (
@@ -1099,6 +1313,15 @@ def main(listener_tokens=None):
     discovered = merge_listener_tokens(
         discovered,
         listener_tokens,
+    )
+    discovered, grok_metadata_by_mint = merge_grok_candidates(
+        discovered,
+        grok_result,
+    )
+    print(
+        "[SCOUT] Grok Scout: "
+        f"{grok_result.get('status', 'UNKNOWN')} "
+        f"({len(grok_metadata_by_mint)} validated mints)"
     )
     addresses = list(discovered.keys())
 
@@ -1128,6 +1351,7 @@ def main(listener_tokens=None):
                 for strategy in strategies
             }
             save_candidates(empty_results)
+            save_watchlist(empty_results)
 
         save_scout_history(history)
         return
@@ -1266,6 +1490,11 @@ def main(listener_tokens=None):
         metrics = extract_metrics(pair)
         metrics["sources"] = sorted(discovered[address])
 
+        grok_context = grok_metadata_by_mint.get(address)
+        if grok_context:
+            metrics["grok_discovery"] = grok_context
+            record["grok_discovery"] = grok_context
+
         record["last_pair_status"] = "FOUND"
         record["last_pair_check_at"] = metrics.get("price_observed_at")
         record.pop("last_pair_query_error", None)
@@ -1347,6 +1576,7 @@ def main(listener_tokens=None):
 
     if scan_complete:
         save_candidates(results)
+        save_watchlist(results)
     else:
         print(
             "[SCOUT] Incomplete scan: previous candidates file preserved."
