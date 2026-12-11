@@ -154,3 +154,21 @@ def test_evaluate_execution_rejects_non_object_candidate():
         pass
     else:
         raise AssertionError("Expected invalid candidate failure")
+
+
+
+def test_executor_preserves_conditional_risk_multiplier():
+    candidate = valid_candidate()
+    candidate.update({
+        "risk_multiplier": 0.5,
+        "effective_risk_per_trade_pct": 0.5,
+        "security_conditional": True,
+    })
+
+    result = executor.evaluate_execution(candidate)
+
+    assert result["simulation_approved"] is True
+    assert result["risk_multiplier"] == 0.5
+    assert result["effective_risk_per_trade_pct"] == 0.5
+    assert result["security_conditional"] is True
+    assert result["live_execution"] is False
