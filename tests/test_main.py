@@ -161,7 +161,8 @@ def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
     )
 
     for name in (
-        "filter_agent", "analyst", "risk", "executor", "paper_trader"
+        "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor", "paper_trader"
     ):
         monkeypatch.setattr(
             getattr(main, name),
