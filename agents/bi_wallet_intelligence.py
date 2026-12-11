@@ -18,6 +18,8 @@ HISTORY_FILE = Path(settings.DATA_DIR) / "scout_history.json"
 OBSERVATIONS_FILE = Path(settings.DATA_DIR) / "market_observations.jsonl"
 OHLCV_FILE = Path(settings.BI_MARKET_DATA_FILE)
 OUTPUT_FILE = Path(settings.DATA_DIR) / "bi_wallet_signal_report.json"
+SIGNAL_HISTORY_FILE = Path(settings.DATA_DIR) / "bi_wallet_signal_history.jsonl"
+MAX_SIGNAL_HISTORY_RECORDS = 10000
 
 HORIZONS_MINUTES = {
     "5m": 5,
@@ -434,6 +436,131 @@ def _atomic_write(path, report):
             indent=2,
             allow_nan=False,
         )
+        stream.flush()
+    temporary.replace(output)
+
+
+def _read_signal_history(path):
+    source = Path(path)
+    if not source.exists():
+        return []
+    records = []
+    with source.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("mint"), str)
+                and isinstance(item.get("wallet_collection_at"), str)
+                and isinstance(item.get("signals"), list)
+                and isinstance(item.get("outcomes"), dict)
+                and _parse_timestamp(item["wallet_collection_at"]) is not None
+            ):
+                records.append(item)
+    return records
+
+
+def _merge_signal_history(previous, current, evaluated_at):
+    """Upsert one immutable signal sample per mint and collection timestamp."""
+    merged = {}
+    for item in previous if isinstance(previous, list) else []:
+        if not isinstance(item, dict):
+            continue
+        mint = item.get("mint")
+        collected_at = item.get("wallet_collection_at")
+        if (
+            isinstance(mint, str)
+            and isinstance(collected_at, str)
+            and _parse_timestamp(collected_at) is not None
+        ):
+            merged[(mint, collected_at)] = item
+
+    for item in current if isinstance(current, list) else []:
+        if not isinstance(item, dict):
+            continue
+        mint = item.get("mint")
+        collected_at = item.get("wallet_collection_at")
+        if (
+            not isinstance(mint, str)
+            or not isinstance(collected_at, str)
+            or _parse_timestamp(collected_at) is None
+        ):
+            continue
+        key = (mint, collected_at)
+        existing = merged.get(key)
+        if existing is None:
+            record = dict(item)
+            record["first_evaluated_at"] = evaluated_at
+        else:
+            record = dict(existing)
+            # Evidence and the signal-time entry are immutable for this sample.
+            record["signals"] = existing.get("signals", item.get("signals", []))
+            old_anchor = existing.get("market_anchor")
+            if isinstance(old_anchor, dict) and old_anchor.get("status") == "AVAILABLE":
+                record["market_anchor"] = old_anchor
+            else:
+                record["market_anchor"] = item.get("market_anchor", old_anchor)
+            record.update({
+                "symbol": item.get("symbol", record.get("symbol")),
+                "wallet_collection_status": item.get(
+                    "wallet_collection_status",
+                    record.get("wallet_collection_status"),
+                ),
+                "wallet_coverage": item.get(
+                    "wallet_coverage", record.get("wallet_coverage", {})
+                ),
+                "live_execution": False,
+                "orders_submitted": 0,
+            })
+
+            # Once a horizon has a simulated result, never downgrade it to
+            # missing data merely because a later replay has less coverage.
+            outcomes = dict(existing.get("outcomes", {}))
+            for horizon, outcome in item.get("outcomes", {}).items():
+                previous_outcome = outcomes.get(horizon)
+                if (
+                    not isinstance(previous_outcome, dict)
+                    or previous_outcome.get("status") != "SIMULATED"
+                    or (
+                        isinstance(outcome, dict)
+                        and outcome.get("status") == "SIMULATED"
+                    )
+                ):
+                    outcomes[horizon] = outcome
+            record["outcomes"] = outcomes
+            record["first_evaluated_at"] = existing.get(
+                "first_evaluated_at", evaluated_at
+            )
+
+        record["last_evaluated_at"] = evaluated_at
+        merged[key] = record
+
+    records = list(merged.values())
+    records.sort(key=lambda item: (
+        _parse_timestamp(item["wallet_collection_at"]),
+        item["mint"],
+    ))
+    return records[-MAX_SIGNAL_HISTORY_RECORDS:]
+
+
+def _atomic_write_jsonl(path, records):
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(output.name + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        for item in records:
+            stream.write(json.dumps(
+                item,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            ))
+            stream.write("\\n")
         stream.flush()
     temporary.replace(output)
 
