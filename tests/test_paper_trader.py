@@ -662,3 +662,22 @@ def test_invalid_risk_multiplier_blocks_paper_entry(multiplier):
 
     assert state["positions"] == {}
     assert summary["decisions"][0]["reason"] == "INVALID_RISK_MULTIPLIER"
+
+
+
+def test_legacy_position_snapshot_migrates_with_full_risk_multiplier(tmp_path):
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    position = state["positions"]["MintA"]
+    position["policy_snapshot"].pop("risk_multiplier")
+    position["policy_snapshot"].pop("effective_risk_per_trade_pct")
+    position.pop("risk_multiplier", None)
+
+    state_file = tmp_path / "legacy_paper_state.json"
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    loaded = paper_trader.load_state(state_file, now=NOW)
+
+    migrated = loaded["positions"]["MintA"]
+    assert migrated["risk_multiplier"] == 1.0
+    assert migrated["policy_snapshot"]["risk_multiplier"] == 1.0
+    assert migrated["policy_snapshot"]["effective_risk_per_trade_pct"] == 1.0
