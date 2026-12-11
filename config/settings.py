@@ -365,6 +365,48 @@ BI_MARKET_DATA_MAX_REQUESTS_PER_CYCLE = min(
 )
 
 # ============================================================
+# WALLET INTELLIGENCE (READ ONLY; DISABLED BY DEFAULT)
+# ============================================================
+
+GAT_WALLET_INTELLIGENCE_ENABLED = _bool_env(
+    "GAT_WALLET_INTELLIGENCE_ENABLED",
+    False,
+)
+GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS",
+    86400.0,
+)
+WALLET_INTELLIGENCE_TIMEOUT_SECONDS = min(
+    15.0,
+    _positive_float_env("GAT_WALLET_INTELLIGENCE_TIMEOUT_SECONDS", 10.0),
+)
+WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE = min(
+    6,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE", 6),
+)
+WALLET_INTELLIGENCE_MAX_TRANSACTIONS = min(
+    100,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_TRANSACTIONS", 100),
+)
+WALLET_INTELLIGENCE_MAX_EARLY_WALLETS = min(
+    5,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_EARLY_WALLETS", 5),
+)
+WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY = min(
+    150,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY", 150),
+)
+WALLET_INTELLIGENCE_CACHE_SECONDS = _positive_float_env(
+    "GAT_WALLET_INTELLIGENCE_CACHE_SECONDS",
+    86400.0,
+)
+WALLET_INTELLIGENCE_RPC_URL = os.getenv(
+    "GAT_WALLET_INTELLIGENCE_RPC_URL",
+    SOLANA_RPC_URL,
+).strip()
+
+
+# ============================================================
 # LP VERIFIER
 # ============================================================
 
@@ -386,6 +428,8 @@ RISK_OUTPUT = DATA_DIR / "risk_results.json"
 EXECUTOR_INPUT = RISK_OUTPUT
 EXECUTOR_OUTPUT = DATA_DIR / "execution_results.json"
 LOGGER_OUTPUT = DATA_DIR / "gat_history.jsonl"
+WALLET_INTELLIGENCE_OUTPUT = DATA_DIR / "wallet_intelligence_report.json"
+WALLET_INTELLIGENCE_BUDGET_FILE = DATA_DIR / "wallet_intelligence_budget.json"
 
 
 # ============================================================

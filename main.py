@@ -12,6 +12,7 @@ from agents import paper_trader
 from agents import logger
 from agents import listener
 from agents import bi_market_data
+from agents import wallet_intelligence
 from agents import opportunity_ranker
 from config import settings
 
@@ -159,6 +160,9 @@ async def run_service(
     bi_market_data_interval_seconds = (
         settings.BI_MARKET_DATA_INTERVAL_SECONDS
     )
+    wallet_intelligence_interval_seconds = (
+        settings.GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS
+    )
 
     event_queue_size = (
         settings.GAT_LISTENER_EVENT_QUEUE_SIZE
@@ -181,6 +185,10 @@ async def run_service(
         (
             "bi_market_data_interval_seconds",
             bi_market_data_interval_seconds,
+        ),
+        (
+            "wallet_intelligence_interval_seconds",
+            wallet_intelligence_interval_seconds,
         ),
     ):
         if (
@@ -331,7 +339,43 @@ async def run_service(
             )
 
     bi_worker_task = None
+    wallet_intelligence_worker_task = None
     completed_cycles = 0
+
+    async def run_wallet_intelligence_worker():
+        """Collect wallet evidence independently from the trading pipeline."""
+        while True:
+            collection_task = asyncio.create_task(
+                asyncio.to_thread(
+                    wallet_intelligence.collect_pending_wallet_intelligence
+                ),
+                name="gat-wallet-intelligence-collection",
+            )
+            try:
+                result = await asyncio.shield(collection_task)
+            except asyncio.CancelledError:
+                try:
+                    await collection_task
+                except Exception:
+                    pass
+                raise
+            except Exception as exc:
+                print(
+                    "[WALLET] Collection failed; "
+                    f"error_type={type(exc).__name__}"
+                )
+            else:
+                if not isinstance(result, dict):
+                    print("[WALLET] Collection returned an invalid result.")
+                else:
+                    print(
+                        "[WALLET] Collection completed: "
+                        f"status={result.get('status', 'UNKNOWN')}, "
+                        f"tokens_checked={result.get('tokens_checked', 0)}, "
+                        f"requests_used={result.get('requests_used', 0)}, "
+                        f"credits_estimated={result.get('credits_estimated', 0)}"
+                    )
+            await asyncio.sleep(wallet_intelligence_interval_seconds)
     loop = asyncio.get_running_loop()
     last_cycle_at = loop.time()
     first_cycle = True
@@ -456,6 +500,24 @@ async def run_service(
                     f"interval={bi_market_data_interval_seconds:g}s"
                 )
 
+            # Wallet research is independent and cannot alter pipeline decisions.
+            if (
+                wallet_intelligence_worker_task is None
+                and settings.GAT_WALLET_INTELLIGENCE_ENABLED
+                and (
+                    max_cycles is None
+                    or completed_cycles < max_cycles
+                )
+            ):
+                wallet_intelligence_worker_task = asyncio.create_task(
+                    run_wallet_intelligence_worker(),
+                    name="gat-wallet-intelligence-worker",
+                )
+                print(
+                    "[WALLET] Background worker started: "
+                    f"interval={wallet_intelligence_interval_seconds:g}s"
+                )
+
             if (
                 max_cycles is not None
                 and completed_cycles >= max_cycles
@@ -463,6 +525,14 @@ async def run_service(
                 break
 
     finally:
+        if wallet_intelligence_worker_task is not None:
+            wallet_intelligence_worker_task.cancel()
+            await asyncio.gather(
+                wallet_intelligence_worker_task,
+                return_exceptions=True,
+            )
+            print("[WALLET] Background worker shutdown complete.")
+
         if bi_worker_task is not None:
             bi_worker_task.cancel()
             await asyncio.gather(
