@@ -422,6 +422,7 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
             "SCOUT": scout_file,
             "FILTER": filter_file,
             "ANALYST": analyst_file,
+            "OPPORTUNITY_RANKER": ranked_file,
             "RISK": risk_file,
             "EXECUTOR": execution_file,
         },
