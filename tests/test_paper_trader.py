@@ -632,3 +632,33 @@ def test_policy_controls_exposure_and_position_count():
     assert summary["open_positions"] == 3
     assert summary["market_exposure_usd"] <= 40.0 * 0.20
     assert summary["policy_version"] == 1
+
+
+
+def test_conditional_risk_multiplier_halves_paper_risk_budget():
+    conditional = candidate()
+    conditional["risk_multiplier"] = 0.5
+
+    state, summary = paper_trader.process_cycle(
+        [conditional],
+        now=NOW,
+    )
+
+    position = state["positions"]["MintA"]
+    assert summary["open_positions"] == 1
+    assert position["risk_multiplier"] == 0.5
+    assert position["effective_risk_per_trade_pct"] == 0.5
+    assert position["risk_budget_usd"] == pytest.approx(0.20)
+    assert position["estimated_stop_loss_usd"] <= 0.20 + 1e-9
+    assert summary["entries_opened"][0]["risk_multiplier"] == 0.5
+
+
+@pytest.mark.parametrize("multiplier", [0, -0.1, 1.01, float("nan"), True])
+def test_invalid_risk_multiplier_blocks_paper_entry(multiplier):
+    item = candidate()
+    item["risk_multiplier"] = multiplier
+
+    state, summary = paper_trader.process_cycle([item], now=NOW)
+
+    assert state["positions"] == {}
+    assert summary["decisions"][0]["reason"] == "INVALID_RISK_MULTIPLIER"
