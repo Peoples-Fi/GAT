@@ -572,6 +572,7 @@ def generate_wallet_signal_report(
     observations_path=None,
     ohlcv_path=None,
     output_path=None,
+    signal_history_path=None,
 ):
     """Join wallet evidence to subsequent observed prices; never affects trading."""
     wallet_path = Path(wallet_report_path or WALLET_REPORT_FILE)
@@ -579,6 +580,7 @@ def generate_wallet_signal_report(
     observations_source = Path(observations_path or OBSERVATIONS_FILE)
     candles_source = Path(ohlcv_path or OHLCV_FILE)
     output = Path(output_path or OUTPUT_FILE)
+    signal_history_source = Path(signal_history_path or SIGNAL_HISTORY_FILE)
 
     if not wallet_path.exists():
         report = {
@@ -692,6 +694,15 @@ def generate_wallet_signal_report(
             "orders_submitted": 0,
         })
 
+    current_results = results
+    history_records = _merge_signal_history(
+        _read_signal_history(signal_history_source),
+        current_results,
+        generated_at,
+    )
+    _atomic_write_jsonl(signal_history_source, history_records)
+    results = history_records
+
     baseline_rows = [
         row for row in results
         if any(
@@ -732,6 +743,8 @@ def generate_wallet_signal_report(
         },
         "summary": {
             "tokens_total": len(results),
+            "unique_mints": len({row["mint"] for row in results}),
+            "latest_wallet_report_tokens": len(current_results),
             "tokens_with_signals": sum(bool(row["signals"]) for row in results),
             "tokens_without_signals": len(no_signal_rows),
             "tokens_with_market_anchor": sum(
@@ -744,7 +757,8 @@ def generate_wallet_signal_report(
         },
         "by_signal": _signal_aggregates(results),
         "limitations": [
-            "The current Helius report retains only the latest observation per mint; this report is a cross-sectional sample, not a historical panel.",
+            "Signal evaluations are persisted as one record per mint and wallet collection timestamp; repeated observations for one mint are correlated samples, not independent tokens.",
+            "Signal history is capped at 10,000 records; oldest records are dropped when the cap is reached.",
             "Signal availability is the wallet collection timestamp. Earlier on-chain block times are evidence attributes, not information-availability timestamps.",
             "Positive token-balance deltas can be transfers, not DEX buys.",
             "Parsed DEX swaps are a bounded provider sample and do not represent complete market-wide order flow.",
