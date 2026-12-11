@@ -2,11 +2,14 @@
 
 import math
 
+from config import settings
+
+
 HARD_LIMITS = {
-    "risk_per_trade_pct": 2.0,
-    "daily_loss_limit_pct": 5.0,
-    "max_total_exposure_pct": 35.0,
-    "max_open_positions": 5,
+    "risk_per_trade_pct": settings.MAX_RISK_PER_TRADE_PCT,
+    "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
+    "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
+    "max_open_positions": settings.MAX_OPEN_POSITIONS,
 }
 
 POLICY_KEYS = tuple(HARD_LIMITS)
