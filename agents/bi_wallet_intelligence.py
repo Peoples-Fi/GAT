@@ -223,10 +223,19 @@ def _market_anchor(mint, history_record, observations, collected_at):
             "entry_staleness_seconds": None,
         }
 
-    eligible = [
-        item for item in path
-        if item["_observed_datetime"] <= collected_at
-    ]
+    eligible = []
+    for item in path:
+        if item["_observed_datetime"] > collected_at:
+            continue
+        if item.get("observation_type") in {
+            "OHLCV_CLOSE", "OHLCV_EMPTY_INTERVAL"
+        }:
+            # Candle closes may be backfilled after the wallet signal was
+            # collected. Such a candle was not yet available as an entry quote.
+            retrieved_at = _parse_timestamp(item.get("source_observed_at"))
+            if retrieved_at is None or retrieved_at > collected_at:
+                continue
+        eligible.append(item)
     if not eligible:
         return None, {
             "status": "NO_MARKET_PRICE_AT_SIGNAL_TIME",
