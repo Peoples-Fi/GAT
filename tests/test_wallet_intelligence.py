@@ -193,3 +193,226 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
     assert len(calls) == 3
 
 
+
+
+
+def parsed_result(*, instruction="buy", creator=None, mint=None, timestamp=1_800_000_000):
+    mint = mint or MINT
+    creator = creator or FUNDER
+    return {
+        "signature": f"sig-{instruction}-{timestamp}",
+        "blockTime": timestamp,
+        "parserStatus": "OK",
+        "parsed": {
+            "feePayer": WALLET_B,
+            "summary": {
+                "type": "swap",
+                "description": "parsed swap",
+                "parsedData": {
+                    "protocol": "jupiter",
+                    "input_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "output_mint": mint,
+                    "in_amount": "1000000",
+                    "actual_out_amount": "2500000",
+                },
+            },
+            "instructions": [{
+                "instructionName": "route",
+                "decoded": {
+                    "accounts": [{
+                        "name": "user_transfer_authority",
+                        "pubkey": WALLET_A,
+                        "isSigner": True,
+                    }],
+                },
+            }],
+        },
+    }
+
+
+def pumpfun_create_event(mint, creator, timestamp=1_800_000_000, signature="create"):
+    return {
+        "signature": signature,
+        "blockTime": timestamp,
+        "parserStatus": "OK",
+        "parsed": {
+            "feePayer": WALLET_B,
+            "instructions": [{
+                "programId": wallet.PUMPFUN_PROGRAM,
+                "programName": "pump.fun",
+                "instructionName": "create_v2",
+                "decoded": {
+                    "args": {"creator": creator},
+                    "accounts": [
+                        {"name": "mint", "pubkey": mint, "isSigner": True},
+                    ],
+                },
+            }],
+        },
+    }
+
+
+def test_parsed_swap_classifier_proves_buy_direction_and_keeps_fee_payer_separate():
+    result = wallet.classify_parsed_swap(parsed_result(), MINT)
+    assert result["direction"] == "BUY"
+    assert result["input_mint"] != MINT
+    assert result["output_mint"] == MINT
+    assert result["trader_wallet"] == WALLET_A
+    assert result["fee_payer"] == WALLET_B
+    assert result["trader_wallet"] != result["fee_payer"]
+
+
+def test_parsed_swap_classifier_proves_sell_direction():
+    record = parsed_result()
+    record["parsed"]["summary"]["parsedData"]["input_mint"] = MINT
+    record["parsed"]["summary"]["parsedData"]["output_mint"] = (
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    )
+    result = wallet.classify_parsed_swap(record, MINT)
+    assert result["direction"] == "SELL"
+
+
+def test_transfer_or_unparsed_record_is_not_classified_as_dex_swap():
+    transfer = parsed_result()
+    transfer["parsed"]["summary"]["type"] = "transfer"
+    assert wallet.classify_parsed_swap(transfer, MINT) is None
+
+    failed = parsed_result()
+    failed["parserStatus"] = "ERROR"
+    assert wallet.classify_parsed_swap(failed, MINT) is None
+
+
+def test_swap_summary_counts_only_decoded_buy_and_sell_events():
+    buy = parsed_result(timestamp=1_800_000_010)
+    sell = parsed_result(timestamp=1_800_000_020)
+    sell["parsed"]["summary"]["parsedData"]["input_mint"] = MINT
+    sell["parsed"]["summary"]["parsedData"]["output_mint"] = (
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    )
+    transfer = parsed_result(timestamp=1_800_000_030)
+    transfer["parsed"]["summary"]["type"] = "transfer"
+
+    summary = wallet.summarize_parsed_swaps([buy, sell, transfer], MINT)
+    assert summary["buys"] == 1
+    assert summary["sells"] == 1
+    assert len(summary["transactions"]) == 2
+
+
+def test_creator_requires_decoded_pumpfun_create_argument_and_exact_mint():
+    create = pumpfun_create_event(MINT, FUNDER)
+    creator = wallet.extract_pumpfun_creator([create], MINT)
+    assert creator["status"] == "IDENTIFIED"
+    assert creator["address"] == FUNDER
+    assert creator["evidence_basis"] == "HELIUS_PARSED_PUMPFUN_CREATE_ARGUMENT"
+
+    wrong_mint = pumpfun_create_event(WALLET_B, FUNDER)
+    assert wallet.extract_pumpfun_creator([wrong_mint], MINT) is None
+
+
+def test_creator_launch_history_requires_same_decoded_creator_and_excludes_current_mint():
+    current = pumpfun_create_event(MINT, FUNDER, signature="current")
+    older = pumpfun_create_event(
+        WALLET_A, FUNDER, timestamp=1_700_000_000, signature="older"
+    )
+    other_creator = pumpfun_create_event(
+        WALLET_B, WALLET_A, timestamp=1_600_000_000, signature="other"
+    )
+    launches = wallet.extract_pumpfun_creator_launches(
+        [current, older, other_creator], FUNDER, exclude_mint=MINT
+    )
+    assert len(launches) == 1
+    assert launches[0]["mint"] == WALLET_A
+    assert launches[0]["signature"] == "older"
+
+
+def test_creator_history_marks_scan_coverage_and_launch_frequency():
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    creator = FUNDER
+    launch = {
+        "mint": WALLET_A,
+        "created_at": "2026-12-10T00:00:00+00:00",
+        "signature": "prior-launch",
+    }
+    complete_scan = {
+        "data": [pumpfun_create_event(WALLET_A, FUNDER)],
+        "scan": {
+            "stoppedOn": "windowEnd",
+            "scannedTransactions": 2,
+            "matchedTransactions": 1,
+            "creditsCharged": 11,
+        },
+    }
+    summary = wallet.summarize_creator_history(
+        creator, [launch], complete_scan, now
+    )
+    assert summary["status"] == "AVAILABLE"
+    assert summary["launches_returned"] == 1
+    assert summary["launches_last_7d"] == 1
+
+    partial_scan = {
+        "data": [],
+        "paginationToken": "next",
+        "scan": {"stoppedOn": "budget", "scannedTransactions": 1000},
+    }
+    partial = wallet.summarize_creator_history(
+        creator, [], partial_scan, now
+    )
+    assert partial["status"] == "PARTIAL"
+    assert partial["coverage"]["pagination_pending"] is True
+
+
+def test_parsed_scan_uses_scoped_endpoint_and_reserves_worst_case_credits(
+    monkeypatch, tmp_path
+):
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        wallet.settings, "WALLET_INTELLIGENCE_RPC_URL",
+        "https://mainnet.helius-rpc.com/?api-key=redacted",
+    )
+    monkeypatch.setattr(
+        wallet.settings, "WALLET_INTELLIGENCE_PARSED_SCAN_MAX_TRANSACTIONS", 1000
+    )
+    monkeypatch.setattr(
+        wallet.settings, "WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE", 9
+    )
+    monkeypatch.setattr(
+        wallet.settings, "WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY", 150
+    )
+    monkeypatch.setattr(
+        wallet.settings, "WALLET_INTELLIGENCE_TIMEOUT_SECONDS", 10
+    )
+    monkeypatch.setattr(wallet.settings, "RPC_MIN_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(
+        solana_rpc, "request_with_shared_limit",
+        lambda call, *args, **kwargs: call(*args, **kwargs),
+    )
+
+    calls = []
+
+    def fake_post(url, json, **kwargs):
+        calls.append((url, json))
+        return FakeResponse({
+            "data": [],
+            "scan": {
+                "stoppedOn": "windowEnd",
+                "scannedTransactions": 1000,
+                "matchedTransactions": 0,
+                "creditsCharged": 11,
+            },
+        })
+
+    cycle = {"requests_used": 0, "credits_estimated": 0}
+    result = wallet._parsed_scan_request(
+        MINT, {"mints": [{"mint": MINT}]},
+        now=now,
+        budget_path=tmp_path / "budget.json",
+        cycle=cycle,
+        request_callable=fake_post,
+    )
+    assert result["scan"]["creditsCharged"] == 11
+    assert cycle == {"requests_used": 1, "credits_estimated": 11}
+    assert calls[0][0] == (
+        "https://mainnet.helius-rpc.com/v1/parsed-events/scan?api-key=redacted"
+    )
+    assert calls[0][1]["budget"]["maxScannedTransactions"] == 1000
+

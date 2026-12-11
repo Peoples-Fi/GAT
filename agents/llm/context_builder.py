@@ -558,6 +558,163 @@ def _wallet_intelligence_evidence(source, now, max_age_hours):
                 "funders": _text_list(funding.get("funders"), 10, 64),
             })
 
+        creator_raw = item.get("creator")
+        creator_raw = creator_raw if isinstance(creator_raw, dict) else {}
+        creator = {
+            "address": _safe_text(creator_raw.get("address"), 64),
+            "status": _safe_text(creator_raw.get("status"), 40),
+            "instruction": _safe_text(creator_raw.get("instruction"), 40),
+            "program_id": _safe_text(creator_raw.get("program_id"), 64),
+            "signature": _safe_text(creator_raw.get("signature"), 120),
+            "created_at": _safe_text(creator_raw.get("created_at"), 40),
+            "fee_payer": _safe_text(creator_raw.get("fee_payer"), 64),
+            "evidence_basis": _safe_text(creator_raw.get("evidence_basis"), 100),
+        }
+
+        raw_history = item.get("creator_history")
+        raw_history = raw_history if isinstance(raw_history, dict) else {}
+        creator_launches = []
+        raw_launches = raw_history.get("launches")
+        for launch in (raw_launches[:20] if isinstance(raw_launches, list) else []):
+            if not isinstance(launch, dict):
+                continue
+            launch_mint = _safe_text(launch.get("mint"), 64)
+            if not launch_mint:
+                continue
+            creator_launches.append({
+                "mint": launch_mint,
+                "created_at": _safe_text(launch.get("created_at"), 40),
+                "signature": _safe_text(launch.get("signature"), 120),
+                "instruction": _safe_text(launch.get("instruction"), 40),
+                "program_id": _safe_text(launch.get("program_id"), 64),
+                "evidence_basis": _safe_text(launch.get("evidence_basis"), 100),
+            })
+        history_coverage = raw_history.get("coverage")
+        history_coverage = (
+            history_coverage if isinstance(history_coverage, dict) else {}
+        )
+        creator_history = {
+            "creator": _safe_text(raw_history.get("creator"), 64),
+            "status": _safe_text(raw_history.get("status"), 40),
+            "history_scope": _safe_text(raw_history.get("history_scope"), 100),
+            "launches_returned": _number(raw_history.get("launches_returned")),
+            "launches_last_24h": _number(raw_history.get("launches_last_24h")),
+            "launches_last_7d": _number(raw_history.get("launches_last_7d")),
+            "launches_last_30d": _number(raw_history.get("launches_last_30d")),
+            "earliest_launch": _safe_text(raw_history.get("earliest_launch"), 40),
+            "latest_launch": _safe_text(raw_history.get("latest_launch"), 40),
+            "median_launch_interval_hours": _number(
+                raw_history.get("median_launch_interval_hours")
+            ),
+            "coverage": {
+                "stopped_on": _safe_text(history_coverage.get("stopped_on"), 40),
+                "scanned_transactions": _number(
+                    history_coverage.get("scanned_transactions")
+                ),
+                "matched_transactions": _number(
+                    history_coverage.get("matched_transactions")
+                ),
+                "pagination_pending": (
+                    history_coverage.get("pagination_pending")
+                    if isinstance(history_coverage.get("pagination_pending"), bool)
+                    else None
+                ),
+                "complete_for_scanned_scope": (
+                    history_coverage.get("complete_for_scanned_scope")
+                    if isinstance(
+                        history_coverage.get("complete_for_scanned_scope"), bool
+                    ) else None
+                ),
+                "credits_charged": _number(
+                    history_coverage.get("credits_charged")
+                ),
+            },
+            "launches": creator_launches,
+            "limitations": _text_list(raw_history.get("limitations"), 10, 240),
+        }
+
+        raw_dex = item.get("dex_swaps")
+        raw_dex = raw_dex if isinstance(raw_dex, dict) else {}
+        dex_transactions = []
+        raw_dex_transactions = raw_dex.get("transactions")
+        for swap in (
+            raw_dex_transactions[:25]
+            if isinstance(raw_dex_transactions, list) else []
+        ):
+            if not isinstance(swap, dict):
+                continue
+            signature = _safe_text(swap.get("signature"), 120)
+            if not signature:
+                continue
+            dex_transactions.append({
+                "signature": signature,
+                "block_time": _safe_text(swap.get("block_time"), 40),
+                "direction": _safe_text(swap.get("direction"), 40),
+                "protocol": _safe_text(swap.get("protocol"), 60),
+                "trader_wallet": _safe_text(swap.get("trader_wallet"), 64),
+                "fee_payer": _safe_text(swap.get("fee_payer"), 64),
+                "input_mint": _safe_text(swap.get("input_mint"), 64),
+                "input_amount": _safe_text(swap.get("input_amount"), 80),
+                "output_mint": _safe_text(swap.get("output_mint"), 64),
+                "output_amount": _safe_text(swap.get("output_amount"), 80),
+                "description": _safe_text(swap.get("description"), 240),
+                "evidence_basis": _safe_text(swap.get("evidence_basis"), 100),
+            })
+        dex_swaps = {
+            "status": _safe_text(raw_dex.get("status"), 40),
+            "buys": _number(raw_dex.get("buys")),
+            "sells": _number(raw_dex.get("sells")),
+            "round_trip_or_complex": _number(
+                raw_dex.get("round_trip_or_complex")
+            ),
+            "unique_signer_wallets": _number(
+                raw_dex.get("unique_signer_wallets")
+            ),
+            "fee_payers": _number(raw_dex.get("fee_payers")),
+            "first_observed_swap": _safe_text(
+                raw_dex.get("first_observed_swap"), 40
+            ),
+            "last_observed_swap": _safe_text(
+                raw_dex.get("last_observed_swap"), 40
+            ),
+            "coverage": (
+                {
+                    "stopped_on": _safe_text(
+                        (raw_dex.get("coverage") or {}).get("stopped_on"), 40
+                    ),
+                    "scanned_transactions": _number(
+                        (raw_dex.get("coverage") or {}).get("scanned_transactions")
+                    ),
+                    "matched_transactions": _number(
+                        (raw_dex.get("coverage") or {}).get("matched_transactions")
+                    ),
+                    "pagination_pending": (
+                        (raw_dex.get("coverage") or {}).get("pagination_pending")
+                        if isinstance(
+                            (raw_dex.get("coverage") or {}).get("pagination_pending"),
+                            bool,
+                        ) else None
+                    ),
+                    "complete_for_scanned_scope": (
+                        (raw_dex.get("coverage") or {}).get(
+                            "complete_for_scanned_scope"
+                        )
+                        if isinstance(
+                            (raw_dex.get("coverage") or {}).get(
+                                "complete_for_scanned_scope"
+                            ), bool
+                        ) else None
+                    ),
+                    "credits_charged": _number(
+                        (raw_dex.get("coverage") or {}).get("credits_charged")
+                    ),
+                }
+                if isinstance(raw_dex.get("coverage"), dict) else None
+            ),
+            "transactions": dex_transactions,
+            "limitations": _text_list(raw_dex.get("limitations"), 8, 240),
+        }
+
         coverage = item.get("coverage")
         coverage = coverage if isinstance(coverage, dict) else {}
         tokens.append({
@@ -571,6 +728,9 @@ def _wallet_intelligence_evidence(source, now, max_age_hours):
             "early_wallets": early_wallets,
             "wallet_funding": wallet_funding,
             "shared_funders": shared_funders,
+            "creator": creator,
+            "creator_history": creator_history,
+            "dex_swaps": dex_swaps,
             "coverage": {
                 "transaction_history": _safe_text(
                     coverage.get("transaction_history"), 60
@@ -588,6 +748,13 @@ def _wallet_intelligence_evidence(source, now, max_age_hours):
                     coverage.get("funding_sample_limit_reached")
                     if isinstance(coverage.get("funding_sample_limit_reached"), bool)
                     else None
+                ),
+                "dex_swaps": _safe_text(coverage.get("dex_swaps"), 40),
+                "creator_discovery": _safe_text(
+                    coverage.get("creator_discovery"), 40
+                ),
+                "creator_history": _safe_text(
+                    coverage.get("creator_history"), 40
                 ),
             },
             "limitations": _text_list(item.get("limitations"), 10, 240),
@@ -616,6 +783,20 @@ def _wallet_intelligence_evidence(source, now, max_age_hours):
             ),
             "shared_funder_signals": sum(
                 len(token["shared_funders"]) for token in tokens
+            ),
+            "dex_buys": sum(
+                _number(token["dex_swaps"].get("buys")) or 0 for token in tokens
+            ),
+            "dex_sells": sum(
+                _number(token["dex_swaps"].get("sells")) or 0 for token in tokens
+            ),
+            "creators_identified": sum(
+                1 for token in tokens
+                if token["creator"].get("status") == "IDENTIFIED"
+            ),
+            "creator_prior_launches": sum(
+                _number(token["creator_history"].get("launches_returned")) or 0
+                for token in tokens
             ),
         },
         "tokens": tokens,
