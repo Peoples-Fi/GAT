@@ -675,7 +675,7 @@ def test_legacy_position_snapshot_migrates_with_full_risk_multiplier(tmp_path):
     state_file = tmp_path / "legacy_paper_state.json"
     state_file.write_text(json.dumps(state), encoding="utf-8")
 
-    loaded = paper_trader.load_state(state_file, now=NOW)
+    loaded = paper_trader.load_state(state_file)
 
     migrated = loaded["positions"]["MintA"]
     assert migrated["risk_multiplier"] == 1.0
