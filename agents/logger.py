@@ -368,6 +368,11 @@ def _build_pipeline_decision(
         "filter_status": item.get("filter_status"),
         "security_approved": item.get("security_approved"),
         "security_assessment": item.get("security_assessment"),
+        "security_conditional": item.get("security_conditional"),
+        "risk_multiplier": item.get("risk_multiplier"),
+        "effective_risk_per_trade_pct": item.get(
+            "effective_risk_per_trade_pct"
+        ),
         "discovery_sources": item.get("discovery_sources", []),
         "grok_discovery": item.get("grok_discovery"),
         "risk_status": item.get("risk_status"),
