@@ -18,10 +18,10 @@ def test_baseline_preserves_current_configuration():
 
 
 @pytest.mark.parametrize("key,value", [
-    ("risk_per_trade_pct", 2.01),
-    ("daily_loss_limit_pct", 5.01),
-    ("max_total_exposure_pct", 35.01),
-    ("max_open_positions", 6),
+    ("risk_per_trade_pct", 1.01),
+    ("daily_loss_limit_pct", 3.01),
+    ("max_total_exposure_pct", 20.01),
+    ("max_open_positions", 4),
     ("risk_per_trade_pct", float("nan")),
     ("risk_per_trade_pct", float("inf")),
     ("max_open_positions", 2.5),
@@ -40,7 +40,7 @@ def test_proposal_does_not_change_active_policy(tmp_path):
 
     proposal = adaptive_policy.propose_policy(
         path,
-        {"risk_per_trade_pct": 1.5},
+        {"risk_per_trade_pct": 0.75},
         "Prueba de mayor tolerancia al riesgo",
     )
 
@@ -63,7 +63,7 @@ def test_activation_requires_successful_comparison(tmp_path):
     path = tmp_path / "strategy_policy.json"
     proposal = adaptive_policy.propose_policy(
         path,
-        {"risk_per_trade_pct": 1.5},
+        {"risk_per_trade_pct": 0.75},
         "Propuesta de prueba",
     )
 
@@ -88,7 +88,7 @@ def test_activation_requires_successful_comparison(tmp_path):
     )
 
     assert activated["active_version"] == 1
-    assert activated["active_policy"]["risk_per_trade_pct"] == 1.5
+    assert activated["active_policy"]["risk_per_trade_pct"] == 0.75
     assert activated["pending"] is None
 
 
@@ -96,7 +96,7 @@ def test_rollback_restores_previous_policy(tmp_path):
     path = tmp_path / "strategy_policy.json"
     proposal = adaptive_policy.propose_policy(
         path,
-        {"risk_per_trade_pct": 1.5},
+        {"risk_per_trade_pct": 0.75},
         "Propuesta",
     )
     adaptive_policy.activate_policy(
@@ -127,14 +127,14 @@ def test_existing_pending_proposal_cannot_be_overwritten(tmp_path):
     path = tmp_path / "strategy_policy.json"
     adaptive_policy.propose_policy(
         path,
-        {"risk_per_trade_pct": 1.2},
+        {"risk_per_trade_pct": 0.9},
         "Primera propuesta",
     )
 
     with pytest.raises(ValueError, match="pendiente"):
         adaptive_policy.propose_policy(
             path,
-            {"risk_per_trade_pct": 1.4},
+            {"risk_per_trade_pct": 0.8},
             "Segunda propuesta",
         )
 
@@ -174,7 +174,7 @@ def test_document_rejects_history_version_gap():
 
 def test_document_rejects_active_policy_not_matching_history():
     document = adaptive_policy.default_document()
-    document["active_policy"]["risk_per_trade_pct"] = 1.5
+    document["active_policy"]["risk_per_trade_pct"] = 0.9
     with pytest.raises(ValueError, match="no coincide"):
         adaptive_policy._validate_document(document)
 
@@ -182,7 +182,7 @@ def test_document_rejects_active_policy_not_matching_history():
 def test_document_rejects_pending_proposal_from_old_version(tmp_path):
     path = tmp_path / "strategy_policy.json"
     adaptive_policy.propose_policy(
-        path, {"risk_per_trade_pct": 1.5}, "Propuesta de prueba"
+        path, {"risk_per_trade_pct": 0.75}, "Propuesta de prueba"
     )
     document = adaptive_policy.load_policy(path)
     document["pending"]["base_version"] = 9
@@ -195,3 +195,24 @@ def test_document_rejects_non_integer_history_position_limit():
     document["history"][0]["policy"]["max_open_positions"] = 3.0
     with pytest.raises(ValueError):
         adaptive_policy._validate_document(document)
+
+
+
+def test_hard_limits_match_gat_risk_configuration():
+    from config import settings
+
+    assert risk_guard.HARD_LIMITS == {
+        "risk_per_trade_pct": settings.MAX_RISK_PER_TRADE_PCT,
+        "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
+        "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
+        "max_open_positions": settings.MAX_OPEN_POSITIONS,
+    }
+
+
+def test_adaptive_policy_cannot_increase_baseline_risk_caps(tmp_path):
+    with pytest.raises(ValueError):
+        adaptive_policy.propose_policy(
+            tmp_path / "strategy_policy.json",
+            {"risk_per_trade_pct": 1.01},
+            "Propuesta fuera del límite de GAT",
+        )
