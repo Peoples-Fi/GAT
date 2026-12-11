@@ -72,8 +72,8 @@ def test_pipeline_records_cycle_and_agent_states(monkeypatch):
     logged_cycles = []
 
     for name in (
-        "scout", "filter_agent", "analyst", "risk",
-        "executor", "paper_trader",
+        "scout", "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor", "paper_trader",
     ):
         monkeypatch.setattr(
             getattr(main, name),
@@ -109,7 +109,8 @@ def test_pipeline_records_failed_agent(monkeypatch):
     monkeypatch.setattr(main.scout, "main", fail_scout)
 
     for name in (
-        "filter_agent", "analyst", "risk", "executor", "paper_trader"
+        "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor", "paper_trader"
     ):
         monkeypatch.setattr(
             getattr(main, name),
@@ -624,7 +625,7 @@ def test_pipeline_records_paper_trader_as_disabled(monkeypatch):
 
     assert result["pipeline_status"] == "COMPLETED"
     assert paper_state["status"] == "DISABLED"
-    assert len(result["agents"]) == 6
+    assert len(result["agents"]) == 7
     assert logged_cycles[0]["cycle_id"] == result["cycle_id"]
 
 
@@ -652,3 +653,35 @@ def test_run_service_skips_listener_when_disabled(monkeypatch):
     assert result == 1
     assert listener_calls == []
     assert received_batches == [[]]
+
+
+
+def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
+    calls = []
+
+    for name in ("scout", "filter_agent", "analyst", "risk", "executor", "paper_trader"):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda name=name: calls.append(name),
+        )
+
+    def fail_ranker():
+        calls.append("opportunity_ranker")
+        raise RuntimeError("Simulated ranker failure")
+
+    monkeypatch.setattr(main.opportunity_ranker, "main", fail_ranker)
+    logged = []
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda cycle=None: logged.append(cycle),
+    )
+
+    with pytest.raises(RuntimeError, match="Simulated ranker failure"):
+        main.main()
+
+    assert calls == ["scout", "filter_agent", "analyst", "opportunity_ranker"]
+    assert logged[0]["failed_agent"] == "OPPORTUNITY_RANKER"
+    assert logged[0]["agents"][3]["status"] == "FAILED"
+    assert logged[0]["agents"][4]["status"] == "PENDING"
