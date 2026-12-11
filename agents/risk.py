@@ -65,12 +65,27 @@ def evaluate_candidate(candidate):
     opportunity_score = candidate.get("opportunity_score")
     rank_decision = candidate.get("decision")
     security_assessment = candidate.get("security_assessment")
+    conditional_security = (
+        filter_status == "REVIEW"
+        and candidate.get("security_conditional") is True
+        and isinstance(security_assessment, dict)
+        and security_assessment.get("severity") == "ELEVATED"
+        and security_assessment.get("verification_complete") is True
+        and security_assessment.get("conditional_eligible") is True
+        and not security_assessment.get("critical_findings")
+    )
+    full_security_approval = (
+        filter_status == "PASSED" and security_approved
+    )
 
     if not is_valid_solana_mint(mint):
         reasons.append("Valid token mint is required")
 
-    if filter_status != "PASSED" or not security_approved:
-        reasons.append("Security approval from FILTER is required")
+    if not full_security_approval and not conditional_security:
+        reasons.append(
+            "Full FILTER approval or explicitly bounded conditional "
+            "security eligibility is required"
+        )
 
     if rank_decision is not None and rank_decision != "TRADE_CANDIDATE":
         reasons.append(
@@ -86,7 +101,17 @@ def evaluate_candidate(candidate):
             reasons.append(
                 "FILTER security assessment contains critical findings"
             )
-        if (
+        if conditional_security:
+            if not (
+                severity == "ELEVATED"
+                and security_assessment.get("verification_complete") is True
+                and security_assessment.get("conditional_eligible") is True
+                and not critical_findings
+            ):
+                reasons.append(
+                    "Conditional security findings failed validation"
+                )
+        elif (
             severity != "CLEAR"
             or security_assessment.get("verification_complete") is not True
         ):
@@ -115,6 +140,10 @@ def evaluate_candidate(candidate):
     if candidate.get("trading_allowed") is not False:
         reasons.append("Trading must remain disabled in this version")
 
+    risk_multiplier = 0.5 if conditional_security else 1.0
+    effective_risk_per_trade_pct = (
+        MAX_RISK_PER_TRADE_PCT * risk_multiplier
+    )
     eligible = len(reasons) == 0
 
     return {
@@ -138,12 +167,15 @@ def evaluate_candidate(candidate):
         "opportunity_score": opportunity_score,
         "filter_status": filter_status,
         "security_approved": security_approved,
+        "security_conditional": conditional_security,
+        "risk_multiplier": risk_multiplier,
+        "effective_risk_per_trade_pct": effective_risk_per_trade_pct,
         "risk_status": "ELIGIBLE_FOR_SIMULATION" if eligible else "BLOCKED",
         "simulation_allowed": eligible,
         "trading_allowed": False,
         "position_size_usd": 0.0,
         "risk_budget_usd": round(
-            INITIAL_CAPITAL * MAX_RISK_PER_TRADE_PCT / 100, 2
+            INITIAL_CAPITAL * effective_risk_per_trade_pct / 100, 2
         ),
         "reasons": reasons,
     }
