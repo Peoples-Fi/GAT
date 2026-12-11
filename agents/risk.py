@@ -87,12 +87,8 @@ def evaluate_candidate(candidate):
                 "FILTER security assessment contains critical findings"
             )
         if (
-            security_assessment.get("verification_complete") is False
-            or severity in {
-                "UNVERIFIED",
-                "ELEVATED",
-                "ELEVATED_AND_UNVERIFIED",
-            }
+            severity != "CLEAR"
+            or security_assessment.get("verification_complete") is not True
         ):
             reasons.append(
                 "FILTER security assessment is elevated or incomplete"
