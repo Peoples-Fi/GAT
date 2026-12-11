@@ -63,12 +63,40 @@ def evaluate_candidate(candidate):
     filter_status = candidate.get("filter_status", "UNKNOWN")
     security_approved = candidate.get("security_approved") is True
     opportunity_score = candidate.get("opportunity_score")
+    rank_decision = candidate.get("decision")
+    security_assessment = candidate.get("security_assessment")
 
     if not is_valid_solana_mint(mint):
         reasons.append("Valid token mint is required")
 
     if filter_status != "PASSED" or not security_approved:
         reasons.append("Security approval from FILTER is required")
+
+    if rank_decision is not None and rank_decision != "TRADE_CANDIDATE":
+        reasons.append(
+            "Opportunity Ranker did not classify candidate as TRADE_CANDIDATE"
+        )
+
+    if isinstance(security_assessment, dict):
+        severity = security_assessment.get("severity")
+        critical_findings = security_assessment.get("critical_findings")
+        if severity == "CRITICAL" or (
+            isinstance(critical_findings, list) and critical_findings
+        ):
+            reasons.append(
+                "FILTER security assessment contains critical findings"
+            )
+        if (
+            security_assessment.get("verification_complete") is False
+            or severity in {
+                "UNVERIFIED",
+                "ELEVATED",
+                "ELEVATED_AND_UNVERIFIED",
+            }
+        ):
+            reasons.append(
+                "FILTER security assessment is elevated or incomplete"
+            )
 
     if opportunity_score is None:
         reasons.append("Opportunity score is unavailable")
@@ -99,6 +127,13 @@ def evaluate_candidate(candidate):
         "strategy": candidate.get("strategy"),
         "strategy_version": candidate.get("strategy_version"),
         "strategies": candidate.get("strategies", []),
+        "decision": rank_decision,
+        "rank": candidate.get("rank"),
+        "rank_score": candidate.get("rank_score"),
+        "data_quality_score": candidate.get("data_quality_score"),
+        "security_classification": candidate.get("security_classification"),
+        "discovery_sources": candidate.get("discovery_sources", []),
+        "grok_discovery": candidate.get("grok_discovery"),
         "market_data": (
             candidate.get("market_data")
             if isinstance(candidate.get("market_data"), dict)
