@@ -704,7 +704,12 @@ def generate_wallet_signal_report(
         generated_at,
     )
     _atomic_write_jsonl(signal_history_source, history_records)
-    results = history_records
+    unkeyed_results = [
+        item for item in current_results
+        if not isinstance(item.get("wallet_collection_at"), str)
+        or _parse_timestamp(item.get("wallet_collection_at")) is None
+    ]
+    results = [*history_records, *unkeyed_results]
 
     baseline_rows = [
         row for row in results
