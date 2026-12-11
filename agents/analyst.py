@@ -195,6 +195,20 @@ def analyze_candidates(
             else None
         )
 
+        security_assessment = (
+            filter_result.get("security_assessment")
+            if isinstance(filter_result, dict)
+            else None
+        )
+        security_conditional = (
+            filter_status == "REVIEW"
+            and isinstance(security_assessment, dict)
+            and security_assessment.get("severity") == "ELEVATED"
+            and security_assessment.get("verification_complete") is True
+            and security_assessment.get("conditional_eligible") is True
+            and not security_assessment.get("critical_findings")
+        )
+
         if profile is None:
             score = None
             analysis_reasons = [
@@ -222,12 +236,9 @@ def analyze_candidates(
                 else "INSUFFICIENT_DATA"
             ),
             "filter_status": filter_status,
-            "security_assessment": (
-                filter_result.get("security_assessment")
-                if isinstance(filter_result, dict)
-                else None
-            ),
+            "security_assessment": security_assessment,
             "security_approved": filter_status == "PASSED",
+            "security_conditional": security_conditional,
             "discovery_sources": candidate.get("sources", []),
             "grok_discovery": candidate.get("grok_discovery"),
             "trading_allowed": False,
