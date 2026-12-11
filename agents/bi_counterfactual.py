@@ -548,10 +548,31 @@ def generate_filter_bypass_report(
                 None,
             )
 
+            ranker_event = (
+                group["OPPORTUNITY_RANKER"][0]
+                if group["OPPORTUNITY_RANKER"]
+                else None
+            )
+            risk_event = (
+                group["RISK"][0] if group["RISK"] else None
+            )
+            executor_event = (
+                group["EXECUTOR"][0] if group["EXECUTOR"] else None
+            )
+            was_conditionally_simulated = (
+                ranker_event is not None
+                and ranker_event.get("decision_status") == "TRADE_CANDIDATE"
+                and risk_event is not None
+                and risk_event.get("decision_status") == "ELIGIBLE_FOR_SIMULATION"
+                and executor_event is not None
+                and executor_event.get("decision_status") == "APPROVED"
+            )
+
             if (
                 first_blocked_case is None
                 and scout_event is not None
                 and filter_event is not None
+                and not was_conditionally_simulated
                 and filter_event.get("decision_status") in (
                     "REVIEW",
                     "REJECTED",
