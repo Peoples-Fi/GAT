@@ -244,6 +244,7 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
 
     filter_file = tmp_path / "filter_results.json"
     analyst_file = tmp_path / "analyst_results.json"
+    ranked_file = tmp_path / "opportunity_rankings.json"
     risk_file = tmp_path / "risk_results.json"
     execution_file = tmp_path / "execution_results.json"
 
