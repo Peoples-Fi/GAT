@@ -228,6 +228,13 @@ def _records(value):
     return None
 
 
+def _has_more(value):
+    return (
+        isinstance(value, dict)
+        and bool(value.get("paginationToken") or value.get("pagination_token"))
+    )
+
+
 def _reserve(path, now, credits, cycle):
     if cycle["requests_used"] >= settings.WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE:
         raise WalletBudgetExhausted("CYCLE_REQUEST_BUDGET_EXHAUSTED")
@@ -398,13 +405,16 @@ def collect_pending_wallet_intelligence(
             "coverage": {
                 "transaction_history": "NOT_CHECKED",
                 "funding_history": "NOT_CHECKED",
-                "wallets_checked": 0, "history_limit_reached": False,
+                "wallets_checked": 0,
+                "history_limit_reached": False,
+                "funding_sample_limit_reached": False,
             },
             "signals": [],
             "limitations": [
                 "Positive token balance delta is an early recipient candidate, not proof of a DEX purchase.",
                 "Shared funding does not prove shared ownership or coordinated intent.",
                 "Only the first five observed early recipient candidates are checked for SOL/WSOL funding.",
+                "Funding checks inspect at most 50 inbound SOL/WSOL transfers per wallet; no transfer-history pagination is performed.",
                 "Creator launch history and KOL timing are not included in this phase.",
                 "Wallet evidence is informational and cannot change FILTER, RISK, ranking, or execution decisions.",
             ],
@@ -426,7 +436,10 @@ def collect_pending_wallet_intelligence(
             if transactions is None:
                 raise WalletIntelligenceError("TRANSACTION_RESPONSE_INVALID")
             token["transactions_scanned"] = len(transactions)
-            limited = len(transactions) >= settings.WALLET_INTELLIGENCE_MAX_TRANSACTIONS
+            limited = (
+                len(transactions) >= settings.WALLET_INTELLIGENCE_MAX_TRANSACTIONS
+                or _has_more(result)
+            )
             token["coverage"]["transaction_history"] = "LIMIT_REACHED" if limited else "RETURNED"
             token["coverage"]["history_limit_reached"] = limited
             early = extract_early_wallet_candidates(
@@ -466,6 +479,8 @@ def collect_pending_wallet_intelligence(
                     transfers = _records(result)
                     if transfers is None:
                         raise WalletIntelligenceError("FUNDING_RESPONSE_INVALID")
+                    if len(transfers) >= 50 or _has_more(result):
+                        token["coverage"]["funding_sample_limit_reached"] = True
                     funders = extract_incoming_funders(
                         transfers, owner, entry["first_observed_at"]
                     )
@@ -485,11 +500,15 @@ def collect_pending_wallet_intelligence(
                         "wallet": owner, "status": "UNKNOWN",
                         "funders": [], "error": str(exc),
                     })
-            token["coverage"]["funding_history"] = (
-                "COMPLETE_FOR_SELECTED_WALLETS"
-                if funding_complete and token["coverage"]["wallets_checked"] == len(early)
-                else "PARTIAL_OR_UNAVAILABLE"
-            )
+            if not early:
+                funding_status = "NO_EARLY_WALLETS"
+            elif token["coverage"]["funding_sample_limit_reached"]:
+                funding_status = "SAMPLE_LIMIT_REACHED"
+            elif funding_complete and token["coverage"]["wallets_checked"] == len(early):
+                funding_status = "CHECKED_UP_TO_50_PER_WALLET"
+            else:
+                funding_status = "PARTIAL_OR_UNAVAILABLE"
+            token["coverage"]["funding_history"] = funding_status
             token["shared_funders"] = build_shared_funder_signals(token["wallet_funding"])
             for relation in token["shared_funders"]:
                 token["signals"].append({
@@ -499,7 +518,10 @@ def collect_pending_wallet_intelligence(
                     "interpretation": relation["interpretation"],
                 })
             token["status"] = "COMPLETED" if funding_complete else "PARTIAL"
-            if token["coverage"]["history_limit_reached"]:
+            if (
+                token["coverage"]["history_limit_reached"]
+                or token["coverage"]["funding_sample_limit_reached"]
+            ):
                 token["status"] = "PARTIAL"
 
         token["requests_used"] = cycle["requests_used"]

@@ -84,6 +84,13 @@ def test_helius_url_guard_rejects_unsupported_endpoints(url):
     assert not wallet._helius_url_allowed(url)
 
 
+def test_pagination_metadata_is_treated_as_incomplete_coverage():
+    assert wallet._has_more({"data": [], "paginationToken": "next-page"})
+    assert wallet._has_more({"data": [], "pagination_token": "next-page"})
+    assert not wallet._has_more({"data": [], "paginationToken": None})
+    assert not wallet._has_more([{"signature": "one"}])
+
+
 def test_helius_url_guard_accepts_https_rpc():
     assert wallet._helius_url_allowed(
         "https://mainnet.helius-rpc.com/?api-key=redacted"

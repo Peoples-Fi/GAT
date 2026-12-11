@@ -584,6 +584,11 @@ def _wallet_intelligence_evidence(source, now, max_age_hours):
                     if isinstance(coverage.get("history_limit_reached"), bool)
                     else None
                 ),
+                "funding_sample_limit_reached": (
+                    coverage.get("funding_sample_limit_reached")
+                    if isinstance(coverage.get("funding_sample_limit_reached"), bool)
+                    else None
+                ),
             },
             "limitations": _text_list(item.get("limitations"), 10, 240),
         })
