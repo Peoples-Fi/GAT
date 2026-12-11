@@ -87,7 +87,7 @@ propuesta.
 
 def build_system_instructions():
     """Combine the GAT contract with local, attributed research prompts."""
-    return SYSTEM_INSTRUCTIONS + "\\n\\n" + compose_prompts(
+    return SYSTEM_INSTRUCTIONS + "\n\n" + compose_prompts(
         "market_analyst",
         "token_safety",
         "wallet_intelligence",
