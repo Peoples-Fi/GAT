@@ -120,6 +120,9 @@ def test_x_search_returns_only_cited_valid_mints(tmp_path, config):
     assert result["candidates"][0]["sources"] == ["GROK_X_SEARCH"]
 
     call = client.calls[0]
+    assert "narrativas emergentes" in call["input"].lower()
+    assert "mint" in call["input"].lower()
+    assert "Fecha UTC de referencia: 2026-12-10" in call["input"]
     assert call["max_turns"] == 1
     assert call["parallel_tool_calls"] is False
     assert call["store"] is False
