@@ -15,6 +15,7 @@ AGENT_FILES = {
     "SCOUT": DATA_DIR / "scout_candidates.json",
     "FILTER": DATA_DIR / "filter_results.json",
     "ANALYST": DATA_DIR / "analyst_results.json",
+    "OPPORTUNITY_RANKER": DATA_DIR / "opportunity_rankings.json",
     "RISK": DATA_DIR / "risk_results.json",
     "EXECUTOR": DATA_DIR / "execution_results.json",
 }
@@ -170,8 +171,8 @@ def create_log_entry(cycle=None):
         "error": cycle.get("error"),
         "agent_runs": cycle.get("agents", []),
         "pipeline": (
-            "SCOUT -> FILTER -> ANALYST -> RISK -> "
-            "EXECUTOR -> PAPER_TRADER"
+            "SCOUT -> FILTER -> ANALYST -> OPPORTUNITY_RANKER -> "
+            "RISK -> EXECUTOR -> PAPER_TRADER"
         ),
         "paper_trading_enabled": settings.PAPER_TRADING_ENABLED,
         "agents": agents,
@@ -228,6 +229,8 @@ def _decision_status(agent, item):
             if item.get("security_approved") is True
             else "SECURITY_BLOCKED"
         )
+    if agent == "OPPORTUNITY_RANKER":
+        return item.get("decision", "UNKNOWN")
     if agent == "RISK":
         return item.get("risk_status", "UNKNOWN")
     if agent == "EXECUTOR":
@@ -357,8 +360,16 @@ def _build_pipeline_decision(
         "filter_reasons": item.get("filter_reasons", []),
         "score": score,
         "opportunity_class": item.get("opportunity_class"),
+        "opportunity_rank": item.get("rank"),
+        "rank_score": item.get("rank_score"),
+        "rank_decision": item.get("decision"),
+        "data_quality_score": item.get("data_quality_score"),
+        "security_classification": item.get("security_classification"),
         "filter_status": item.get("filter_status"),
         "security_approved": item.get("security_approved"),
+        "security_assessment": item.get("security_assessment"),
+        "discovery_sources": item.get("discovery_sources", []),
+        "grok_discovery": item.get("grok_discovery"),
         "risk_status": item.get("risk_status"),
         "simulation_allowed": item.get("simulation_allowed"),
         "execution_status": item.get("execution_status"),
@@ -419,7 +430,9 @@ def append_pipeline_decisions(cycle):
 
     # Resultados JSON de las etapas posteriores: se leen solo si
     # la etapa terminó en este ciclo, evitando usar archivos obsoletos.
-    for agent in ("FILTER", "ANALYST", "RISK", "EXECUTOR"):
+    for agent in (
+        "FILTER", "ANALYST", "OPPORTUNITY_RANKER", "RISK", "EXECUTOR"
+    ):
         if agent_status.get(agent) != "COMPLETED":
             continue
 
@@ -545,7 +558,10 @@ def append_pipeline_decisions(cycle):
             if not isinstance(mint, str) or not mint:
                 continue
 
-            order = ("SCOUT", "FILTER", "ANALYST", "RISK", "EXECUTOR")
+            order = (
+                "SCOUT", "FILTER", "ANALYST",
+                "OPPORTUNITY_RANKER", "RISK", "EXECUTOR",
+            )
             index = order.index(agent) if agent in order else 0
             identity = record_identity(agent, item)
 
