@@ -1,0 +1,182 @@
+import json
+
+from agents import opportunity_ranker as ranker
+
+
+def _analyst_candidate(mint, **overrides):
+    item = {
+        "mint": mint,
+        "symbol": "TEST",
+        "name": "Test Token",
+        "strategy": "EARLY-STAGE",
+        "strategies": ["EARLY-STAGE"],
+        "strategy_version": 1,
+        "opportunity_score": 82.0,
+        "filter_status": "PASSED",
+        "security_approved": True,
+        "security_assessment": {
+            "severity": "CLEAR",
+            "verification_complete": True,
+        },
+        "market_data": {
+            "scout_score": 80.0,
+            "price_usd": 0.001,
+            "price_observed_at": "2026-12-11T12:00:00+00:00",
+            "liquidity": 50000,
+            "volume_1h": 60000,
+            "market_cap": 150000,
+            "age_hours": 5.0,
+        },
+        "analysis_reasons": [],
+        "filter_reasons": [],
+        "trading_allowed": False,
+        "discovery_sources": ["LATEST PROFILES"],
+    }
+    item.update(overrides)
+    return item
+
+
+def _watch_candidate(mint, score=98.0):
+    return {
+        "status": "WATCHLIST",
+        "mint": mint,
+        "symbol": "WATCH",
+        "name": "Watch Token",
+        "strategy": "EARLY-STAGE",
+        "strategies": ["EARLY-STAGE"],
+        "strategy_version": 1,
+        "score": score,
+        "liquidity": 12000,
+        "volume_1h": 20000,
+        "market_cap": 100000,
+        "age_hours": 2.5,
+        "price_usd": 0.001,
+        "price_observed_at": "2026-12-11T12:00:00+00:00",
+        "reasons": ["Near threshold"],
+        "sources": ["LATEST PROFILES"],
+    }
+
+
+def test_ranker_marks_filter_passed_high_score_as_candidate():
+    results = ranker.rank_candidates(
+        [_analyst_candidate("ApprovedMint123")],
+        [],
+    )
+
+    assert len(results) == 1
+    assert results[0]["decision"] == "TRADE_CANDIDATE"
+    assert results[0]["security_approved"] is True
+    assert results[0]["simulation_allowed"] is False
+    assert results[0]["trading_allowed"] is False
+    assert results[0]["execution_authorized"] is False
+
+
+def test_watchlist_is_retained_but_never_security_approved():
+    results = ranker.rank_candidates(
+        [],
+        [_watch_candidate("WatchMint123")],
+    )
+
+    assert results[0]["decision"] == "WATCH"
+    assert results[0]["filter_status"] == "NOT_EVALUATED"
+    assert results[0]["security_approved"] is False
+    assert results[0]["score_basis"] == "SCOUT_SCORE_PROXY"
+    assert results[0]["trading_allowed"] is False
+    assert results[0]["simulation_allowed"] is False
+
+
+def test_rejected_candidate_cannot_become_candidate_from_high_score():
+    item = _analyst_candidate(
+        "RejectedMint123",
+        filter_status="REJECTED",
+        security_approved=False,
+        security_assessment={"severity": "CRITICAL"},
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "REJECT"
+    assert result["security_classification"] == "CRITICAL_OR_POLICY_REJECT"
+
+
+def test_review_candidate_stays_watch_even_with_high_score():
+    item = _analyst_candidate(
+        "ReviewMint123",
+        filter_status="REVIEW",
+        security_approved=False,
+        security_assessment={"severity": "UNVERIFIED"},
+        filter_reasons=["RPC holder information unavailable"],
+    )
+
+    result = ranker.rank_candidates([item], [])[0]
+    assert result["decision"] == "WATCH"
+    assert result["security_classification"] == "UNVERIFIED"
+    assert result["security_approved"] is False
+
+
+def test_watchlist_duplicate_is_overridden_by_analyst_record():
+    results = ranker.rank_candidates(
+        [_analyst_candidate("SharedMint123")],
+        [_watch_candidate("SharedMint123")],
+    )
+
+    assert len(results) == 1
+    assert results[0]["decision"] == "TRADE_CANDIDATE"
+
+
+def test_invalid_opportunity_score_cannot_enter_trade_candidate():
+    item = _analyst_candidate("BadScoreMint123", opportunity_score=float("nan"))
+    result = ranker.rank_candidates([item], [])[0]
+
+    assert result["decision"] == "WATCH"
+    assert result["rank_score"] is None
+    assert result["trading_allowed"] is False
+
+
+def test_data_quality_score_tracks_missing_market_fields():
+    complete = _analyst_candidate("CompleteMint123")
+    incomplete = _analyst_candidate(
+        "IncompleteMint123",
+        market_data={"liquidity": 1000, "volume_1h": 5000},
+    )
+
+    complete_score, complete_missing = ranker.calculate_data_quality(complete)
+    incomplete_score, incomplete_missing = ranker.calculate_data_quality(incomplete)
+
+    assert complete_score == 100.0
+    assert complete_missing == []
+    assert incomplete_score < complete_score
+    assert set(incomplete_missing) == {
+        "price",
+        "price_timestamp",
+        "market_cap",
+        "age_hours",
+    }
+
+
+def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
+    analyst_input = tmp_path / "analyst.json"
+    watchlist_input = tmp_path / "watchlist.json"
+    output = tmp_path / "rankings.json"
+    analyst_input.write_text(
+        json.dumps([_analyst_candidate("ApprovedMint123")]),
+        encoding="utf-8",
+    )
+    watchlist_input.write_text(
+        json.dumps([_watch_candidate("WatchMint123")]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(ranker, "ANALYST_INPUT", analyst_input)
+    monkeypatch.setattr(ranker, "WATCHLIST_INPUT", watchlist_input)
+    monkeypatch.setattr(ranker, "OUTPUT", output)
+
+    summary = ranker.main()
+    saved = json.loads(output.read_text(encoding="utf-8"))
+
+    assert summary["status"] == "COMPLETED"
+    assert summary["candidate_count"] == 2
+    assert summary["trade_candidate_count"] == 1
+    assert [item["mint"] for item in saved] == [
+        "ApprovedMint123",
+        "WatchMint123",
+    ]
