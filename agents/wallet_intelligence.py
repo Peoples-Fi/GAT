@@ -7,7 +7,7 @@ import threading
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import requests
 from solders.pubkey import Pubkey
@@ -15,8 +15,15 @@ from solders.pubkey import Pubkey
 from config import settings
 
 WSOL_MINT = "So11111111111111111111111111111111111111112"
-TRANSACTION_CREDITS_ESTIMATE = 100
+PUMPFUN_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+PUMPFUN_CREATE_INSTRUCTIONS = ("create", "create_v2")
+TRANSACTION_CREDITS_ESTIMATE = 10
 TRANSFER_CREDITS_ESTIMATE = 10
+PARSED_SCAN_BASE_CREDITS = 10
+PARSED_SCAN_CREDITS_PER_HISTORY_PAGE = 1
+PARSED_SCAN_MAX_TRANSACTIONS = 1000
+PARSED_SCAN_RESULT_LIMIT = 50
+CREATOR_HISTORY_RESULT_LIMIT = 20
 FUNDING_LOOKBACK_SECONDS = 86400
 _RUN_LOCK = threading.Lock()
 
@@ -235,6 +242,486 @@ def _has_more(value):
     )
 
 
+def _parsed_payload(item):
+    if not isinstance(item, dict):
+        return None
+    parser_status = item.get("parserStatus")
+    if parser_status is not None and parser_status != "OK":
+        return None
+    parsed = item.get("parsed")
+    return parsed if isinstance(parsed, dict) else item
+
+
+def _parsed_instruction_accounts(instruction):
+    decoded = instruction.get("decoded")
+    if not isinstance(decoded, dict):
+        return []
+    accounts = decoded.get("accounts")
+    if isinstance(accounts, list):
+        return accounts
+    if isinstance(accounts, dict):
+        return [
+            {"name": name, "pubkey": value}
+            for name, value in accounts.items()
+        ]
+    return []
+
+
+def _pumpfun_create_details(item, *, expected_mint=None, expected_creator=None):
+    parsed = _parsed_payload(item)
+    if not isinstance(parsed, dict):
+        return None
+    instructions = parsed.get("instructions")
+    if not isinstance(instructions, list):
+        return None
+
+    for instruction in instructions:
+        if not isinstance(instruction, dict):
+            continue
+        name = instruction.get("instructionName", instruction.get("name"))
+        if not isinstance(name, str) or name.lower() not in PUMPFUN_CREATE_INSTRUCTIONS:
+            continue
+        program_id = instruction.get("programId")
+        if isinstance(program_id, str) and program_id != PUMPFUN_PROGRAM:
+            continue
+        decoded = instruction.get("decoded")
+        if not isinstance(decoded, dict):
+            continue
+        args = decoded.get("args")
+        if not isinstance(args, dict):
+            continue
+        creator = _pubkey(args.get("creator"))
+        if creator is None:
+            continue
+        if expected_creator is not None and creator != expected_creator:
+            continue
+
+        mint = None
+        for account in _parsed_instruction_accounts(instruction):
+            if not isinstance(account, dict):
+                continue
+            role = account.get("name", account.get("role"))
+            address = _pubkey(account.get("pubkey", account.get("address")))
+            if isinstance(role, str) and role.lower() == "mint" and address:
+                mint = address
+                break
+        if expected_mint is not None and mint != expected_mint:
+            continue
+        if mint is None:
+            continue
+
+        signature = item.get("signature") if isinstance(item, dict) else None
+        block_time = item.get("blockTime") if isinstance(item, dict) else None
+        if block_time is None:
+            block_time = parsed.get("blockTime", parsed.get("timestamp"))
+        fee_payer = _pubkey(parsed.get("feePayer") or item.get("feePayer"))
+        return {
+            "creator": creator,
+            "mint": mint,
+            "instruction": name.lower(),
+            "program_id": PUMPFUN_PROGRAM,
+            "signature": (
+                signature[:120] if isinstance(signature, str) else None
+            ),
+            "created_at": (
+                _time(block_time).isoformat() if _time(block_time) else None
+            ),
+            "fee_payer": fee_payer,
+            "evidence_basis": "HELIUS_PARSED_PUMPFUN_CREATE_ARGUMENT",
+        }
+    return None
+
+
+def extract_pumpfun_creator(parsed_transactions, mint):
+    """Identify creator only from a decoded Pump.fun create instruction."""
+    mint = _pubkey(mint)
+    if mint is None or not isinstance(parsed_transactions, list):
+        return None
+    evidence = []
+    for item in parsed_transactions:
+        record = _pumpfun_create_details(item, expected_mint=mint)
+        if record is not None:
+            evidence.append(record)
+    if not evidence:
+        return None
+    evidence.sort(
+        key=lambda item: (
+            item["created_at"] is None,
+            item["created_at"] or "",
+            item["signature"] or "",
+        )
+    )
+    creators = {item["creator"] for item in evidence}
+    if len(creators) != 1:
+        return {
+            "address": None,
+            "status": "AMBIGUOUS",
+            "evidence_records": len(evidence),
+            "evidence_basis": "HELIUS_PARSED_PUMPFUN_CREATE_ARGUMENT",
+        }
+    first = evidence[0]
+    return {
+        "address": first["creator"],
+        "status": "IDENTIFIED",
+        "instruction": first["instruction"],
+        "program_id": first["program_id"],
+        "signature": first["signature"],
+        "created_at": first["created_at"],
+        "fee_payer": first["fee_payer"],
+        "evidence_basis": first["evidence_basis"],
+        "evidence_records": len(evidence),
+    }
+
+
+def extract_pumpfun_creator_launches(
+    parsed_transactions, creator, *, exclude_mint=None, max_records=20
+):
+    """Return only decoded create instructions whose creator arg matches."""
+    creator = _pubkey(creator)
+    if creator is None or not isinstance(parsed_transactions, list):
+        return []
+    if (
+        isinstance(max_records, bool) or not isinstance(max_records, int)
+        or not 1 <= max_records <= 20
+    ):
+        raise ValueError("max_records must be between 1 and 20")
+    exclude_mint = _pubkey(exclude_mint) if exclude_mint else None
+
+    by_mint = {}
+    for item in parsed_transactions:
+        record = _pumpfun_create_details(
+            item, expected_creator=creator
+        )
+        if record is None or record["mint"] == exclude_mint:
+            continue
+        if record["created_at"] is None:
+            continue
+        by_mint[record["mint"]] = {
+            "mint": record["mint"],
+            "created_at": record["created_at"],
+            "signature": record["signature"],
+            "instruction": record["instruction"],
+            "program_id": record["program_id"],
+            "evidence_basis": record["evidence_basis"],
+        }
+    records = sorted(
+        by_mint.values(),
+        key=lambda item: (item["created_at"], item["mint"]),
+    )
+    return records[-max_records:]
+
+
+def _parsed_endpoint(rpc_url):
+    parts = urlsplit(rpc_url)
+    return urlunsplit((
+        parts.scheme,
+        parts.netloc,
+        "/v1/parsed-events/scan",
+        parts.query,
+        "",
+    ))
+
+
+def _parsed_scan_request(
+    address, match, *, now, budget_path, cycle, request_callable=None,
+    sort_order="desc", result_limit=None,
+):
+    address = _pubkey(address)
+    if address is None or not isinstance(match, dict):
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_REQUEST")
+    result_limit = (
+        PARSED_SCAN_RESULT_LIMIT if result_limit is None else result_limit
+    )
+    if (
+        isinstance(result_limit, bool) or not isinstance(result_limit, int)
+        or not 1 <= result_limit <= 100
+    ):
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_LIMIT")
+    if sort_order not in {"asc", "desc"}:
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_ORDER")
+
+    scanned_budget = min(
+        PARSED_SCAN_MAX_TRANSACTIONS,
+        settings.WALLET_INTELLIGENCE_PARSED_SCAN_MAX_TRANSACTIONS,
+    )
+    credits_reserve = (
+        PARSED_SCAN_BASE_CREDITS
+        + (
+            scanned_budget + 999
+        ) // 1000 * PARSED_SCAN_CREDITS_PER_HISTORY_PAGE
+    )
+    _reserve(budget_path, now, credits_reserve, cycle)
+
+    body = {
+        "address": address,
+        "match": match,
+        "limit": result_limit,
+        "sortOrder": sort_order,
+        "status": "succeeded",
+        "budget": {"maxScannedTransactions": scanned_budget},
+    }
+    url = _parsed_endpoint(settings.WALLET_INTELLIGENCE_RPC_URL)
+    try:
+        from agents.solana_rpc import request_with_shared_limit
+        response = request_with_shared_limit(
+            request_callable or requests.post,
+            url,
+            json=body,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            timeout=settings.WALLET_INTELLIGENCE_TIMEOUT_SECONDS,
+            module="wallet_intelligence",
+            min_interval_seconds=settings.RPC_MIN_INTERVAL_SECONDS,
+        )
+    except Exception:
+        raise WalletIntelligenceError("PARSED_SCAN_REQUEST_FAILED") from None
+
+    status = getattr(response, "status_code", None)
+    if status == 429:
+        raise WalletIntelligenceError("PROVIDER_RATE_LIMITED")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        raise WalletIntelligenceError("PARSED_SCAN_HTTP_ERROR")
+    try:
+        payload = response.json()
+    except Exception:
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_JSON") from None
+    if not isinstance(payload, dict):
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_RESPONSE")
+    if isinstance(payload.get("error"), dict):
+        code = payload["error"].get("code")
+        if type(code) is int and code in {-32601, -32602, -32000, -32004}:
+            raise WalletIntelligenceError("PARSED_SCAN_METHOD_UNAVAILABLE")
+        raise WalletIntelligenceError("PARSED_SCAN_RPC_ERROR")
+    data = payload.get("data")
+    scan = payload.get("scan")
+    if not isinstance(data, list) or not isinstance(scan, dict):
+        raise WalletIntelligenceError("PARSED_SCAN_RESULT_INVALID")
+    return payload
+
+
+def _scan_coverage(result):
+    scan = result.get("scan") if isinstance(result, dict) else {}
+    scan = scan if isinstance(scan, dict) else {}
+    stopped = scan.get("stoppedOn")
+    pagination_pending = _has_more(result)
+    complete = stopped == "windowEnd" and not pagination_pending
+    return {
+        "stopped_on": (
+            stopped[:40] if isinstance(stopped, str) else "UNKNOWN"
+        ),
+        "scanned_transactions": (
+            scan.get("scannedTransactions")
+            if isinstance(scan.get("scannedTransactions"), int) else None
+        ),
+        "matched_transactions": (
+            scan.get("matchedTransactions")
+            if isinstance(scan.get("matchedTransactions"), int) else None
+        ),
+        "scanned_through": scan.get("scannedThrough")
+        if isinstance(scan.get("scannedThrough"), dict) else None,
+        "pagination_pending": pagination_pending,
+        "credits_charged": (
+            scan.get("creditsCharged")
+            if isinstance(scan.get("creditsCharged"), (int, float))
+            and not isinstance(scan.get("creditsCharged"), bool)
+            else None
+        ),
+        "complete_for_scanned_scope": complete,
+    }
+
+
+def _signer_wallet(instructions):
+    accepted_roles = {
+        "user", "trader", "user_transfer_authority", "authority", "owner"
+    }
+    for instruction in instructions if isinstance(instructions, list) else []:
+        if not isinstance(instruction, dict):
+            continue
+        for account in _parsed_instruction_accounts(instruction):
+            if not isinstance(account, dict) or account.get("isSigner") is not True:
+                continue
+            role = account.get("name", account.get("role"))
+            address = _pubkey(account.get("pubkey", account.get("address")))
+            if (
+                isinstance(role, str)
+                and role.lower().replace(" ", "_") in accepted_roles
+                and address
+            ):
+                return address
+    return None
+
+
+def classify_parsed_swap(item, mint):
+    """Classify only a decoded swap whose parsed input/output mint proves direction."""
+    mint = _pubkey(mint)
+    parsed = _parsed_payload(item)
+    if mint is None or not isinstance(parsed, dict):
+        return None
+    summary = parsed.get("summary")
+    if not isinstance(summary, dict) or str(summary.get("type", "")).lower() != "swap":
+        return None
+    parsed_data = summary.get("parsedData", summary.get("parsed_data"))
+    if not isinstance(parsed_data, dict):
+        return None
+
+    input_mint = _pubkey(
+        parsed_data.get("input_mint", parsed_data.get("inputMint"))
+    )
+    output_mint = _pubkey(
+        parsed_data.get("output_mint", parsed_data.get("outputMint"))
+    )
+    if input_mint is None or output_mint is None:
+        return None
+    if output_mint == mint and input_mint != mint:
+        direction = "BUY"
+    elif input_mint == mint and output_mint != mint:
+        direction = "SELL"
+    elif input_mint == mint and output_mint == mint:
+        direction = "ROUND_TRIP_OR_COMPLEX"
+    else:
+        return None
+
+    instructions = parsed.get("instructions")
+    return {
+        "signature": (
+            item.get("signature")[:120]
+            if isinstance(item, dict) and isinstance(item.get("signature"), str)
+            else None
+        ),
+        "block_time": (
+            _time(
+                (item.get("blockTime") if isinstance(item, dict) else None)
+                or parsed.get("blockTime")
+                or parsed.get("timestamp")
+            ).isoformat()
+            if _time(
+                (item.get("blockTime") if isinstance(item, dict) else None)
+                or parsed.get("blockTime")
+                or parsed.get("timestamp")
+            ) else None
+        ),
+        "direction": direction,
+        "protocol": (
+            parsed_data.get("protocol")
+            if isinstance(parsed_data.get("protocol"), str) else None
+        ),
+        "trader_wallet": _signer_wallet(instructions),
+        "fee_payer": _pubkey(parsed.get("feePayer")),
+        "input_mint": input_mint,
+        "input_amount": parsed_data.get(
+            "in_amount", parsed_data.get("inputAmount")
+        ),
+        "output_mint": output_mint,
+        "output_amount": parsed_data.get(
+            "actual_out_amount",
+            parsed_data.get("out_amount", parsed_data.get("outputAmount")),
+        ),
+        "description": (
+            summary.get("description")[:240]
+            if isinstance(summary.get("description"), str) else None
+        ),
+        "evidence_basis": "HELIUS_PARSED_SWAP_INPUT_OUTPUT_MINTS",
+    }
+
+
+def summarize_parsed_swaps(items, mint):
+    events = []
+    seen = set()
+    for item in items if isinstance(items, list) else []:
+        event = classify_parsed_swap(item, mint)
+        if event is None:
+            continue
+        signature = event.get("signature")
+        if signature and signature in seen:
+            continue
+        if signature:
+            seen.add(signature)
+        events.append(event)
+    events.sort(key=lambda item: (item.get("block_time") or "", item.get("signature") or ""))
+    return {
+        "buys": sum(1 for item in events if item["direction"] == "BUY"),
+        "sells": sum(1 for item in events if item["direction"] == "SELL"),
+        "round_trip_or_complex": sum(
+            1 for item in events if item["direction"] == "ROUND_TRIP_OR_COMPLEX"
+        ),
+        "unique_signer_wallets": len({
+            item["trader_wallet"] for item in events if item["trader_wallet"]
+        }),
+        "fee_payers": len({
+            item["fee_payer"] for item in events if item["fee_payer"]
+        }),
+        "first_observed_swap": events[0]["block_time"] if events else None,
+        "last_observed_swap": events[-1]["block_time"] if events else None,
+        "transactions": events[:50],
+        "limitations": [
+            "Only parsed transactions with summary.type=swap and explicit input/output mints are classified.",
+            "Transfers, deposits, withdrawals, liquidity events and unknown parser results are not counted as buys or sells.",
+            "Fee payer is not assumed to be the trader; trader_wallet is populated only from a named signer role.",
+        ],
+    }
+
+
+def summarize_creator_history(creator, launches, scan_result, now):
+    coverage = _scan_coverage(scan_result) if scan_result else {
+        "stopped_on": "NOT_CHECKED",
+        "scanned_transactions": None,
+        "matched_transactions": None,
+        "scanned_through": None,
+        "pagination_pending": False,
+        "credits_charged": None,
+        "complete_for_scanned_scope": False,
+    }
+    dates = sorted(
+        [
+            _time(item.get("created_at"))
+            for item in launches if isinstance(item, dict)
+            and _time(item.get("created_at")) is not None
+        ]
+    )
+    intervals = [
+        (dates[index] - dates[index - 1]).total_seconds() / 3600
+        for index in range(1, len(dates))
+        if (dates[index] - dates[index - 1]).total_seconds() > 0
+    ]
+    status = (
+        "AVAILABLE"
+        if launches and coverage["complete_for_scanned_scope"]
+        else "EMPTY_IN_SCANNED_SCOPE"
+        if not launches and coverage["complete_for_scanned_scope"]
+        else "PARTIAL"
+        if scan_result is not None
+        else "UNAVAILABLE"
+    )
+    return {
+        "creator": creator,
+        "status": status,
+        "history_scope": "PUMPFUN_CREATE_AND_CREATE_V2_ONLY",
+        "launches_returned": len(launches),
+        "launches_last_24h": sum(
+            0 <= (now - date).total_seconds() <= 86400 for date in dates
+        ),
+        "launches_last_7d": sum(
+            0 <= (now - date).total_seconds() <= 604800 for date in dates
+        ),
+        "launches_last_30d": sum(
+            0 <= (now - date).total_seconds() <= 2592000 for date in dates
+        ),
+        "earliest_launch": dates[0].isoformat() if dates else None,
+        "latest_launch": dates[-1].isoformat() if dates else None,
+        "median_launch_interval_hours": (
+            round(sorted(intervals)[len(intervals) // 2], 3)
+            if intervals else None
+        ),
+        "coverage": coverage,
+        "launches": launches,
+        "limitations": [
+            "This history covers only decoded Pump.fun create/create_v2 instructions.",
+            "Other launchpads, unparsed transactions and launches before provider index coverage are not represented.",
+            "Launch counts do not establish token quality, profitability or creator intent.",
+            "No market-cap or realized-PnL outcome is inferred from launch timestamps.",
+        ],
+    }
+
+
 def _reserve(path, now, credits, cycle):
     if cycle["requests_used"] >= settings.WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE:
         raise WalletBudgetExhausted("CYCLE_REQUEST_BUDGET_EXHAUSTED")
@@ -306,6 +793,80 @@ def _request(method, address, options, *, now, budget_path, cycle, credits,
     if "result" not in payload:
         raise WalletIntelligenceError("PROVIDER_RESULT_MISSING")
     return payload["result"]
+
+
+def _parsed_scan_request(
+    address, match, *, now, budget_path, cycle, request_callable=None,
+    sort_order="desc", result_limit=None,
+):
+    address = _pubkey(address)
+    if address is None or not isinstance(match, dict):
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_REQUEST")
+    result_limit = (
+        PARSED_SCAN_RESULT_LIMIT if result_limit is None else result_limit
+    )
+    if (
+        isinstance(result_limit, bool) or not isinstance(result_limit, int)
+        or not 1 <= result_limit <= 100
+    ):
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_LIMIT")
+    if sort_order not in {"asc", "desc"}:
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_ORDER")
+
+    scanned_budget = min(
+        PARSED_SCAN_MAX_TRANSACTIONS,
+        settings.WALLET_INTELLIGENCE_PARSED_SCAN_MAX_TRANSACTIONS,
+    )
+    credits_reserve = (
+        PARSED_SCAN_BASE_CREDITS
+        + (
+            (scanned_budget + 999) // 1000
+        ) * PARSED_SCAN_CREDITS_PER_HISTORY_PAGE
+    )
+    _reserve(budget_path, now, credits_reserve, cycle)
+
+    body = {
+        "address": address,
+        "match": match,
+        "limit": result_limit,
+        "sortOrder": sort_order,
+        "status": "succeeded",
+        "budget": {"maxScannedTransactions": scanned_budget},
+    }
+    url = _parsed_endpoint(settings.WALLET_INTELLIGENCE_RPC_URL)
+    try:
+        from agents.solana_rpc import request_with_shared_limit
+        response = request_with_shared_limit(
+            request_callable or requests.post,
+            url,
+            json=body,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            timeout=settings.WALLET_INTELLIGENCE_TIMEOUT_SECONDS,
+            module="wallet_intelligence",
+            min_interval_seconds=settings.RPC_MIN_INTERVAL_SECONDS,
+        )
+    except Exception:
+        raise WalletIntelligenceError("PARSED_SCAN_REQUEST_FAILED") from None
+
+    status = getattr(response, "status_code", None)
+    if status == 429:
+        raise WalletIntelligenceError("PROVIDER_RATE_LIMITED")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        raise WalletIntelligenceError("PARSED_SCAN_HTTP_ERROR")
+    try:
+        payload = response.json()
+    except Exception:
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_JSON") from None
+    if not isinstance(payload, dict):
+        raise WalletIntelligenceError("PARSED_SCAN_INVALID_RESPONSE")
+    if isinstance(payload.get("error"), dict):
+        code = payload["error"].get("code")
+        if type(code) is int and code in {-32601, -32602, -32000, -32004}:
+            raise WalletIntelligenceError("PARSED_SCAN_METHOD_UNAVAILABLE")
+        raise WalletIntelligenceError("PARSED_SCAN_RPC_ERROR")
+    if not isinstance(payload.get("data"), list) or not isinstance(payload.get("scan"), dict):
+        raise WalletIntelligenceError("PARSED_SCAN_RESULT_INVALID")
+    return payload
 
 
 def _read_report(path):
@@ -409,13 +970,41 @@ def collect_pending_wallet_intelligence(
                 "history_limit_reached": False,
                 "funding_sample_limit_reached": False,
             },
+            "creator": {
+                "address": None,
+                "status": "NOT_CHECKED",
+                "evidence_basis": None,
+            },
+            "creator_history": {
+                "status": "NOT_CHECKED",
+                "history_scope": "PUMPFUN_CREATE_AND_CREATE_V2_ONLY",
+                "launches": [],
+            },
+            "dex_swaps": {
+                "status": "NOT_CHECKED",
+                "buys": 0,
+                "sells": 0,
+                "round_trip_or_complex": 0,
+                "transactions": [],
+            },
+            "coverage": {
+                "transaction_history": "NOT_CHECKED",
+                "funding_history": "NOT_CHECKED",
+                "wallets_checked": 0,
+                "history_limit_reached": False,
+                "funding_sample_limit_reached": False,
+                "dex_swaps": "NOT_CHECKED",
+                "creator_discovery": "NOT_CHECKED",
+                "creator_history": "NOT_CHECKED",
+            },
             "signals": [],
             "limitations": [
                 "Positive token balance delta is an early recipient candidate, not proof of a DEX purchase.",
                 "Shared funding does not prove shared ownership or coordinated intent.",
                 "Only the first five observed early recipient candidates are checked for SOL/WSOL funding.",
                 "Funding checks inspect at most 50 inbound SOL/WSOL transfers per wallet; no transfer-history pagination is performed.",
-                "Creator launch history and KOL timing are not included in this phase.",
+                "Creator history is currently limited to decoded Pump.fun create/create_v2 instructions; other launchpads are not covered.",
+                "DEX buy/sell direction requires Parsed Events summary.type=swap and explicit input/output mint fields.",
                 "Wallet evidence is informational and cannot change FILTER, RISK, ranking, or execution decisions.",
             ],
         }
@@ -524,6 +1113,174 @@ def collect_pending_wallet_intelligence(
             ):
                 token["status"] = "PARTIAL"
 
+        # Parsed Events scans provide decoded swaps, not transfer-based guesses.
+        try:
+            dex_scan = _parsed_scan_request(
+                mint,
+                {"mints": [{"mint": mint}]},
+                now=now,
+                budget_path=budget_path,
+                cycle=cycle,
+                request_callable=request_callable,
+                sort_order="desc",
+                result_limit=PARSED_SCAN_RESULT_LIMIT,
+            )
+            token["dex_swaps"] = {
+                "status": (
+                    "PARTIAL"
+                    if not _scan_coverage(dex_scan)["complete_for_scanned_scope"]
+                    else "AVAILABLE"
+                ),
+                **summarize_parsed_swaps(dex_scan["data"], mint),
+                "coverage": _scan_coverage(dex_scan),
+            }
+            token["coverage"]["dex_swaps"] = token["dex_swaps"]["status"]
+            if token["dex_swaps"]["buys"] or token["dex_swaps"]["sells"]:
+                token["signals"].append({
+                    "type": "PARSED_DEX_SWAPS",
+                    "buys": token["dex_swaps"]["buys"],
+                    "sells": token["dex_swaps"]["sells"],
+                    "unique_signer_wallets": token["dex_swaps"]["unique_signer_wallets"],
+                    "interpretation": (
+                        "Direction inferred from decoded swap input/output mints; "
+                        "non-swap transfers are excluded."
+                    ),
+                })
+            if token["dex_swaps"]["status"] == "PARTIAL":
+                token["limitations"].append(
+                    "DEX swap history scan stopped before the end of the scanned scope."
+                )
+        except WalletBudgetExhausted as exc:
+            token["dex_swaps"]["status"] = "BUDGET_EXHAUSTED"
+            token["coverage"]["dex_swaps"] = "BUDGET_EXHAUSTED"
+            token["limitations"].append(str(exc))
+        except WalletIntelligenceError as exc:
+            token["dex_swaps"]["status"] = "UNAVAILABLE"
+            token["coverage"]["dex_swaps"] = "UNAVAILABLE"
+            token["limitations"].append(str(exc))
+
+        creator_discovery_scan = None
+        try:
+            creator_discovery_scan = _parsed_scan_request(
+                mint,
+                {
+                    "programs": [{
+                        "programId": PUMPFUN_PROGRAM,
+                        "instructions": list(PUMPFUN_CREATE_INSTRUCTIONS),
+                    }]
+                },
+                now=now,
+                budget_path=budget_path,
+                cycle=cycle,
+                request_callable=request_callable,
+                sort_order="asc",
+                result_limit=5,
+            )
+            creator = extract_pumpfun_creator(
+                creator_discovery_scan["data"], mint
+            )
+            token["creator"] = creator or {
+                "address": None,
+                "status": "NOT_IDENTIFIED",
+                "evidence_basis": "NO_DECODED_PUMPFUN_CREATE_ARGUMENT",
+            }
+            creator_scan_coverage = _scan_coverage(creator_discovery_scan)
+            token["coverage"]["creator_discovery"] = (
+                "IDENTIFIED" if creator else (
+                    "COMPLETE_NO_MATCH"
+                    if creator_scan_coverage["complete_for_scanned_scope"]
+                    else "PARTIAL_NO_MATCH"
+                )
+            )
+        except WalletBudgetExhausted as exc:
+            token["creator"] = {
+                "address": None, "status": "BUDGET_EXHAUSTED",
+                "evidence_basis": None,
+            }
+            token["coverage"]["creator_discovery"] = "BUDGET_EXHAUSTED"
+            token["limitations"].append(str(exc))
+        except WalletIntelligenceError as exc:
+            token["creator"] = {
+                "address": None, "status": "UNAVAILABLE",
+                "evidence_basis": None,
+            }
+            token["coverage"]["creator_discovery"] = "UNAVAILABLE"
+            token["limitations"].append(str(exc))
+
+        creator_address = (
+            token["creator"].get("address")
+            if isinstance(token.get("creator"), dict) else None
+        )
+        creator_history_scan = None
+        if creator_address:
+            try:
+                creator_history_scan = _parsed_scan_request(
+                    creator_address,
+                    {
+                        "programs": [{
+                            "programId": PUMPFUN_PROGRAM,
+                            "instructions": list(PUMPFUN_CREATE_INSTRUCTIONS),
+                        }]
+                    },
+                    now=now,
+                    budget_path=budget_path,
+                    cycle=cycle,
+                    request_callable=request_callable,
+                    sort_order="desc",
+                    result_limit=CREATOR_HISTORY_RESULT_LIMIT,
+                )
+                launches = extract_pumpfun_creator_launches(
+                    creator_history_scan["data"],
+                    creator_address,
+                    exclude_mint=mint,
+                    max_records=CREATOR_HISTORY_RESULT_LIMIT,
+                )
+                token["creator_history"] = summarize_creator_history(
+                    creator_address, launches, creator_history_scan, now
+                )
+                token["coverage"]["creator_history"] = (
+                    token["creator_history"]["status"]
+                )
+                if launches:
+                    token["signals"].append({
+                        "type": "CREATOR_PRIOR_PUMPFUN_LAUNCHES",
+                        "launches_returned": len(launches),
+                        "launches_last_30d": token["creator_history"]["launches_last_30d"],
+                        "interpretation": (
+                            "Prior launches found from explicit Pump.fun create "
+                            "instructions; this is not a profitability record."
+                        ),
+                    })
+            except WalletBudgetExhausted as exc:
+                token["creator_history"] = summarize_creator_history(
+                    creator_address, [], None, now
+                )
+                token["creator_history"]["status"] = "BUDGET_EXHAUSTED"
+                token["creator_history"]["limitations"].append(str(exc))
+                token["coverage"]["creator_history"] = "BUDGET_EXHAUSTED"
+            except WalletIntelligenceError as exc:
+                token["creator_history"] = summarize_creator_history(
+                    creator_address, [], None, now
+                )
+                token["creator_history"]["status"] = "UNAVAILABLE"
+                token["creator_history"]["limitations"].append(str(exc))
+                token["coverage"]["creator_history"] = "UNAVAILABLE"
+        else:
+            token["creator_history"] = summarize_creator_history(
+                None, [], None, now
+            )
+            token["creator_history"]["status"] = "UNKNOWN_CREATOR"
+            token["coverage"]["creator_history"] = "UNKNOWN_CREATOR"
+            token["creator_history"]["limitations"].append(
+                "Creator history cannot be queried until a creator address is verified."
+            )
+
+        if (
+            token["dex_swaps"].get("status") != "AVAILABLE"
+            or token["creator_history"].get("status") not in {"AVAILABLE", "EMPTY_IN_SCANNED_SCOPE"}
+        ):
+            token["status"] = "PARTIAL"
+
         token["requests_used"] = cycle["requests_used"]
         token["credits_estimated"] = cycle["credits_estimated"]
         report.update({
@@ -544,6 +1301,10 @@ def collect_pending_wallet_intelligence(
             "status": token["status"], "mint": mint, "tokens_checked": 1,
             "wallets_identified": len(token["early_wallets"]),
             "shared_funder_signals": len(token["shared_funders"]),
+            "dex_buys": token["dex_swaps"].get("buys", 0),
+            "dex_sells": token["dex_swaps"].get("sells", 0),
+            "creator_status": token["creator"].get("status"),
+            "creator_launches": token["creator_history"].get("launches_returned", 0),
             "requests_used": cycle["requests_used"],
             "credits_estimated": cycle["credits_estimated"],
         }
