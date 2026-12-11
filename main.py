@@ -12,6 +12,7 @@ from agents import paper_trader
 from agents import logger
 from agents import listener
 from agents import bi_market_data
+from agents import opportunity_ranker
 from config import settings
 
 
@@ -104,6 +105,24 @@ def main(listener_tokens=None):
         raise
 
     cycle["pipeline_status"] = "COMPLETED"
+
+    # El Ranker es informativo y no puede bloquear ni autorizar el pipeline.
+    try:
+        ranking_summary = opportunity_ranker.main()
+        cycle["opportunity_ranker"] = (
+            ranking_summary
+            if isinstance(ranking_summary, dict)
+            else {"status": "COMPLETED"}
+        )
+    except Exception as ranking_error:
+        cycle["opportunity_ranker"] = {
+            "status": "ERROR",
+            "error_type": type(ranking_error).__name__,
+        }
+        print(
+            "[OPPORTUNITY RANKER] Failed without blocking the pipeline: "
+            f"{type(ranking_error).__name__}"
+        )
 
     print("\n[7/7] Starting LOGGER...")
     logger.main(cycle)
