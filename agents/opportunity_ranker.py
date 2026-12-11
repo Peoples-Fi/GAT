@@ -84,19 +84,23 @@ def calculate_data_quality(candidate):
 
 
 def _security_classification(filter_status, assessment):
-    if filter_status == "REJECTED":
-        return "CRITICAL_OR_POLICY_REJECT"
-    if filter_status == "PASSED":
-        return "VERIFIED_CLEAR"
     if isinstance(assessment, dict):
         severity = assessment.get("severity")
+        critical_findings = assessment.get("critical_findings")
+        if severity == "CRITICAL" or (
+            isinstance(critical_findings, list) and critical_findings
+        ):
+            return "CRITICAL_OR_POLICY_REJECT"
         if severity in {
             "UNVERIFIED",
             "ELEVATED",
             "ELEVATED_AND_UNVERIFIED",
-            "CRITICAL",
         }:
             return severity
+    if filter_status == "REJECTED":
+        return "CRITICAL_OR_POLICY_REJECT"
+    if filter_status == "PASSED":
+        return "VERIFIED_CLEAR"
     if filter_status == "REVIEW":
         return "UNCLASSIFIED_REVIEW"
     return "NOT_EVALUATED"
@@ -148,6 +152,22 @@ def _build_ranked_record(candidate, *, is_watchlist):
         else None
     )
 
+    assessment_severity = (
+        assessment.get("severity")
+        if isinstance(assessment, dict)
+        else None
+    )
+    critical_findings = (
+        assessment.get("critical_findings")
+        if isinstance(assessment, dict)
+        else []
+    )
+    verification_complete = (
+        assessment.get("verification_complete")
+        if isinstance(assessment, dict)
+        else None
+    )
+
     reasons = []
     if is_watchlist:
         decision = "WATCH"
@@ -160,9 +180,15 @@ def _build_ranked_record(candidate, *, is_watchlist):
             "SCOUT WATCHLIST: FILTER was not run; this record cannot be "
             "treated as security-approved."
         )
-    elif filter_status == "REJECTED":
+    elif (
+        filter_status == "REJECTED"
+        or assessment_severity == "CRITICAL"
+        or (isinstance(critical_findings, list) and critical_findings)
+    ):
         decision = "REJECT"
         reasons.extend(candidate.get("filter_reasons", []))
+        if assessment_severity == "CRITICAL" or critical_findings:
+            reasons.append("FILTER security assessment contains critical findings.")
     elif filter_status != "PASSED":
         decision = "WATCH"
         reasons.extend(candidate.get("filter_reasons", []))
@@ -171,6 +197,22 @@ def _build_ranked_record(candidate, *, is_watchlist):
     elif candidate.get("security_approved") is not True:
         decision = "WATCH"
         reasons.append("FILTER status and security approval are inconsistent.")
+    elif (
+        assessment_severity in {
+            "UNVERIFIED",
+            "ELEVATED",
+            "ELEVATED_AND_UNVERIFIED",
+        }
+        or verification_complete is False
+    ):
+        decision = "WATCH"
+        reasons.append("FILTER security assessment is elevated or incomplete.")
+    elif "price" in missing_data or "price_timestamp" in missing_data:
+        decision = "WATCH"
+        reasons.append(
+            "A fresh, timestamped market price is required before ranking "
+            "as a trade candidate."
+        )
     elif analyst_score is None or not 0 <= analyst_score <= 100:
         decision = "WATCH"
         reasons.append("Opportunity score is unavailable or invalid.")
@@ -203,7 +245,9 @@ def _build_ranked_record(candidate, *, is_watchlist):
             not is_watchlist
             and filter_status == "PASSED"
             and candidate.get("security_approved") is True
+            and security_classification == "VERIFIED_CLEAR"
         ),
+        "security_assessment": assessment,
         "opportunity_score": analyst_score,
         "scout_score": scout_score,
         "score_basis": score_basis,
