@@ -378,6 +378,9 @@ def test_append_pipeline_decisions_enriches_risk_and_executor_price(
         "RISK": {
             "mint": "SharedMint",
             "risk_status": "ELIGIBLE_FOR_SIMULATION",
+            "security_conditional": True,
+            "risk_multiplier": 0.5,
+            "effective_risk_per_trade_pct": 0.5,
         },
         "EXECUTOR": {
             "mint": "SharedMint",
@@ -421,6 +424,9 @@ def test_append_pipeline_decisions_enriches_risk_and_executor_price(
     assert rank_record["opportunity_rank"] == 1
     assert rank_record["rank_score"] == 92.0
     assert rank_record["upstream_statuses"]["ANALYST"] == "SECURITY_APPROVED"
+    assert risk_record["security_conditional"] is True
+    assert risk_record["risk_multiplier"] == 0.5
+    assert risk_record["effective_risk_per_trade_pct"] == 0.5
     assert risk_record["market_data"]["price_usd"] == 0.001
     assert executor_record["market_data"]["price_usd"] == 0.001
     assert executor_record["upstream_statuses"]["RISK"] == (
