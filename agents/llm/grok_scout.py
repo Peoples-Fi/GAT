@@ -21,6 +21,7 @@ from agents.llm.xai_client import (
     XAIResponsesClient,
     build_json_schema_format,
 )
+from agents.llm.prompt_library import load_prompt
 
 
 MAX_REQUESTS_PER_UTC_DAY = 1
@@ -458,23 +459,23 @@ def _search_prompt(source, utc_day):
             "y páginas públicas de proyectos."
         )
 
-    return (
-        "Eres el agente de descubrimiento de GAT, un sistema de análisis "
-        "de tokens Solana. No autorizas operaciones ni verificas seguridad. "
-        "Identifica como máximo cinco tokens nuevos o emergentes de Solana "
-        "con señales de lanzamiento, actividad o interés recientes. "
-        f"Fecha UTC de referencia: {date_text}. "
-        f"{source_instruction} "
-        "Devuelve únicamente tokens cuya dirección mint aparezca "
-        "explícitamente en una fuente citada. No inventes direcciones, "
-        "símbolos, fechas, métricas ni enlaces. No confundas direcciones "
-        "de pares, wallets o programas con mint addresses. "
-        "No recomiendes comprar. Si no hay evidencia suficiente, "
-        "devuelve candidates vacío. Incluye las URLs exactas de las citas "
-        "que respaldan cada mint. La verificación on-chain posterior "
-        "corresponde exclusivamente a FILTER."
-    )
-
+    return "\\n\\n".join((
+        load_prompt("memecoin_discovery"),
+        (
+            "Fecha UTC de referencia: "
+            f"{date_text}. "
+            f"{source_instruction}"
+        ),
+        (
+            "Devuelve únicamente el esquema JSON solicitado. "
+            "La dirección mint debe estar escrita literalmente en una URL "
+            "citada y la cita debe respaldar ese mint. No inventes direcciones, "
+            "símbolos, fechas, métricas ni enlaces. No confundas direcciones "
+            "de pares, wallets o programas con mint addresses. No recomiendes "
+            "comprar. Si no hay evidencia suficiente, devuelve candidates "
+            "vacío. La verificación on-chain corresponde exclusivamente a FILTER."
+        ),
+    ))
 
 class GrokScout:
     def __init__(
