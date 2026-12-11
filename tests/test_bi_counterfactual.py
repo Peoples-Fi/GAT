@@ -439,3 +439,39 @@ def test_sparse_twenty_four_hour_path_is_not_a_reliable_counterfactual(
     assert case["classification"] == "INCONCLUSIVE_TEMPORAL_COVERAGE"
     assert case["live_execution"] is False
     assert case["orders_submitted"] == 0
+
+
+
+def test_conditionally_simulated_review_is_not_counted_as_filter_bypass(
+    tmp_path,
+):
+    paths = write_case_files(tmp_path, "REVIEW")
+    events = [
+        json.loads(line)
+        for line in paths[0].read_text(encoding="utf-8").splitlines()
+    ]
+
+    for item in events:
+        if item["agent"] == "OPPORTUNITY_RANKER":
+            item["decision_status"] = "TRADE_CANDIDATE"
+            item["decision"] = "TRADE_CANDIDATE"
+            item["rank"] = 1
+        elif item["agent"] == "RISK":
+            item["decision_status"] = "ELIGIBLE_FOR_SIMULATION"
+        elif item["agent"] == "EXECUTOR":
+            item["decision_status"] = "APPROVED"
+
+    paths[0].write_text(
+        "\n".join(json.dumps(item) for item in events) + "\n",
+        encoding="utf-8",
+    )
+
+    report = bi_counterfactual.generate_filter_bypass_report(
+        decisions_path=paths[0],
+        history_path=paths[1],
+        observations_path=paths[2],
+        output_path=paths[3],
+    )
+
+    assert report["summary"]["cases_total"] == 0
+    assert report["cases"] == []
