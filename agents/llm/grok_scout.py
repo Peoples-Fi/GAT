@@ -459,7 +459,7 @@ def _search_prompt(source, utc_day):
             "y páginas públicas de proyectos."
         )
 
-    return "\\n\\n".join((
+    return "\n\n".join((
         load_prompt("memecoin_discovery"),
         (
             "Fecha UTC de referencia: "
