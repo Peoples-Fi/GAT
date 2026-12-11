@@ -7113,6 +7113,67 @@ def analyze_top_authority_histories(rpc_holders):
 
     return result
 
+
+def classify_security_findings(critical_findings, warning_findings):
+    """Separa peligros confirmados de riesgos observados y brechas de datos.
+
+    Esta clasificación es descriptiva: no cambia el status de FILTER ni
+    concede aprobación cuando la verificación está incompleta.
+    """
+    critical = [
+        str(item).strip()
+        for item in (critical_findings or [])
+        if str(item).strip()
+    ]
+    warnings = [
+        str(item).strip()
+        for item in (warning_findings or [])
+        if str(item).strip()
+    ]
+
+    gap_markers = (
+        "unavailable",
+        "not available",
+        "incomplete",
+        "invalid",
+        "could not",
+        "unable to",
+        "missing",
+        "not found",
+        "failed",
+        "unknown",
+        "error",
+    )
+    verification_gaps = []
+    elevated_findings = []
+
+    for warning in warnings:
+        normalized = warning.lower()
+        if any(marker in normalized for marker in gap_markers):
+            verification_gaps.append(warning)
+        else:
+            elevated_findings.append(warning)
+
+    if critical:
+        severity = "CRITICAL"
+    elif verification_gaps and elevated_findings:
+        severity = "ELEVATED_AND_UNVERIFIED"
+    elif verification_gaps:
+        severity = "UNVERIFIED"
+    elif elevated_findings:
+        severity = "ELEVATED"
+    else:
+        severity = "CLEAR"
+
+    return {
+        "severity": severity,
+        "verification_complete": not verification_gaps,
+        "critical_findings": critical,
+        "elevated_findings": elevated_findings,
+        "verification_gaps": verification_gaps,
+    }
+
+
 def analyze_token(candidate):
 
     mint = candidate["mint"]
@@ -7169,6 +7230,16 @@ def analyze_token(candidate):
                 "Token-2022 extensions could not be verified",
                 "RPC holder verification unavailable",
             ],
+            "security_assessment": classify_security_findings(
+                [],
+                [
+                    "Unable to verify security report",
+                    "Locker information unavailable",
+                    "Independent LP verification unavailable",
+                    "Token-2022 extensions could not be verified",
+                    "RPC holder verification unavailable",
+                ],
+            ),
         }
 
     reasons = []
@@ -7944,6 +8015,10 @@ def analyze_token(candidate):
             "token_2022_metadata_comparison": metadata_comparison,
         },
         "reasons": reasons,
+        "security_assessment": classify_security_findings(
+            critical,
+            warnings,
+        ),
     }
 
 # ============================================================
@@ -8057,6 +8132,10 @@ def main():
                     "Unexpected analysis error",
                     str(exc),
                 ],
+                "security_assessment": classify_security_findings(
+                    [],
+                    ["Unexpected analysis error"],
+                ),
                 "checks": {
                     "locker_verified": False,
                     "lp_verification": {
