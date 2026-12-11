@@ -88,6 +88,14 @@ Los artefactos de `data/` incluyen, según las funciones habilitadas:
 
 Los artefactos pueden contener ciclos anteriores. Comprueba siempre timestamps, `cycle_id`, cobertura, estado de fuente y supuestos de fees/slippage antes de interpretar una cifra.
 
+## Inteligencia de wallets (opcional)
+
+GAT incluye investigación on-chain de solo lectura con Helius. Está **desactivada por defecto**. Solo se ejecuta en el servicio continuo cuando `GAT_WALLET_INTELLIGENCE_ENABLED=true` y la URL RPC HTTPS corresponde a Helius. Puede reutilizar `SOLANA_RPC_URL` o usar `GAT_WALLET_INTELLIGENCE_RPC_URL`.
+
+La primera versión analiza como máximo un candidato por recolección, hasta 100 transacciones, cinco receptores tempranos y seis solicitudes. Reserva un techo estimado de 150 créditos/día: 100 para el historial del mint y 10 por consulta de financiación SOL/WSOL. Los intentos se contabilizan antes de la llamada y el estado se conserva en disco; si el presupuesto guardado está corrupto, la recolección falla de forma segura. Consulta el plan y la tabla vigente de Helius antes de activar esta opción.
+
+Un aumento positivo de saldo es un **receptor temprano candidato**, no prueba una compra DEX. Un financiador común es una relación observada, no una prueba de identidad o coordinación. El historial completo del creador y la temporalidad de KOLs quedan fuera de esta fase. Grok Director puede citar el informe mediante `SMART_MONEY`; no puede cambiar FILTER, Opportunity Ranker, RISK ni la autorización de ejecución. No habilites el proveedor mientras la cuota de Helius esté agotada.
+
 ## Seguridad
 
 Los límites de riesgo configurados y los techos independientes de RISK prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.

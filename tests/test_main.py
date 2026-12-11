@@ -686,3 +686,68 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
     assert logged[0]["failed_agent"] == "OPPORTUNITY_RANKER"
     assert logged[0]["agents"][3]["status"] == "FAILED"
     assert logged[0]["agents"][4]["status"] == "PENDING"
+
+
+
+def test_run_service_wallet_worker_is_non_blocking(monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    received = []
+    started = threading.Event()
+    finished = threading.Event()
+    overlap = []
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    def fake_pipeline(listener_tokens=None):
+        received.append(True)
+        if len(received) == 2:
+            overlap.append(started.is_set() and not finished.is_set())
+
+    def collect():
+        started.set()
+        time.sleep(0.08)
+        finished.set()
+        return {"status": "COMPLETED", "requests_used": 1}
+
+    monkeypatch.setattr(main.listener, "resolve_websocket_endpoint",
+                        lambda **kwargs: "wss://example.invalid")
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid")
+    monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
+    monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", True)
+    monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(main.wallet_intelligence, "collect_pending_wallet_intelligence", collect)
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    assert asyncio.run(main.run_service(cycle_interval_seconds=0.01, max_cycles=2)) == 2
+    assert len(received) == 2
+    assert overlap == [True]
+    assert finished.is_set()
+
+
+def test_run_service_does_not_start_wallet_worker_when_disabled(monkeypatch):
+    import asyncio
+
+    calls = []
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(main.listener, "resolve_websocket_endpoint",
+                        lambda **kwargs: "wss://example.invalid")
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid")
+    monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
+    monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", False)
+    monkeypatch.setattr(
+        main.wallet_intelligence, "collect_pending_wallet_intelligence",
+        lambda: calls.append(True),
+    )
+    monkeypatch.setattr(main, "main", lambda listener_tokens=None: None)
+
+    assert asyncio.run(main.run_service(cycle_interval_seconds=0.001, max_cycles=2)) == 2
+    assert calls == []

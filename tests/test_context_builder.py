@@ -338,6 +338,88 @@ def test_invalid_freshness_and_candidate_limits_are_rejected(tmp_path):
         build_director_context(data_dir=tmp_path, now=NOW, max_candidates=0)
 
 
+def test_wallet_intelligence_is_included_as_sanitized_evidence(tmp_path):
+    data = make_data_dir(tmp_path)
+    wallet_path = data / "wallet_intelligence_report.json"
+    write_json(wallet_path, {
+        "schema_version": 1,
+        "provider": "HELIUS",
+        "generated_at": NOW.isoformat(),
+        "credits_estimated": 110,
+        "requests_used": 2,
+        "limitations": ["Common funding does not prove common ownership."],
+        "tokens": [{
+            "mint": "MintA",
+            "symbol": "AAA",
+            "status": "COMPLETED",
+            "decision_at_analysis": "TRADE_CANDIDATE",
+            "observed_at": NOW.isoformat(),
+            "transactions_scanned": 4,
+            "early_wallets": [{
+                "wallet": "EarlyWallet111111111111111111111111111111",
+                "first_observed_at": NOW.isoformat(),
+                "token_amount_delta": 12.5,
+                "signature": "SignatureEvidence",
+                "slot": 123,
+                "private_key": "NEVER_FORWARD_THIS",
+            }],
+            "wallet_funding": [{
+                "wallet": "EarlyWallet111111111111111111111111111111",
+                "status": "OBSERVED",
+                "funders": ["FunderWallet1111111111111111111111111111"],
+            }],
+            "shared_funders": [{
+                "funder": "FunderWallet1111111111111111111111111111",
+                "wallets": [
+                    "EarlyWallet111111111111111111111111111111",
+                    "SecondWallet11111111111111111111111111111",
+                ],
+                "wallet_count": 2,
+            }],
+            "coverage": {
+                "transaction_history": "RETURNED",
+                "funding_history": "COMPLETE_FOR_SELECTED_WALLETS",
+                "wallets_checked": 1,
+                "history_limit_reached": False,
+            },
+        }],
+    })
+    context = build_director_context(
+        data_dir=data, wallet_intelligence_path=wallet_path, now=NOW
+    )
+    evidence = context["historical_evidence"]["wallet_intelligence_report"]
+    assert evidence["freshness"] == "FRESH"
+    assert evidence["provider"] == "HELIUS"
+    assert evidence["summary"]["early_wallet_candidates"] == 1
+    assert evidence["tokens"][0]["shared_funders"][0]["wallet_count"] == 2
+    encoded = context_to_json(context)
+    assert "NEVER_FORWARD_THIS" not in encoded
+    assert str(data) not in encoded
+
+
+def test_stale_wallet_intelligence_is_historical_only(tmp_path):
+    data = make_data_dir(tmp_path)
+    wallet_path = data / "wallet_intelligence_report.json"
+    old = NOW - timedelta(hours=8)
+    write_json(
+        wallet_path,
+        {
+            "schema_version": 1,
+            "provider": "HELIUS",
+            "generated_at": old.isoformat(),
+            "tokens": [],
+            "limitations": [],
+        },
+        modified_at=old,
+    )
+    context = build_director_context(
+        data_dir=data, wallet_intelligence_path=wallet_path, now=NOW
+    )
+    evidence = context["historical_evidence"]["wallet_intelligence_report"]
+    assert evidence["freshness"] == "STALE"
+    assert any("histórica u obsoleta" in item for item in context["limitations"])
+
+
 def test_context_has_no_execution_authority(tmp_path):
     data = make_data_dir(tmp_path)
     context = build_director_context(data_dir=data, now=NOW)

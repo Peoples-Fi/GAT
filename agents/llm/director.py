@@ -251,7 +251,19 @@ def _evidence_source(context, evidence):
             f"MARKET_DATA no identificado entre los candidatos actuales: {source_id}"
         )
 
-    # NEWS, SMART_MONEY y PAPER todavía no están conectados al Context Builder.
+    if source_type == "SMART_MONEY":
+        report = historical.get("wallet_intelligence_report")
+        if isinstance(report, dict) and report.get("file") == source_id:
+            return {
+                "freshness": report.get("freshness"),
+                "timestamp": report.get("generated_at"),
+                "source_role": "ONCHAIN_WALLET_INTELLIGENCE",
+            }
+        raise DirectorEvidenceError(
+            f"SMART_MONEY no identificado en el contexto: {source_id}"
+        )
+
+    # NEWS y PAPER todavía no están conectados al Context Builder.
     raise DirectorEvidenceError(
         f"La fuente {source_type} todavía no está integrada en GAT."
     )

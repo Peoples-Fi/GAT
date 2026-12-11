@@ -492,6 +492,132 @@ def _candidate_evidence(analyst_source, risk_source, now,
     }
 
 
+def _wallet_intelligence_evidence(source, now, max_age_hours):
+    data = source.get("_data")
+    if not isinstance(data, dict):
+        return None
+
+    raw_tokens = data.get("tokens")
+    raw_tokens = raw_tokens if isinstance(raw_tokens, list) else []
+    tokens = []
+    for item in raw_tokens[:10]:
+        if not isinstance(item, dict):
+            continue
+        observed = _timestamp(item.get("observed_at"))
+        if observed is None:
+            continue
+        age_seconds = (now - observed).total_seconds()
+        if age_seconds < -300 or age_seconds > max_age_hours * 3600:
+            continue
+
+        early_wallets = []
+        raw_early = item.get("early_wallets")
+        for wallet in (raw_early[:5] if isinstance(raw_early, list) else []):
+            if not isinstance(wallet, dict):
+                continue
+            address = _safe_text(wallet.get("wallet"), 64)
+            if not address:
+                continue
+            early_wallets.append({
+                "wallet": address,
+                "first_observed_at": _safe_text(wallet.get("first_observed_at"), 40),
+                "token_amount_delta": _number(wallet.get("token_amount_delta")),
+                "signature": _safe_text(wallet.get("signature"), 120),
+                "slot": _number(wallet.get("slot")),
+            })
+
+        shared_funders = []
+        raw_shared = item.get("shared_funders")
+        for relation in (raw_shared[:10] if isinstance(raw_shared, list) else []):
+            if not isinstance(relation, dict):
+                continue
+            funder = _safe_text(relation.get("funder"), 64)
+            if not funder:
+                continue
+            shared_funders.append({
+                "funder": funder,
+                "wallets": _text_list(relation.get("wallets"), 5, 64),
+                "wallet_count": _number(relation.get("wallet_count")),
+                "signal": "SHARED_INCOMING_SOL_FUNDER",
+                "interpretation": (
+                    "Observed common funding source; not proof of shared ownership."
+                ),
+            })
+
+        wallet_funding = []
+        raw_funding = item.get("wallet_funding")
+        for funding in (raw_funding[:5] if isinstance(raw_funding, list) else []):
+            if not isinstance(funding, dict):
+                continue
+            wallet = _safe_text(funding.get("wallet"), 64)
+            if not wallet:
+                continue
+            wallet_funding.append({
+                "wallet": wallet,
+                "status": _safe_text(funding.get("status"), 60),
+                "funders": _text_list(funding.get("funders"), 10, 64),
+            })
+
+        coverage = item.get("coverage")
+        coverage = coverage if isinstance(coverage, dict) else {}
+        tokens.append({
+            "mint": _safe_text(item.get("mint"), 64),
+            "symbol": _safe_text(item.get("symbol"), 40),
+            "status": _safe_text(item.get("status"), 40),
+            "decision_at_analysis": _safe_text(item.get("decision_at_analysis"), 40),
+            "observed_at": observed.isoformat(),
+            "age_hours": round(max(0.0, age_seconds) / 3600.0, 3),
+            "transactions_scanned": _number(item.get("transactions_scanned")),
+            "early_wallets": early_wallets,
+            "wallet_funding": wallet_funding,
+            "shared_funders": shared_funders,
+            "coverage": {
+                "transaction_history": _safe_text(
+                    coverage.get("transaction_history"), 60
+                ),
+                "funding_history": _safe_text(
+                    coverage.get("funding_history"), 60
+                ),
+                "wallets_checked": _number(coverage.get("wallets_checked")),
+                "history_limit_reached": (
+                    coverage.get("history_limit_reached")
+                    if isinstance(coverage.get("history_limit_reached"), bool)
+                    else None
+                ),
+            },
+            "limitations": _text_list(item.get("limitations"), 10, 240),
+        })
+
+    status_counts = {}
+    for token in tokens:
+        status = token.get("status")
+        if isinstance(status, str):
+            status_counts[status] = status_counts.get(status, 0) + 1
+
+    return {
+        "file": source["file"],
+        "freshness": source["status"],
+        "generated_at": source["generated_at"],
+        "age_hours": source["age_hours"],
+        "provider": _safe_text(data.get("provider"), 40),
+        "credits_estimated": _number(data.get("credits_estimated")),
+        "requests_used": _number(data.get("requests_used")),
+        "summary": {
+            "tokens_reported": len(raw_tokens),
+            "tokens_current": len(tokens),
+            "status_counts": status_counts,
+            "early_wallet_candidates": sum(
+                len(token["early_wallets"]) for token in tokens
+            ),
+            "shared_funder_signals": sum(
+                len(token["shared_funders"]) for token in tokens
+            ),
+        },
+        "tokens": tokens,
+        "limitations": _limitations(data),
+    }
+
+
 def build_director_context(
     *,
     data_dir=None,
@@ -499,6 +625,7 @@ def build_director_context(
     final_simulation_paths=None,
     counterfactual_path=None,
     coverage_path=None,
+    wallet_intelligence_path=None,
     analyst_path=None,
     risk_path=None,
     now=None,
@@ -546,6 +673,9 @@ def build_director_context(
     coverage_file = path_or_default(
         coverage_path, "bi_coverage_report.json"
     )
+    wallet_intelligence_file = path_or_default(
+        wallet_intelligence_path, "wallet_intelligence_report.json"
+    )
     analyst_file = path_or_default(analyst_path, "analyst_results.json")
     risk_file = path_or_default(risk_path, "risk_results.json")
 
@@ -567,6 +697,9 @@ def build_director_context(
         ),
         "coverage": _load_source(
             "coverage", coverage_file, now, max_age_hours
+        ),
+        "wallet_intelligence": _load_source(
+            "wallet_intelligence", wallet_intelligence_file, now, max_age_hours
         ),
         "analyst": _load_source(
             "analyst", analyst_file, now, max_age_hours
@@ -627,6 +760,9 @@ def build_director_context(
 
     counter_evidence = _counterfactual_evidence(sources["counterfactual"])
     coverage_evidence = _coverage_evidence(sources["coverage"])
+    wallet_intelligence_evidence = _wallet_intelligence_evidence(
+        sources["wallet_intelligence"], now, max_age_hours
+    )
 
     counter_time = sources["counterfactual"].get("_effective_time")
     coverage_time = sources["coverage"].get("_effective_time")
@@ -686,6 +822,19 @@ def build_director_context(
             "y precios suficientemente frescos."
         )
 
+    if wallet_intelligence_evidence is None:
+        limitations.append(
+            "La inteligencia de wallets no está disponible; el proveedor "
+            "opcional permanece desactivado o no ha generado un informe."
+        )
+    elif wallet_intelligence_evidence["freshness"] != "FRESH":
+        limitations.append(
+            "La inteligencia de wallets es histórica u obsoleta y no debe "
+            "tratarse como señal actual."
+        )
+    if wallet_intelligence_evidence is not None:
+        limitations.extend(wallet_intelligence_evidence["limitations"][:5])
+
     return {
         "schema_version": SCHEMA_VERSION,
         "context_type": "GAT_GROK_DIRECTOR_READ_ONLY",
@@ -717,6 +866,7 @@ def build_director_context(
             "simulation_reports": simulation_reports,
             "counterfactual_report": counter_evidence,
             "coverage_report": coverage_evidence,
+            "wallet_intelligence_report": wallet_intelligence_evidence,
         },
         "cross_report_validation": {
             "simulation_coverage_comparisons": comparisons,

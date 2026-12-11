@@ -58,6 +58,13 @@ def make_context(*, stale=False, reconstructable=10, simulated=8,
                 "generated_at": TIMESTAMP,
                 "summary": {"cases_total": counter_cases},
             },
+            "wallet_intelligence_report": {
+                "file": "wallet_intelligence_report.json",
+                "freshness": freshness,
+                "generated_at": TIMESTAMP,
+                "provider": "HELIUS",
+                "tokens": [],
+            },
         },
         "cross_report_validation": {
             "simulation_coverage_comparisons": [{
@@ -280,6 +287,25 @@ def test_director_refuses_proposal_when_simulation_is_not_comparable(tmp_path):
 
     with pytest.raises(DirectorEvidenceError, match="evidencia"):
         director.analyze(context=make_context(comparable=False))
+
+
+def test_director_accepts_smart_money_provenance_from_wallet_report(tmp_path):
+    payload = no_change_payload()
+    payload["evidence"] = [{
+        "source_type": "SMART_MONEY",
+        "source_id": "wallet_intelligence_report.json",
+        "observed_at": TIMESTAMP,
+        "claim": "Wallet report provides timestamped funding links.",
+    }]
+    client = FakeClient(payload)
+    director = GrokDirector(
+        client=client, policy_path=tmp_path / "policy.json"
+    )
+    result = director.analyze(context=make_context())
+    assert result["decision"]["action"] == "NO_CHANGE"
+    assert result["evidence_status"][0]["source_role"] == (
+        "ONCHAIN_WALLET_INTELLIGENCE"
+    )
 
 
 def test_director_rejects_unregistered_evidence_source(tmp_path):
