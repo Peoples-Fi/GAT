@@ -1208,9 +1208,12 @@ def collect_pending_wallet_intelligence(
 
         token["requests_used"] = cycle["requests_used"]
         token["credits_estimated"] = cycle["credits_estimated"]
+        collection_completed_at = datetime.now(timezone.utc).isoformat()
+        token["completed_at"] = collection_completed_at
         report.update({
             "schema_version": 1, "provider": "HELIUS",
             "generated_at": now.isoformat(),
+            "completed_at": collection_completed_at,
             "requests_used": cycle["requests_used"],
             "credits_estimated": cycle["credits_estimated"],
         })
