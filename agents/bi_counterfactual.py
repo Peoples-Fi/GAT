@@ -11,7 +11,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import settings
-from agents import analyst, risk, executor, bi_simulator, paper_trader
+from agents import (
+    analyst,
+    opportunity_ranker,
+    risk,
+    executor,
+    bi_simulator,
+    paper_trader,
+)
 
 
 DATA_DIR = Path(settings.DATA_DIR)
@@ -59,6 +66,7 @@ def _group_decisions(events):
                 "SCOUT": [],
                 "FILTER": [],
                 "ANALYST": [],
+                "OPPORTUNITY_RANKER": [],
                 "RISK": [],
                 "EXECUTOR": [],
             },
@@ -220,7 +228,25 @@ def _simulate_one_group(
             analysis_path[0]["observed_at"]
         )
 
-    risk_result = risk.evaluate_candidate(analyst_result)
+    ranked_results = opportunity_ranker.rank_candidates(
+        [analyst_result],
+        [],
+    )
+    if ranked_results:
+        ranker_result = ranked_results[0]
+    else:
+        ranker_result = {
+            "mint": mint,
+            "decision": "WATCH",
+            "filter_status": "NOT_EVALUATED",
+            "security_approved": False,
+            "opportunity_score": None,
+            "market_data": {},
+            "trading_allowed": False,
+            "reasons": ["Opportunity Ranker returned no result."],
+        }
+
+    risk_result = risk.evaluate_candidate(ranker_result)
     execution_result = executor.evaluate_execution(risk_result)
 
     buy_hold = {"status": "INSUFFICIENT_FOLLOWUP_DATA"}
@@ -330,7 +356,9 @@ def _simulate_one_group(
                 "ANALYSIS_HORIZON_NOT_REACHED"
             )
 
-    if risk_result.get("risk_status") != "ELIGIBLE_FOR_SIMULATION":
+    if ranker_result.get("decision") != "TRADE_CANDIDATE":
+        classification = "BLOCKED_BY_OPPORTUNITY_RANKER"
+    elif risk_result.get("risk_status") != "ELIGIBLE_FOR_SIMULATION":
         classification = "BLOCKED_BY_REMAINING_RISK_CONTROLS"
     elif execution_result.get("simulation_approved") is not True:
         classification = "BLOCKED_BY_EXECUTOR"
@@ -352,7 +380,9 @@ def _simulate_one_group(
         classification = "FILTER_BYPASS_WOULD_HAVE_BEEN_FLAT"
 
     actual = {}
-    for agent in ("ANALYST", "RISK", "EXECUTOR"):
+    for agent in (
+        "ANALYST", "OPPORTUNITY_RANKER", "RISK", "EXECUTOR"
+    ):
         if group[agent]:
             actual[agent] = _decision_snapshot(group[agent][0])
 
@@ -412,6 +442,16 @@ def _simulate_one_group(
             "opportunity_class": analyst_result.get("opportunity_class"),
             "security_approved": analyst_result.get("security_approved"),
             "reasons": analyst_result.get("analysis_reasons", []),
+        },
+        "counterfactual_opportunity_ranker": {
+            "decision": ranker_result.get("decision"),
+            "rank": ranker_result.get("rank"),
+            "rank_score": ranker_result.get("rank_score"),
+            "data_quality_score": ranker_result.get("data_quality_score"),
+            "security_classification": ranker_result.get(
+                "security_classification"
+            ),
+            "reasons": ranker_result.get("reasons", []),
         },
         "counterfactual_risk": {
             "status": risk_result.get("risk_status"),
@@ -595,6 +635,7 @@ def generate_filter_bypass_report(
             "rentabilidad se marca como provisional.",
             "ANALYST, RISK y EXECUTOR se vuelven a ejecutar con sus funciones "
             "actuales; FILTER se marca como aprobado solo dentro del análisis.",
+            "El contrafactual vuelve a ejecutar Opportunity Ranker antes de RISK.",
             "Las simulaciones PAPER se aíslan por token con capital independiente.",
             "Los resultados no son una cartera consolidada ni descuentan "
             "competencia por capital entre tokens.",
