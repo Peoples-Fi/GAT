@@ -244,8 +244,24 @@ def test_unknown_strategy_version_fails_closed():
 
 
 def test_only_allowlisted_verified_review_can_be_conditionally_eligible():
+    mint = "So11111111111111111111111111111111111111112"
+    scout_candidate = {
+        "mint": mint,
+        "symbol": "TEST",
+        "name": "Test Token",
+        "strategy": "EARLY-STAGE",
+        "strategy_version": 0,
+        "score": 80.0,
+        "liquidity": 50000.0,
+        "volume_1h": 60000.0,
+        "market_cap": 150000.0,
+        "age_hours": 5.0,
+        "price_usd": 0.001,
+        "price_observed_at": "2026-12-11T12:00:00+00:00",
+        "sources": ["LATEST PROFILES"],
+    }
     filter_result = {
-        "mint": "MINT_A",
+        "mint": mint,
         "status": "REVIEW",
         "reasons": ["RugCheck moderate risk score: 25"],
         "security_assessment": {
@@ -259,8 +275,9 @@ def test_only_allowlisted_verified_review_can_be_conditionally_eligible():
     }
 
     result = analyst.analyze_candidates(
-        [make_candidate()],
+        [scout_candidate],
         [filter_result],
+        profiles_by_version={0: analyst.strategy_lab.BASELINE_PROFILE},
     )[0]
 
     assert result["filter_status"] == "REVIEW"
