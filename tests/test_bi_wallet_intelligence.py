@@ -137,6 +137,7 @@ def _generate(paths):
         observations_path=paths[2],
         ohlcv_path=paths[2].parent / "missing_ohlcv.jsonl",
         output_path=paths[3],
+        signal_history_path=paths[3].parent / "signal_history.jsonl",
     )
 
 
@@ -312,6 +313,79 @@ def test_wallet_signal_bi_handles_missing_collection_timestamp_in_summary(
         "MISSING_WALLET_COLLECTION_TIMESTAMP"
     )
     assert report["summary"]["tokens_with_market_anchor"] == 0
+
+
+def test_wallet_signal_bi_does_not_use_after_collection_ohlcv_as_entry(
+    tmp_path,
+):
+    collected_at = START + timedelta(minutes=5)
+    history_record = {
+        "first_market_price_usd": 1.0,
+        "first_market_observation_at": _stamp(0),
+        "first_market_pair_address": PAIR,
+    }
+    observations = [
+        {
+            "mint": MINT,
+            "pool_address": PAIR,
+            "observation_type": "OHLCV_CLOSE",
+            "price_usd": 1.5,
+            "observed_at": _stamp(5),
+            "source_observed_at": _stamp(6),
+        },
+    ]
+
+    anchor, status = bi_wallet_intelligence._market_anchor(
+        MINT, history_record, observations, collected_at
+    )
+
+    assert status["status"] == "AVAILABLE"
+    assert anchor["entry"]["price_usd"] == 1.0
+    assert anchor["entry_staleness_seconds"] == 300.0
+
+
+def test_wallet_signal_bi_persists_and_updates_repeated_mint_samples(
+    tmp_path,
+):
+    paths = _write_inputs(tmp_path)
+    first_report = _generate(paths)
+    assert first_report["summary"]["tokens_total"] == 1
+
+    wallet_data = json.loads(paths[0].read_text(encoding="utf-8"))
+    wallet_data["completed_at"] = _stamp(20)
+    wallet_data["tokens"][0]["completed_at"] = _stamp(20)
+    paths[0].write_text(json.dumps(wallet_data), encoding="utf-8")
+
+    observations = [
+        _snapshot(1.0, 5),
+        _snapshot(0.95, 10),
+        _snapshot(1.10, 20),
+        _snapshot(1.15, 25),
+        _snapshot(1.20, 35),
+    ]
+    paths[2].write_text(
+        "".join(json.dumps(item) + "\\n" for item in observations),
+        encoding="utf-8",
+    )
+
+    second_report = _generate(paths)
+    assert second_report["summary"]["tokens_total"] == 2
+    assert second_report["summary"]["unique_mints"] == 1
+    assert {
+        row["wallet_collection_at"] for row in second_report["tokens"]
+    } == {_stamp(5), _stamp(20)}
+    latest = next(
+        row for row in second_report["tokens"]
+        if row["wallet_collection_at"] == _stamp(20)
+    )
+    assert latest["outcomes"]["5m"]["status"] == "SIMULATED"
+
+    repeated_report = _generate(paths)
+    assert repeated_report["summary"]["tokens_total"] == 2
+    stored = (paths[3].parent / "signal_history.jsonl").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    assert len(stored) == 2
 
 
 def test_wallet_signal_bi_rejects_invalid_wallet_report_schema(tmp_path):
