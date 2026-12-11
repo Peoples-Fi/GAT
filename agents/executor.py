@@ -56,6 +56,11 @@ def evaluate_execution(candidate):
             else {}
         ),
         "opportunity_score": candidate.get("opportunity_score"),
+        "risk_multiplier": candidate.get("risk_multiplier", 1.0),
+        "effective_risk_per_trade_pct": candidate.get(
+            "effective_risk_per_trade_pct"
+        ),
+        "security_conditional": candidate.get("security_conditional", False),
         "execution_status": (
             "SIMULATION_APPROVED" if approved else "BLOCKED"
         ),
