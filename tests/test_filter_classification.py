@@ -19,6 +19,7 @@ def test_observed_noncritical_warning_is_elevated_not_unknown():
 
     assert result["severity"] == "ELEVATED"
     assert result["verification_complete"] is True
+    assert result["conditional_eligible"] is True
     assert result["elevated_findings"] == [
         "RugCheck moderate risk score: 25"
     ]
@@ -50,3 +51,25 @@ def test_mixed_warning_and_verification_gap_are_both_preserved():
     assert result["verification_complete"] is False
     assert len(result["elevated_findings"]) == 1
     assert len(result["verification_gaps"]) == 1
+
+
+
+def test_unrecognized_warning_is_not_conditionally_eligible():
+    result = classify_security_findings(
+        [],
+        ["Creator history: suspicious prior launches"],
+    )
+
+    assert result["severity"] == "ELEVATED"
+    assert result["verification_complete"] is True
+    assert result["conditional_eligible"] is False
+
+
+def test_holder_concentration_warning_can_be_conditionally_eligible():
+    result = classify_security_findings(
+        [],
+        ["Top 10 holders concentration: 55.0%"],
+    )
+
+    assert result["severity"] == "ELEVATED"
+    assert result["conditional_eligible"] is True
