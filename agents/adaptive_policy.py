@@ -9,15 +9,16 @@ from pathlib import Path
 from uuid import uuid4
 
 from agents.risk_guard import validate_policy
+from config import settings
 
 
 SCHEMA_VERSION = 1
 
 BASELINE_POLICY = {
-    "risk_per_trade_pct": 1.0,
-    "daily_loss_limit_pct": 3.0,
-    "max_total_exposure_pct": 20.0,
-    "max_open_positions": 3,
+    "risk_per_trade_pct": settings.MAX_RISK_PER_TRADE_PCT,
+    "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
+    "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
+    "max_open_positions": settings.MAX_OPEN_POSITIONS,
 }
 
 
