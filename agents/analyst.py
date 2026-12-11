@@ -222,7 +222,14 @@ def analyze_candidates(
                 else "INSUFFICIENT_DATA"
             ),
             "filter_status": filter_status,
+            "security_assessment": (
+                filter_result.get("security_assessment")
+                if isinstance(filter_result, dict)
+                else None
+            ),
             "security_approved": filter_status == "PASSED",
+            "discovery_sources": candidate.get("sources", []),
+            "grok_discovery": candidate.get("grok_discovery"),
             "trading_allowed": False,
             "market_data": {
                 "scout_score": candidate.get("score"),
