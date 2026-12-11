@@ -104,7 +104,7 @@ La disponibilidad de la señal se ancla a `completed_at` (fin de la recolección
 
 El resultado neto reutiliza el simulador BI e incluye comisión y slippage configurados en ambos lados. Los receptores tempranos y la presión neta de compras se tratan como candidatos alcistas; un falso positivo significa retorno neto menor o igual a cero. El historial del creador y la financiación compartida son señales contextuales, no predicciones alcistas. El informe compara también el baseline sin señales e indica muestras evaluadas, cobertura, tasas favorables y falsas alarmas.
 
-El informe Helius mantiene únicamente la última observación por mint. Por ello, las métricas iniciales son una muestra transversal, no una serie histórica ni una prueba causal. Ningún resultado de este módulo modifica FILTER, Opportunity Ranker, RISK, EXECUTOR o PAPER.
+El informe Helius conserva únicamente la última observación por mint, pero BI persiste cada evaluación en `data/bi_wallet_signal_history.jsonl`, con una muestra por mint y `completed_at`. Las evaluaciones posteriores actualizan los horizontes pendientes de esa muestra sin duplicarla ni degradar resultados ya simulados; el historial conserva hasta 10,000 muestras. El informe agregado incluye muestras y mints únicos. Repetir el mismo mint produce observaciones correlacionadas, no muestras independientes. Tampoco constituye evidencia causal ni prueba de rentabilidad futura. Para evitar look-ahead, una vela OHLCV recuperada después de `completed_at` no puede usarse como precio de entrada, aunque sí puede aportar a la medición retrospectiva de precios posteriores. Ningún resultado de este módulo modifica FILTER, Opportunity Ranker, RISK, EXECUTOR o PAPER.
 
 ## Seguridad
 
