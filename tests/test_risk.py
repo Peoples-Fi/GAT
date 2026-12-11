@@ -179,3 +179,41 @@ def test_main_removes_temporary_file_when_replace_fails(tmp_path, monkeypatch):
 
     assert not output.exists()
     assert not output.with_name(output.name + ".tmp").exists()
+
+
+
+def test_ranker_watch_decision_blocks_even_if_filter_passed():
+    result = risk.evaluate_candidate(make_candidate(decision="WATCH"))
+    assert result["risk_status"] == "BLOCKED"
+    assert result["simulation_allowed"] is False
+
+
+def test_ranker_low_opportunity_decision_blocks():
+    result = risk.evaluate_candidate(make_candidate(decision="LOW_OPPORTUNITY"))
+    assert result["simulation_allowed"] is False
+
+
+def test_critical_security_assessment_blocks_even_if_filter_passed():
+    result = risk.evaluate_candidate(
+        make_candidate(
+            security_assessment={
+                "severity": "CRITICAL",
+                "critical_findings": ["Active mint authority"],
+                "verification_complete": True,
+            }
+        )
+    )
+    assert result["simulation_allowed"] is False
+
+
+def test_incomplete_security_assessment_blocks_even_if_filter_passed():
+    result = risk.evaluate_candidate(
+        make_candidate(
+            security_assessment={
+                "severity": "UNVERIFIED",
+                "critical_findings": [],
+                "verification_complete": False,
+            }
+        )
+    )
+    assert result["simulation_allowed"] is False
