@@ -218,6 +218,8 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
     assert budget["credits_used"] == 63
     report = json.loads(report_path.read_text(encoding="utf-8"))
     saved = report["tokens"][0]
+    assert datetime.fromisoformat(saved["completed_at"]).tzinfo is not None
+    assert saved["completed_at"] == report["completed_at"]
     assert saved["shared_funders"][0]["wallet_count"] == 2
     assert saved["dex_swaps"]["buys"] == 1
     assert saved["creator"]["address"] == FUNDER
