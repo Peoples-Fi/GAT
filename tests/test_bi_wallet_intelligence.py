@@ -75,7 +75,13 @@ def _write_inputs(tmp_path, *, completed_minutes=5, prices=None, wallet=None):
                 },
             ],
         },
+        "creator": {
+            "address": "Creator11111111111111111111111111111111111",
+            "status": "IDENTIFIED",
+            "created_at": _stamp(1),
+        },
         "creator_history": {
+            "creator": "Creator11111111111111111111111111111111111",
             "status": "AVAILABLE",
             "launches": [
                 {
@@ -85,6 +91,10 @@ def _write_inputs(tmp_path, *, completed_minutes=5, prices=None, wallet=None):
                 {
                     "mint": MINT,
                     "created_at": _stamp(1),
+                },
+                {
+                    "mint": WALLET_B,
+                    "created_at": _stamp(2),
                 },
             ],
         },
@@ -186,6 +196,11 @@ def test_wallet_signal_bi_uses_collection_time_and_net_costs(tmp_path):
 
     creator_summary = report["by_signal"]["CREATOR_PRIOR_PUMPFUN_LAUNCHES"]
     assert creator_summary["horizons"]["5m"]["false_positives"] is None
+    creator_signal = next(
+        item for item in token["signals"]
+        if item["type"] == "CREATOR_PRIOR_PUMPFUN_LAUNCHES"
+    )
+    assert creator_signal["prior_launches_observed"] == 1
 
     assert report["assumptions"]["signal_availability_timestamp"].startswith(
         "wallet_intelligence token completed_at"
