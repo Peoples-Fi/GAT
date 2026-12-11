@@ -7165,9 +7165,29 @@ def classify_security_findings(critical_findings, warning_findings):
     else:
         severity = "CLEAR"
 
+    conditional_prefixes = (
+        "rugcheck moderate risk score:",
+        "token metadata is mutable",
+        "insider networks detected:",
+        "top holder concentration:",
+        "top 10 holders concentration:",
+        "independent rpc top account concentration:",
+    )
+    conditional_eligible = (
+        severity == "ELEVATED"
+        and not critical
+        and not verification_gaps
+        and bool(elevated_findings)
+        and all(
+            warning.lower().startswith(conditional_prefixes)
+            for warning in elevated_findings
+        )
+    )
+
     return {
         "severity": severity,
         "verification_complete": not verification_gaps,
+        "conditional_eligible": conditional_eligible,
         "critical_findings": critical,
         "elevated_findings": elevated_findings,
         "verification_gaps": verification_gaps,
