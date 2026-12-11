@@ -39,7 +39,7 @@ def _write_inputs(tmp_path, *, completed_minutes=5, prices=None, wallet=None):
         "mint": MINT,
         "symbol": "TEST",
         "status": "COMPLETED",
-        "observed_at": completed_at,
+        "observed_at": _stamp(0),
         "completed_at": completed_at,
         "coverage": {
             "transaction_history": "RETURNED",
@@ -294,6 +294,24 @@ def test_wallet_signal_bi_handles_missing_wallet_report(tmp_path):
     )
     assert report["status"] == "MISSING_WALLET_REPORT"
     assert report["tokens"] == []
+
+
+def test_wallet_signal_bi_handles_missing_collection_timestamp_in_summary(
+    tmp_path,
+):
+    paths = _write_inputs(tmp_path)
+    wallet_data = json.loads(paths[0].read_text(encoding="utf-8"))
+    wallet_data["generated_at"] = None
+    wallet_data["completed_at"] = None
+    wallet_data["tokens"][0]["observed_at"] = None
+    wallet_data["tokens"][0]["completed_at"] = None
+    paths[0].write_text(json.dumps(wallet_data), encoding="utf-8")
+
+    report = _generate(paths)
+    assert report["tokens"][0]["status"] == (
+        "MISSING_WALLET_COLLECTION_TIMESTAMP"
+    )
+    assert report["summary"]["tokens_with_market_anchor"] == 0
 
 
 def test_wallet_signal_bi_rejects_invalid_wallet_report_schema(tmp_path):
