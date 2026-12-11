@@ -240,3 +240,30 @@ def test_unknown_strategy_version_fails_closed():
     assert result["opportunity_class"] == "INSUFFICIENT_DATA"
     assert result["security_approved"] is False
     assert result["trading_allowed"] is False
+
+
+
+def test_only_allowlisted_verified_review_can_be_conditionally_eligible():
+    filter_result = {
+        "mint": "MINT_A",
+        "status": "REVIEW",
+        "reasons": ["RugCheck moderate risk score: 25"],
+        "security_assessment": {
+            "severity": "ELEVATED",
+            "verification_complete": True,
+            "conditional_eligible": True,
+            "critical_findings": [],
+            "elevated_findings": ["RugCheck moderate risk score: 25"],
+            "verification_gaps": [],
+        },
+    }
+
+    result = analyst.analyze_candidates(
+        [make_candidate()],
+        [filter_result],
+    )[0]
+
+    assert result["filter_status"] == "REVIEW"
+    assert result["security_approved"] is False
+    assert result["security_conditional"] is True
+    assert result["trading_allowed"] is False
