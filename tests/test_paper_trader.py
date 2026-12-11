@@ -1,0 +1,634 @@
+
+import json
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agents import adaptive_policy, paper_trader
+
+
+NOW = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def configure_engine(monkeypatch, tmp_path):
+    monkeypatch.setattr(paper_trader, "INITIAL_CAPITAL", 40.0)
+    monkeypatch.setattr(paper_trader, "RISK_PER_TRADE_PCT", 1.0)
+    monkeypatch.setattr(paper_trader, "DAILY_LOSS_LIMIT_PCT", 3.0)
+    monkeypatch.setattr(paper_trader, "MAX_TOTAL_EXPOSURE_PCT", 20.0)
+    monkeypatch.setattr(paper_trader, "MAX_OPEN_POSITIONS", 3)
+    monkeypatch.setattr(paper_trader, "COMMISSION_RATE", 0.003)
+    monkeypatch.setattr(paper_trader, "SLIPPAGE_BPS", 100.0)
+    monkeypatch.setattr(paper_trader, "STOP_LOSS_PCT", 15.0)
+    monkeypatch.setattr(paper_trader, "TAKE_PROFIT_PCT", 30.0)
+    monkeypatch.setattr(paper_trader, "MAX_HOLD_HOURS", 24.0)
+    monkeypatch.setattr(paper_trader, "MAX_PRICE_AGE_SECONDS", 60.0)
+    monkeypatch.setattr(paper_trader, "REENTRY_COOLDOWN_SECONDS", 3600)
+    monkeypatch.setattr(paper_trader, "MIN_POSITION_USD", 1.0)
+    monkeypatch.setattr(paper_trader, "POLICY_FILE", tmp_path / "adaptive_policy.json")
+
+
+def candidate(mint="MintA", price=1.0, now=NOW, approved=True):
+    return {
+        "mint": mint,
+        "symbol": mint,
+        "strategy": "EARLY-STAGE",
+        "execution_status": (
+            "SIMULATION_APPROVED" if approved else "BLOCKED"
+        ),
+        "simulation_approved": approved,
+        "live_execution": False,
+        "order_submitted": False,
+        "market_data": {
+            "price_usd": price,
+            "price_observed_at": now.isoformat(),
+            "market_cap": 150000,
+            "liquidity": 50000,
+        },
+    }
+
+
+def quote(price, now):
+    return {
+        "price_usd": price,
+        "price_observed_at": now.isoformat(),
+    }
+
+
+def test_initial_state_uses_configured_capital():
+    state = paper_trader.create_initial_state(NOW)
+
+    assert state["initial_capital"] == 40.0
+    assert state["cash_balance"] == 40.0
+    assert state["positions"] == {}
+    assert state["trade_history"] == []
+    assert state["daily_loss_locked"] is False
+
+
+def test_fresh_approved_candidate_opens_position_with_risk_limit():
+    state, summary = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    position = state["positions"]["MintA"]
+
+    assert summary["open_positions"] == 1
+    assert len(summary["entries_opened"]) == 1
+    assert position["entry_fee_usd"] > 0
+    assert position["quantity"] > 0
+    assert position["estimated_stop_loss_usd"] <= position["risk_budget_usd"] + 1e-9
+    assert position["estimated_stop_loss_usd"] <= 0.40 + 1e-9
+    assert summary["live_execution"] is False
+    assert summary["orders_submitted"] == 0
+
+
+def test_stale_price_does_not_open_position():
+    stale_time = NOW - timedelta(seconds=61)
+
+    state, summary = paper_trader.process_cycle(
+        [candidate(now=stale_time)],
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["decisions"][0]["reason"] == (
+        "PRICE_MISSING_INVALID_OR_STALE"
+    )
+
+
+@pytest.mark.parametrize("bad_price", [None, 0, -1, float("nan"), float("inf")])
+def test_invalid_price_does_not_open_position(bad_price):
+    item = candidate()
+    item["market_data"]["price_usd"] = bad_price
+
+    state, summary = paper_trader.process_cycle(
+        [item],
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["entries_opened"] == []
+
+
+def test_price_without_timezone_is_rejected():
+    item = candidate()
+    item["market_data"]["price_observed_at"] = "2026-12-02T18:00:00"
+
+    state, summary = paper_trader.process_cycle(
+        [item],
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["decisions"][0]["reason"] == (
+        "PRICE_MISSING_INVALID_OR_STALE"
+    )
+
+
+def test_unapproved_executor_candidate_is_blocked():
+    state, summary = paper_trader.process_cycle(
+        [candidate(approved=False)],
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["decisions"][0]["reason"] == (
+        "EXECUTOR_APPROVAL_REQUIRED"
+    )
+
+
+def test_duplicate_candidate_cannot_open_two_positions():
+    state, summary = paper_trader.process_cycle(
+        [candidate(), candidate()],
+        now=NOW,
+    )
+
+    assert len(state["positions"]) == 1
+    assert len(summary["entries_opened"]) == 1
+    assert summary["decisions"][1]["reason"] == "DUPLICATE_CANDIDATE"
+
+
+def test_maximum_three_positions_and_exposure_limit():
+    items = [
+        candidate("MintA"),
+        candidate("MintB"),
+        candidate("MintC"),
+        candidate("MintD"),
+    ]
+
+    state, summary = paper_trader.process_cycle(
+        items,
+        now=NOW,
+    )
+
+    assert len(state["positions"]) == 3
+    assert len(summary["entries_opened"]) == 3
+    assert summary["market_exposure_usd"] <= 8.0 + 1e-8
+    assert summary["decisions"][3]["reason"] == "MAX_OPEN_POSITIONS"
+
+
+def test_stop_loss_closes_position_and_records_net_pnl():
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    position = state["positions"]["MintA"]
+    next_time = NOW + timedelta(minutes=1)
+    stop_trigger = position["stop_loss_price"] * 0.99
+
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={"MintA": quote(stop_trigger, next_time)},
+        now=next_time,
+    )
+
+    assert state["positions"] == {}
+    assert len(summary["exits_closed"]) == 1
+    trade = summary["exits_closed"][0]
+    assert trade["exit_reason"] == "STOP_LOSS"
+    assert trade["realized_pnl_usd"] < 0
+    assert trade["total_fees_usd"] > 0
+    assert trade["order_submitted"] is False
+
+
+def test_take_profit_closes_position_and_records_positive_pnl():
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    position = state["positions"]["MintA"]
+    next_time = NOW + timedelta(minutes=1)
+    target = position["take_profit_price"] * 1.01
+
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={"MintA": quote(target, next_time)},
+        now=next_time,
+    )
+
+    assert state["positions"] == {}
+    assert len(summary["exits_closed"]) == 1
+    assert summary["exits_closed"][0]["exit_reason"] == "TAKE_PROFIT"
+    assert summary["exits_closed"][0]["realized_pnl_usd"] > 0
+
+
+def test_max_hold_time_closes_position():
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    next_time = NOW + timedelta(hours=25)
+
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={"MintA": quote(1.0, next_time)},
+        now=next_time,
+    )
+
+    assert state["positions"] == {}
+    assert summary["exits_closed"][0]["exit_reason"] == "MAX_HOLD_TIME"
+
+
+def test_reentry_is_blocked_during_cooldown():
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    position = state["positions"]["MintA"]
+    close_time = NOW + timedelta(minutes=1)
+
+    state, _ = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": quote(
+                position["stop_loss_price"] * 0.99,
+                close_time,
+            )
+        },
+        now=close_time,
+    )
+
+    retry_time = close_time + timedelta(minutes=10)
+
+    state, summary = paper_trader.process_cycle(
+        [candidate(price=1.1, now=retry_time)],
+        state=state,
+        now=retry_time,
+    )
+
+    assert "MintA" not in state["positions"]
+    assert summary["decisions"][0]["reason"] == "REENTRY_COOLDOWN"
+
+
+def test_daily_loss_lock_blocks_new_entries(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        paper_trader, "POLICY_FILE", tmp_path / "daily_policy.json"
+    )
+    document = adaptive_policy.default_document()
+    document["active_policy"]["daily_loss_limit_pct"] = 0.5
+    document["history"][0]["policy"]["daily_loss_limit_pct"] = 0.5
+    adaptive_policy.save_policy(document, paper_trader.POLICY_FILE)
+
+    initial = [
+        candidate("MintA"),
+        candidate("MintB"),
+        candidate("MintC"),
+    ]
+
+    state, _ = paper_trader.process_cycle(initial, now=NOW)
+    assert len(state["positions"]) == 3
+
+    next_time = NOW + timedelta(minutes=1)
+
+    next_candidates = [
+        candidate("MintA", price=0.95, now=next_time),
+        candidate("MintB", price=0.95, now=next_time),
+        candidate("MintC", price=0.95, now=next_time),
+        candidate("MintD", price=1.0, now=next_time),
+    ]
+
+    state, summary = paper_trader.process_cycle(
+        next_candidates,
+        state=state,
+        now=next_time,
+    )
+
+    assert state["daily_loss_locked"] is True
+    assert "MintD" not in state["positions"]
+    assert summary["decisions"][-1]["reason"] == "DAILY_LOSS_LIMIT"
+
+
+def test_state_persistence_round_trip(tmp_path):
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    path = tmp_path / "paper_state.json"
+    paper_trader.save_state(state, path)
+
+    loaded = paper_trader.load_state(path, now=NOW)
+
+    assert loaded == state
+    assert path.exists()
+    assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_corrupted_state_is_not_silently_reset(tmp_path):
+    path = tmp_path / "paper_state.json"
+    path.write_text("{invalid", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        paper_trader.load_state(path, now=NOW)
+
+
+def test_disabled_main_never_touches_execution_input(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(paper_trader.settings, "PAPER_TRADING_ENABLED", False)
+    monkeypatch.setattr(
+        paper_trader,
+        "INPUT",
+        tmp_path / "missing_execution_results.json",
+    )
+
+    result = paper_trader.main()
+
+    assert result["status"] == "DISABLED"
+    assert result["live_execution"] is False
+    assert result["orders_submitted"] == 0
+
+
+def test_stale_open_position_blocks_new_entries():
+    state, first_summary = paper_trader.process_cycle(
+        [candidate("MintA")],
+        now=NOW,
+    )
+
+    assert len(state["positions"]) == 1
+
+    next_time = NOW + timedelta(seconds=61)
+
+    state, summary = paper_trader.process_cycle(
+        [candidate("MintB", now=next_time)],
+        state=state,
+        now=next_time,
+    )
+
+    assert "MintA" in state["positions"]
+    assert "MintB" not in state["positions"]
+
+    assert summary["entries_opened"] == []
+    assert summary["decisions"][0]["reason"] == (
+        "OPEN_POSITION_PRICE_STALE"
+    )
+    assert "MintA" in summary["stale_positions"]
+
+
+def test_account_configuration_is_frozen_across_restart(
+    tmp_path, monkeypatch
+):
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    path = tmp_path / "paper_state.json"
+    paper_trader.save_state(state, path)
+
+    recovered = paper_trader.load_state(path, now=NOW)
+    assert recovered["configuration"] == state["configuration"]
+
+    # Un cambio de slippage invalida la continuidad de la cuenta.
+    monkeypatch.setattr(
+        paper_trader,
+        "SLIPPAGE_BPS",
+        paper_trader.SLIPPAGE_BPS + 1,
+    )
+
+    with pytest.raises(ValueError, match="configuración PAPER cambió"):
+        paper_trader.load_state(path, now=NOW)
+
+
+def test_equity_history_survives_restart_and_records_closure(tmp_path):
+    state, opening = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    assert len(state["equity_history"]) == 1
+    assert state["equity_history"][0]["open_positions"] == 1
+
+    path = tmp_path / "paper_state.json"
+    paper_trader.save_state(state, path)
+
+    state = paper_trader.load_state(path, now=NOW)
+
+    mark_time = NOW + timedelta(minutes=1)
+
+    state, marked = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": quote(1.01, mark_time),
+        },
+        now=mark_time,
+    )
+
+    assert len(state["equity_history"]) == 2
+    assert state["equity_history"][-1]["equity"] == pytest.approx(
+        marked["equity"]
+    )
+
+    position = state["positions"]["MintA"]
+    close_time = mark_time + timedelta(minutes=1)
+
+    state, closed = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": quote(
+                position["stop_loss_price"] * 0.99,
+                close_time,
+            ),
+        },
+        now=close_time,
+    )
+
+    assert len(state["equity_history"]) == 3
+    assert state["equity_history"][-1]["open_positions"] == 0
+    assert state["equity_history"][-1]["equity"] == pytest.approx(
+        closed["equity"]
+    )
+
+    paper_trader.save_state(state, path)
+
+    recovered = paper_trader.load_state(
+        path,
+        now=close_time,
+    )
+
+    assert recovered["equity_history"] == state["equity_history"]
+    assert len(recovered["equity_history"]) == 3
+
+
+def test_equity_history_is_bounded(monkeypatch):
+    monkeypatch.setattr(
+        paper_trader,
+        "MAX_EQUITY_HISTORY_RECORDS",
+        2,
+    )
+
+    state, _ = paper_trader.process_cycle(
+        [candidate()],
+        now=NOW,
+    )
+
+    for index in range(1, 4):
+        current_time = NOW + timedelta(minutes=index)
+        state, _ = paper_trader.process_cycle(
+            [],
+            state=state,
+            quotes={
+                "MintA": quote(1.0, current_time),
+            },
+            now=current_time,
+        )
+
+    assert len(state["equity_history"]) == 2
+    assert state["equity_history"][0]["timestamp"] == (
+        NOW + timedelta(minutes=2)
+    ).isoformat()
+
+def _legacy_v2_state_for_migration():
+    state = paper_trader.create_initial_state(NOW)
+    state["schema_version"] = 2
+    state.pop("last_policy_version")
+    state["configuration"] = paper_trader._legacy_v2_configuration_snapshot()
+    state["cash_balance"] = 37.5
+    state["realized_pnl"] = -2.5
+    state["cycle_count"] = 7
+    state["equity_history"] = [{"timestamp": NOW.isoformat(), "equity": 38.0}]
+    state["trade_history"] = [{"trade_id": "historical-trade"}]
+    state["last_closed_at"] = {"OldMint": NOW.isoformat()}
+    return state
+
+
+def test_v2_migration_requires_explicit_call(tmp_path):
+    path = tmp_path / "paper_state.json"
+    legacy = _legacy_v2_state_for_migration()
+    original = json.dumps(legacy, ensure_ascii=False)
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="migración explícita"):
+        paper_trader.load_state(path, now=NOW)
+
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_v2_migration_preserves_account_history_without_positions():
+    legacy = _legacy_v2_state_for_migration()
+
+    migrated = paper_trader.migrate_state_v2_to_v3(legacy)
+
+    assert migrated["schema_version"] == 3
+    assert migrated["configuration"] == paper_trader._configuration_snapshot()
+    assert migrated["cash_balance"] == 37.5
+    assert migrated["realized_pnl"] == -2.5
+    assert migrated["cycle_count"] == 7
+    assert migrated["equity_history"] == legacy["equity_history"]
+    assert migrated["trade_history"] == legacy["trade_history"]
+    assert migrated["last_closed_at"] == legacy["last_closed_at"]
+    assert migrated["positions"] == {}
+    assert migrated["last_policy_version"] == 0
+
+
+def test_v2_migration_refuses_open_positions():
+    legacy = _legacy_v2_state_for_migration()
+    legacy["positions"] = {"MintA": {"trade_id": "legacy-open"}}
+
+    with pytest.raises(ValueError, match="posiciones abiertas"):
+        paper_trader.migrate_state_v2_to_v3(legacy)
+
+
+def test_v2_file_migration_creates_exclusive_backup(tmp_path):
+    path = tmp_path / "paper_state.json"
+    legacy = _legacy_v2_state_for_migration()
+    original_bytes = json.dumps(legacy, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(original_bytes)
+
+    result = paper_trader.migrate_state_file_v2_to_v3(path)
+
+    backup = Path(result["backup_path"])
+    assert backup.exists()
+    assert backup.read_bytes() == original_bytes
+    assert paper_trader.load_state(path, now=NOW)["schema_version"] == 3
+
+    with pytest.raises(FileExistsError, match="Respaldo ya existente"):
+        paper_trader.migrate_state_file_v2_to_v3(path, backup)
+
+
+def test_active_policy_controls_risk_and_is_snapshotted():
+    proposal = adaptive_policy.propose_policy(
+        paper_trader.POLICY_FILE,
+        {"risk_per_trade_pct": 1.5},
+        "Prueba controlada de riesgo PAPER",
+    )
+    adaptive_policy.activate_policy(
+        paper_trader.POLICY_FILE,
+        proposal["proposal_id"],
+        {"passed": True, "comparison_id": "paper-policy-test-001"},
+    )
+
+    state, summary = paper_trader.process_cycle([candidate()], now=NOW)
+    position = state["positions"]["MintA"]
+
+    assert summary["policy_version"] == 1
+    assert position["policy_version"] == 1
+    assert position["risk_budget_usd"] == pytest.approx(0.60)
+    assert position["policy_snapshot"]["risk_per_trade_pct"] == 1.5
+
+
+def test_existing_position_keeps_original_policy_snapshot_after_change():
+    state, _ = paper_trader.process_cycle([candidate("MintA")], now=NOW)
+    original_snapshot = dict(state["positions"]["MintA"]["policy_snapshot"])
+
+    proposal = adaptive_policy.propose_policy(
+        paper_trader.POLICY_FILE,
+        {"risk_per_trade_pct": 1.5},
+        "Nueva versión para entradas futuras",
+    )
+    adaptive_policy.activate_policy(
+        paper_trader.POLICY_FILE,
+        proposal["proposal_id"],
+        {"passed": True, "comparison_id": "paper-policy-test-002"},
+    )
+
+    next_time = NOW + timedelta(minutes=1)
+    state, summary = paper_trader.process_cycle(
+        [candidate("MintB", now=next_time)],
+        state=state,
+        quotes={"MintA": quote(1.0, next_time)},
+        now=next_time,
+    )
+
+    assert summary["policy_version"] == 1
+    assert state["positions"]["MintA"]["policy_version"] == 0
+    assert state["positions"]["MintA"]["policy_snapshot"] == original_snapshot
+    assert state["positions"]["MintB"]["policy_version"] == 1
+    assert state["positions"]["MintB"]["policy_snapshot"]["risk_per_trade_pct"] == 1.5
+
+
+def test_policy_controls_exposure_and_position_count():
+    proposal = adaptive_policy.propose_policy(
+        paper_trader.POLICY_FILE,
+        {
+            "risk_per_trade_pct": 0.5,
+            "max_total_exposure_pct": 35.0,
+            "max_open_positions": 5,
+        },
+        "Prueba de capacidad adaptativa dentro de límites",
+    )
+    adaptive_policy.activate_policy(
+        paper_trader.POLICY_FILE,
+        proposal["proposal_id"],
+        {"passed": True, "comparison_id": "paper-policy-test-003"},
+    )
+
+    candidates = [candidate(f"Mint{i}") for i in range(5)]
+    state, summary = paper_trader.process_cycle(candidates, now=NOW)
+
+    assert len(state["positions"]) == 5
+    assert summary["open_positions"] == 5
+    assert summary["market_exposure_usd"] <= 40.0 * 0.35
+    assert summary["policy_version"] == 1

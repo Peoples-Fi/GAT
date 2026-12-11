@@ -64,7 +64,10 @@ def rpc_call(method, params):
     if not SOLANA_RPC:
         raise RuntimeError("SOLANA_RPC_URL not configured")
 
-    response = requests.post(
+    from agents.solana_rpc import request_with_shared_limit
+
+    response = request_with_shared_limit(
+        requests.post,
         SOLANA_RPC,
         json={
             "jsonrpc": "2.0",
@@ -73,6 +76,8 @@ def rpc_call(method, params):
             "params": params,
         },
         timeout=TIMEOUT,
+        module="lp_verifier",
+        min_interval_seconds=settings.RPC_MIN_INTERVAL_SECONDS,
     )
 
     response.raise_for_status()

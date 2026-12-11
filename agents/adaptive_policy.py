@@ -1,0 +1,277 @@
+"""Versioned adaptive strategy policy; never executes trades."""
+
+import copy
+import json
+import os
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from agents.risk_guard import validate_policy
+
+
+SCHEMA_VERSION = 1
+
+BASELINE_POLICY = {
+    "risk_per_trade_pct": 1.0,
+    "daily_loss_limit_pct": 3.0,
+    "max_total_exposure_pct": 20.0,
+    "max_open_positions": 3,
+}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def default_document():
+    policy = validate_policy(BASELINE_POLICY)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "active_version": 0,
+        "active_policy": copy.deepcopy(policy),
+        "pending": None,
+        "history": [{
+            "version": 0,
+            "policy": copy.deepcopy(policy),
+            "source": "baseline",
+            "reason": "Configuración inicial conservadora",
+            "created_at": _now(),
+        }],
+    }
+
+
+def _validate_document(document):
+    if not isinstance(document, dict):
+        raise ValueError("Documento de política inválido.")
+
+    required = {
+        "schema_version", "active_version", "active_policy",
+        "pending", "history",
+    }
+    if set(document) != required:
+        raise ValueError("Estructura del documento de política inválida.")
+
+    schema = document["schema_version"]
+    if isinstance(schema, bool) or schema != SCHEMA_VERSION:
+        raise ValueError("Versión de política no compatible.")
+
+    active_version = document["active_version"]
+    if (
+        isinstance(active_version, bool)
+        or not isinstance(active_version, int)
+        or active_version < 0
+    ):
+        raise ValueError("Versión activa inválida.")
+
+    active_policy = validate_policy(document["active_policy"])
+    history = document["history"]
+
+    if not isinstance(history, list) or not history:
+        raise ValueError("El historial de política es inválido o está vacío.")
+
+    for expected, item in enumerate(history):
+        if not isinstance(item, dict):
+            raise ValueError("Registro histórico inválido.")
+
+        version = item.get("version")
+        if (
+            isinstance(version, bool)
+            or not isinstance(version, int)
+            or version != expected
+        ):
+            raise ValueError("Secuencia de versiones del historial inválida.")
+
+        validate_policy(item.get("policy"))
+
+        for field in ("source", "reason", "created_at"):
+            value = item.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Registro histórico sin {field} válido.")
+
+    latest = history[-1]
+    if active_version != latest["version"]:
+        raise ValueError("La versión activa no coincide con el historial.")
+    if active_policy != latest["policy"]:
+        raise ValueError("La política activa no coincide con el historial.")
+
+    pending = document["pending"]
+    if pending is not None:
+        if not isinstance(pending, dict):
+            raise ValueError("Propuesta pendiente inválida.")
+
+        pending_required = {
+            "proposal_id", "base_version", "policy",
+            "source", "reason", "created_at",
+        }
+        if set(pending) != pending_required:
+            raise ValueError("Estructura de propuesta pendiente inválida.")
+
+        proposal_id = pending["proposal_id"]
+        if not isinstance(proposal_id, str) or not proposal_id.strip():
+            raise ValueError("Identificador de propuesta inválido.")
+
+        base_version = pending["base_version"]
+        if (
+            isinstance(base_version, bool)
+            or not isinstance(base_version, int)
+            or base_version != active_version
+        ):
+            raise ValueError("La propuesta pendiente usa una versión obsoleta.")
+
+        validate_policy(pending["policy"])
+
+        for field in ("source", "reason", "created_at"):
+            value = pending[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Propuesta pendiente sin {field} válido.")
+
+    return document
+
+def load_policy(path):
+    path = Path(path)
+
+    if not path.exists():
+        return default_document()
+
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"No se puede cargar la política: {type(exc).__name__}"
+        ) from None
+
+    return _validate_document(document)
+
+
+def save_policy(document, path):
+    document = _validate_document(copy.deepcopy(document))
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    temporary = Path(temporary_name)
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        os.replace(temporary, path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+    return document
+
+
+def propose_policy(path, changes, reason, source="grok"):
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("La propuesta debe incluir cambios.")
+
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("La propuesta requiere una justificación.")
+
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("La propuesta requiere identificar su origen.")
+
+    document = load_policy(path)
+
+    if document["pending"] is not None:
+        raise ValueError("Ya existe una propuesta pendiente.")
+
+    proposed = dict(document["active_policy"])
+    unknown = set(changes) - set(proposed)
+
+    if unknown:
+        raise ValueError(
+            "Parámetros no autorizados: " + ", ".join(sorted(unknown))
+        )
+
+    proposed.update(changes)
+    proposed = validate_policy(proposed)
+
+    document["pending"] = {
+        "proposal_id": str(uuid4()),
+        "base_version": document["active_version"],
+        "policy": proposed,
+        "source": source.strip(),
+        "reason": reason.strip(),
+        "created_at": _now(),
+    }
+
+    save_policy(document, path)
+    return copy.deepcopy(document["pending"])
+
+
+def activate_policy(path, proposal_id, validation):
+    document = load_policy(path)
+    pending = document["pending"]
+
+    if pending is None or pending["proposal_id"] != proposal_id:
+        raise ValueError("Propuesta pendiente inexistente o diferente.")
+
+    if pending["base_version"] != document["active_version"]:
+        raise ValueError("La propuesta se basa en una versión obsoleta.")
+
+    if not isinstance(validation, dict):
+        raise ValueError("Falta evidencia de validación.")
+
+    if validation.get("passed") is not True:
+        raise ValueError("La validación no fue aprobada.")
+
+    comparison_id = validation.get("comparison_id")
+    if not isinstance(comparison_id, str) or not comparison_id.strip():
+        raise ValueError("Falta identificador de comparación.")
+
+    new_version = document["active_version"] + 1
+    document["active_version"] = new_version
+    document["active_policy"] = dict(pending["policy"])
+    document["history"].append({
+        "version": new_version,
+        "policy": dict(pending["policy"]),
+        "source": pending["source"],
+        "reason": pending["reason"],
+        "created_at": _now(),
+        "comparison_id": comparison_id.strip(),
+        "action": "activate",
+    })
+    document["pending"] = None
+
+    save_policy(document, path)
+    return copy.deepcopy(document)
+
+
+def rollback_policy(path, reason):
+    document = load_policy(path)
+
+    if len(document["history"]) < 2:
+        raise ValueError("No existe una versión anterior para rollback.")
+
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("El rollback requiere una justificación.")
+
+    previous = document["history"][-2]
+    new_version = document["active_version"] + 1
+
+    document["active_version"] = new_version
+    document["active_policy"] = dict(previous["policy"])
+    document["pending"] = None
+    document["history"].append({
+        "version": new_version,
+        "policy": dict(previous["policy"]),
+        "source": "rollback",
+        "reason": reason.strip(),
+        "created_at": _now(),
+        "restored_from_version": previous["version"],
+        "action": "rollback",
+    })
+
+    save_policy(document, path)
+    return copy.deepcopy(document)

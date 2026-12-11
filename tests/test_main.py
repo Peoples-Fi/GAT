@@ -1,0 +1,651 @@
+import pytest
+import main
+
+
+def test_pipeline_executes_agents_in_order(monkeypatch):
+    calls = []
+
+    for name in (
+        "scout", "filter_agent", "analyst", "risk",
+        "executor", "paper_trader",
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda name=name: calls.append(name),
+        )
+
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda *args, **kwargs: calls.append("logger"),
+    )
+
+    main.main()
+
+    assert calls == [
+        "scout",
+        "filter_agent",
+        "analyst",
+        "risk",
+        "executor",
+        "paper_trader",
+        "logger",
+    ]
+
+
+def test_pipeline_stops_after_agent_failure(monkeypatch):
+    calls = []
+
+    def fail_scout():
+        calls.append("scout")
+        raise RuntimeError("Simulated SCOUT failure")
+
+    monkeypatch.setattr(main.scout, "main", fail_scout)
+
+    for name in (
+        "filter_agent", "analyst", "risk", "executor", "paper_trader"
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda name=name: calls.append(name),
+        )
+
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda *args, **kwargs: calls.append("logger"),
+    )
+
+    try:
+        main.main()
+    except RuntimeError:
+        pass
+
+    assert calls == ["scout", "logger"]
+
+
+def test_pipeline_records_cycle_and_agent_states(monkeypatch):
+    logged_cycles = []
+
+    for name in (
+        "scout", "filter_agent", "analyst", "risk",
+        "executor", "paper_trader",
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda: None,
+        )
+
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda cycle=None: logged_cycles.append(cycle),
+    )
+
+    result = main.main()
+
+    assert result["cycle_id"]
+    assert result["pipeline_status"] == "COMPLETED"
+    assert result["failed_agent"] is None
+    assert len(result["agents"]) == 6
+    assert all(
+        agent["status"] == "COMPLETED"
+        for agent in result["agents"]
+    )
+    assert logged_cycles[0]["cycle_id"] == result["cycle_id"]
+
+
+def test_pipeline_records_failed_agent(monkeypatch):
+    logged_cycles = []
+
+    def fail_scout():
+        raise RuntimeError("Simulated SCOUT failure")
+
+    monkeypatch.setattr(main.scout, "main", fail_scout)
+
+    for name in (
+        "filter_agent", "analyst", "risk", "executor", "paper_trader"
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda: None,
+        )
+
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda cycle=None: logged_cycles.append(cycle),
+    )
+
+    try:
+        main.main()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Expected SCOUT failure")
+
+    cycle = logged_cycles[0]
+
+    assert cycle["pipeline_status"] == "FAILED"
+    assert cycle["failed_agent"] == "SCOUT"
+    assert cycle["agents"][0]["status"] == "FAILED"
+    assert all(
+        agent["status"] == "PENDING"
+        for agent in cycle["agents"][1:]
+    )
+    assert "Simulated SCOUT failure" in cycle["error"]
+
+def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
+    received = []
+    events = [
+        {
+            "mint": "ListenerMint123",
+            "signature": "TestSignature123",
+            "program_id": "TokenProgram",
+        }
+    ]
+
+    monkeypatch.setattr(
+        main.scout,
+        "main",
+        lambda listener_tokens=None: received.extend(
+            listener_tokens or []
+        ),
+    )
+
+    for name in (
+        "filter_agent", "analyst", "risk", "executor", "paper_trader"
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda: None,
+        )
+
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda *args, **kwargs: None,
+    )
+
+    result = main.main(listener_tokens=events)
+
+    assert received == events
+    assert result["pipeline_status"] == "COMPLETED"
+
+def test_run_service_delivers_listener_events_and_stops(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", True)
+
+    received_batches = []
+    listener_stopped = []
+
+    event = {
+        "mint": "ContinuousListenerMint123",
+        "signature": "ContinuousSignature123",
+        "program_id": "TokenProgram",
+    }
+
+    async def fake_listener(on_mint, **kwargs):
+        try:
+            await on_mint(event)
+            await asyncio.Event().wait()
+        finally:
+            listener_stopped.append(True)
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        lambda **kwargs: "wss://example.invalid",
+    )
+
+    monkeypatch.setattr(
+        main.listener,
+        "run_listener",
+        fake_listener,
+    )
+
+    monkeypatch.setattr(
+        main.settings,
+        "SOLANA_RPC_URL",
+        "https://rpc.example.invalid",
+    )
+
+    monkeypatch.setattr(
+        main.settings,
+        "SOLANA_WS_URL",
+        "wss://example.invalid",
+    )
+
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(max_cycles=1)
+    )
+
+    assert result == 1
+    assert received_batches == [[event]]
+    assert listener_stopped == [True]
+
+
+def test_run_service_bi_worker_does_not_block_pipeline_and_waits_on_shutdown(
+    monkeypatch,
+):
+    import asyncio
+    import threading
+    import time
+
+    received_batches = []
+    collector_started = threading.Event()
+    collector_finished = threading.Event()
+    second_cycle_during_collection = []
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+
+        if len(received_batches) == 2:
+            second_cycle_during_collection.append(
+                collector_started.is_set()
+                and not collector_finished.is_set()
+            )
+
+    def fake_collect():
+        collector_started.set()
+        time.sleep(0.08)
+        collector_finished.set()
+        return {
+            "status": "OK",
+            "tokens_checked": 2,
+            "requests_used": 1,
+            "candles_added": 10,
+        }
+
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        lambda **kwargs: "wss://example.invalid",
+    )
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(
+        main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "SOLANA_WS_URL", "wss://example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_INTERVAL_SECONDS", 0.001
+    )
+    monkeypatch.setattr(
+        main.bi_market_data,
+        "collect_pending_market_data",
+        fake_collect,
+    )
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(
+            cycle_interval_seconds=0.01,
+            max_cycles=2,
+        )
+    )
+
+    assert result == 2
+    assert len(received_batches) == 2
+    assert second_cycle_during_collection == [True]
+    # El cierre espera al hilo de recolección antes de finalizar.
+    assert collector_finished.is_set()
+
+
+def test_run_service_bi_worker_errors_do_not_stop_pipeline(monkeypatch):
+    import asyncio
+
+    received_batches = []
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+
+    def failing_collector():
+        raise RuntimeError("Simulated BI provider failure")
+
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        lambda **kwargs: "wss://example.invalid",
+    )
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(
+        main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "SOLANA_WS_URL", "wss://example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_INTERVAL_SECONDS", 0.001
+    )
+    monkeypatch.setattr(
+        main.bi_market_data,
+        "collect_pending_market_data",
+        failing_collector,
+    )
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(
+            cycle_interval_seconds=0.01,
+            max_cycles=2,
+        )
+    )
+
+    assert result == 2
+    assert len(received_batches) == 2
+
+
+def test_run_service_does_not_start_bi_worker_when_disabled(monkeypatch):
+    import asyncio
+
+    received_batches = []
+    collector_calls = []
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+
+    def fake_collect():
+        collector_calls.append(True)
+        return {"status": "OK"}
+
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        lambda **kwargs: "wss://example.invalid",
+    )
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(
+        main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "SOLANA_WS_URL", "wss://example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_ENABLED", False
+    )
+    monkeypatch.setattr(
+        main.bi_market_data,
+        "collect_pending_market_data",
+        fake_collect,
+    )
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(
+            cycle_interval_seconds=0.001,
+            max_cycles=2,
+        )
+    )
+
+    assert result == 2
+    assert len(received_batches) == 2
+    assert collector_calls == []
+
+
+
+def test_run_service_bi_collections_never_overlap(monkeypatch):
+    import asyncio
+    import threading
+
+    received_batches = []
+    collector_started = threading.Event()
+    release_collector = threading.Event()
+    collector_finished = threading.Event()
+    lock = threading.Lock()
+
+    state = {
+        "calls": 0,
+        "active": 0,
+        "max_active": 0,
+    }
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+
+        if len(received_batches) == 2:
+            assert collector_started.wait(timeout=1), (
+                "La recolección BI no comenzó durante el segundo ciclo."
+            )
+
+        if len(received_batches) == 3:
+            release_collector.set()
+
+    def fake_collect():
+        with lock:
+            state["calls"] += 1
+            state["active"] += 1
+            state["max_active"] = max(
+                state["max_active"],
+                state["active"],
+            )
+            collector_started.set()
+
+        try:
+            assert release_collector.wait(timeout=2), (
+                "El pipeline no liberó la recolección BI."
+            )
+            return {
+                "status": "OK",
+                "tokens_checked": 1,
+                "requests_used": 1,
+                "candles_added": 1,
+            }
+        finally:
+            with lock:
+                state["active"] -= 1
+                collector_finished.set()
+
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        lambda **kwargs: "wss://example.invalid",
+    )
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(
+        main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "SOLANA_WS_URL", "wss://example.invalid"
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+    monkeypatch.setattr(
+        main.settings, "BI_MARKET_DATA_INTERVAL_SECONDS", 0.001
+    )
+    monkeypatch.setattr(
+        main.bi_market_data,
+        "collect_pending_market_data",
+        fake_collect,
+    )
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(
+            cycle_interval_seconds=0.005,
+            max_cycles=3,
+        )
+    )
+
+    assert result == 3
+    assert len(received_batches) == 3
+    assert collector_started.is_set()
+    assert collector_finished.is_set()
+    assert state["calls"] == 1
+    assert state["active"] == 0
+    assert state["max_active"] == 1
+
+
+@pytest.mark.parametrize(
+    "invalid_interval",
+    [
+        0,
+        -1,
+        float("nan"),
+        float("inf"),
+        True,
+        "invalid",
+    ],
+)
+def test_run_service_rejects_invalid_bi_interval(
+    monkeypatch,
+    invalid_interval,
+):
+    import asyncio
+
+    monkeypatch.setattr(
+        main.settings,
+        "BI_MARKET_DATA_INTERVAL_SECONDS",
+        invalid_interval,
+    )
+    monkeypatch.setattr(
+        main.settings,
+        "SOLANA_RPC_URL",
+        "",
+    )
+
+    def unexpected_listener_start(**kwargs):
+        raise AssertionError(
+            "El Listener no debe iniciarse con un intervalo BI inválido."
+        )
+
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        unexpected_listener_start,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="bi_market_data_interval_seconds",
+    ):
+        asyncio.run(main.run_service(max_cycles=1))
+
+def test_run_service_requires_rpc_configuration(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", True)
+
+    listener_started = []
+
+    async def fake_listener(**kwargs):
+        listener_started.append(True)
+
+    monkeypatch.setattr(
+        main.settings,
+        "SOLANA_RPC_URL",
+        "",
+    )
+
+    monkeypatch.setattr(
+        main.listener,
+        "run_listener",
+        fake_listener,
+    )
+
+    try:
+        asyncio.run(main.run_service(max_cycles=1))
+    except RuntimeError as exc:
+        assert "SOLANA_RPC_URL" in str(exc)
+    else:
+        raise AssertionError("Expected missing RPC configuration error")
+
+    assert listener_started == []
+
+
+
+
+def test_pipeline_records_paper_trader_as_disabled(monkeypatch):
+    logged_cycles = []
+
+    for name in (
+        "scout", "filter_agent", "analyst", "risk", "executor"
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda: None,
+        )
+
+    monkeypatch.setattr(
+        main.paper_trader,
+        "main",
+        lambda: {
+            "status": "DISABLED",
+            "live_execution": False,
+            "orders_submitted": 0,
+        },
+    )
+
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda cycle=None: logged_cycles.append(cycle),
+    )
+
+    result = main.main()
+
+    paper_state = next(
+        item for item in result["agents"]
+        if item["agent"] == "PAPER_TRADER"
+    )
+
+    assert result["pipeline_status"] == "COMPLETED"
+    assert paper_state["status"] == "DISABLED"
+    assert len(result["agents"]) == 6
+    assert logged_cycles[0]["cycle_id"] == result["cycle_id"]
+
+
+def test_run_service_skips_listener_when_disabled(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", False)
+
+    listener_calls = []
+    received_batches = []
+
+    async def forbidden_listener(**kwargs):
+        listener_calls.append(kwargs)
+        raise AssertionError("Listener no debe iniciarse")
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens)
+
+    monkeypatch.setattr(main.listener, "run_listener", forbidden_listener)
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(main.run_service(max_cycles=1))
+
+    assert result == 1
+    assert listener_calls == []
+    assert received_batches == [[]]

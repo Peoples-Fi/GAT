@@ -3,7 +3,7 @@ from agents import risk
 
 def make_candidate(**overrides):
     candidate = {
-        "mint": "MINT_A",
+        "mint": "11111111111111111111111111111111",
         "symbol": "TEST",
         "opportunity_score": 85,
         "filter_status": "PASSED",
@@ -91,3 +91,91 @@ def test_trading_enabled_candidate_is_blocked():
 
 def test_empty_candidate_list_returns_empty_results():
     assert risk.evaluate_candidates([]) == []
+
+
+def test_non_finite_opportunity_scores_are_blocked():
+    for value in (float("nan"), float("inf"), float("-inf")):
+        result = risk.evaluate_candidate(
+            make_candidate(opportunity_score=value)
+        )
+
+        assert result["risk_status"] == "BLOCKED"
+        assert result["simulation_allowed"] is False
+        assert "Opportunity score must be finite" in result["reasons"]
+
+
+def test_missing_or_empty_mint_is_blocked():
+    for mint in (None, "", "   "):
+        result = risk.evaluate_candidate(
+            make_candidate(mint=mint)
+        )
+
+        assert result["risk_status"] == "BLOCKED"
+        assert result["simulation_allowed"] is False
+        assert "Valid token mint is required" in result["reasons"]
+
+
+def test_invalid_solana_mints_are_blocked():
+    invalid_mints = (
+        "MINT_A",
+        "0OIl",
+        "111",
+        "1111111111111111111111111111111",
+        "111111111111111111111111111111111",
+        " 11111111111111111111111111111111",
+        "11111111111111111111111111111111 ",
+    )
+
+    for mint in invalid_mints:
+        result = risk.evaluate_candidate(make_candidate(mint=mint))
+
+        assert result["risk_status"] == "BLOCKED", mint
+        assert result["simulation_allowed"] is False, mint
+        assert "Valid token mint is required" in result["reasons"]
+
+
+def test_valid_solana_mint_is_accepted():
+    mint = "11111111111111111111111111111111"
+
+    assert risk.is_valid_solana_mint(mint) is True
+
+    result = risk.evaluate_candidate(make_candidate(mint=mint))
+
+    assert result["risk_status"] == "ELIGIBLE_FOR_SIMULATION"
+    assert result["simulation_allowed"] is True
+
+def test_main_removes_stale_output_when_input_loading_fails(tmp_path, monkeypatch):
+    output = tmp_path / "risk_results.json"
+    output.write_text('[{"stale": true}]', encoding="utf-8")
+
+    monkeypatch.setattr(risk, "OUTPUT", output)
+
+    def fail_loading():
+        raise FileNotFoundError("Simulated missing input")
+
+    monkeypatch.setattr(risk, "load_analyst_results", fail_loading)
+
+    import pytest
+    with pytest.raises(FileNotFoundError):
+        risk.main()
+
+    assert not output.exists()
+
+
+def test_main_removes_temporary_file_when_replace_fails(tmp_path, monkeypatch):
+    output = tmp_path / "risk_results.json"
+    monkeypatch.setattr(risk, "OUTPUT", output)
+    monkeypatch.setattr(risk, "load_analyst_results", lambda: [])
+    monkeypatch.setattr(risk, "evaluate_candidates", lambda candidates: [])
+
+    def fail_replace(self, target):
+        raise OSError("Simulated replace failure")
+
+    monkeypatch.setattr(risk.Path, "replace", fail_replace)
+
+    import pytest
+    with pytest.raises(OSError, match="Simulated replace failure"):
+        risk.main()
+
+    assert not output.exists()
+    assert not output.with_name(output.name + ".tmp").exists()

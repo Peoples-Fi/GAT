@@ -1,3 +1,4 @@
+from pathlib import Path
 from agents import executor
 
 
@@ -58,3 +59,98 @@ def test_live_execution_is_always_false():
     result = executor.evaluate_execution(valid_candidate())
     assert result["live_execution"] is False
     assert result["order_submitted"] is False
+
+
+def test_main_removes_stale_output_when_input_is_missing(
+    tmp_path, monkeypatch
+):
+    output = tmp_path / "execution_results.json"
+    missing_input = tmp_path / "missing_risk_results.json"
+    output.write_text('[{"simulation_approved": true}]', encoding="utf-8")
+
+    monkeypatch.setattr(executor, "INPUT", missing_input)
+    monkeypatch.setattr(executor, "OUTPUT", output)
+
+    try:
+        executor.main()
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("Expected missing input failure")
+
+    assert not output.exists()
+    assert not output.with_name(output.name + ".tmp").exists()
+
+
+def test_main_removes_stale_output_when_input_is_invalid(
+    tmp_path, monkeypatch
+):
+    output = tmp_path / "execution_results.json"
+    input_file = tmp_path / "risk_results.json"
+    output.write_text('[{"simulation_approved": true}]', encoding="utf-8")
+    input_file.write_text('{"invalid": true}', encoding="utf-8")
+
+    monkeypatch.setattr(executor, "INPUT", input_file)
+    monkeypatch.setattr(executor, "OUTPUT", output)
+
+    try:
+        executor.main()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected invalid input failure")
+
+    assert not output.exists()
+    assert not output.with_name(output.name + ".tmp").exists()
+
+
+def test_main_removes_output_and_temp_when_atomic_replace_fails(
+    tmp_path, monkeypatch
+):
+    output = tmp_path / "execution_results.json"
+    input_file = tmp_path / "risk_results.json"
+
+    output.write_text('[{"simulation_approved": true}]', encoding="utf-8")
+    input_file.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(executor, "INPUT", input_file)
+    monkeypatch.setattr(executor, "OUTPUT", output)
+
+    def fail_replace(self, target):
+        raise OSError("Simulated replace failure")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+
+    try:
+        executor.main()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("Expected replace failure")
+
+    assert not output.exists()
+    assert not output.with_name(output.name + ".tmp").exists()
+
+
+def test_load_risk_results_rejects_non_object_entries(
+    tmp_path, monkeypatch
+):
+    input_file = tmp_path / "risk_results.json"
+    input_file.write_text('[{"valid": true}, null]', encoding="utf-8")
+    monkeypatch.setattr(executor, "INPUT", input_file)
+
+    try:
+        executor.load_risk_results()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected invalid candidate failure")
+
+
+def test_evaluate_execution_rejects_non_object_candidate():
+    try:
+        executor.evaluate_execution(None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected invalid candidate failure")

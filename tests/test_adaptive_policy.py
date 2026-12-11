@@ -1,0 +1,197 @@
+import json
+
+import pytest
+
+from agents import adaptive_policy, risk_guard
+
+
+def test_baseline_preserves_current_configuration():
+    document = adaptive_policy.default_document()
+
+    assert document["active_policy"] == {
+        "risk_per_trade_pct": 1.0,
+        "daily_loss_limit_pct": 3.0,
+        "max_total_exposure_pct": 20.0,
+        "max_open_positions": 3,
+    }
+    assert document["active_version"] == 0
+
+
+@pytest.mark.parametrize("key,value", [
+    ("risk_per_trade_pct", 2.01),
+    ("daily_loss_limit_pct", 5.01),
+    ("max_total_exposure_pct", 35.01),
+    ("max_open_positions", 6),
+    ("risk_per_trade_pct", float("nan")),
+    ("risk_per_trade_pct", float("inf")),
+    ("max_open_positions", 2.5),
+    ("risk_per_trade_pct", True),
+])
+def test_guard_rejects_values_outside_hard_limits(key, value):
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy[key] = value
+
+    with pytest.raises(ValueError):
+        risk_guard.validate_policy(policy)
+
+
+def test_proposal_does_not_change_active_policy(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 1.5},
+        "Prueba de mayor tolerancia al riesgo",
+    )
+
+    document = adaptive_policy.load_policy(path)
+
+    assert document["active_policy"]["risk_per_trade_pct"] == 1.0
+    assert document["pending"]["proposal_id"] == proposal["proposal_id"]
+
+
+def test_proposal_rejects_unauthorized_parameter(tmp_path):
+    with pytest.raises(ValueError, match="no autorizados"):
+        adaptive_policy.propose_policy(
+            tmp_path / "strategy_policy.json",
+            {"initial_capital": 1000},
+            "Intento inválido",
+        )
+
+
+def test_activation_requires_successful_comparison(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 1.5},
+        "Propuesta de prueba",
+    )
+
+    with pytest.raises(ValueError):
+        adaptive_policy.activate_policy(
+            path,
+            proposal["proposal_id"],
+            {"passed": False, "comparison_id": "test-001"},
+        )
+
+    with pytest.raises(ValueError):
+        adaptive_policy.activate_policy(
+            path,
+            proposal["proposal_id"],
+            {"passed": True},
+        )
+
+    activated = adaptive_policy.activate_policy(
+        path,
+        proposal["proposal_id"],
+        {"passed": True, "comparison_id": "test-001"},
+    )
+
+    assert activated["active_version"] == 1
+    assert activated["active_policy"]["risk_per_trade_pct"] == 1.5
+    assert activated["pending"] is None
+
+
+def test_rollback_restores_previous_policy(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 1.5},
+        "Propuesta",
+    )
+    adaptive_policy.activate_policy(
+        path,
+        proposal["proposal_id"],
+        {"passed": True, "comparison_id": "test-002"},
+    )
+
+    rolled_back = adaptive_policy.rollback_policy(
+        path,
+        "La comparación posterior empeoró el drawdown",
+    )
+
+    assert rolled_back["active_version"] == 2
+    assert rolled_back["active_policy"]["risk_per_trade_pct"] == 1.0
+    assert rolled_back["history"][-1]["action"] == "rollback"
+
+
+def test_corrupted_policy_is_not_reset(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    path.write_text("{invalid", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        adaptive_policy.load_policy(path)
+
+
+def test_existing_pending_proposal_cannot_be_overwritten(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 1.2},
+        "Primera propuesta",
+    )
+
+    with pytest.raises(ValueError, match="pendiente"):
+        adaptive_policy.propose_policy(
+            path,
+            {"risk_per_trade_pct": 1.4},
+            "Segunda propuesta",
+        )
+
+
+def test_saved_document_survives_reload(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    document = adaptive_policy.default_document()
+    adaptive_policy.save_policy(document, path)
+
+    loaded = adaptive_policy.load_policy(path)
+
+    assert loaded["active_policy"] == document["active_policy"]
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("value", [3.0, 3.5, True, "3"])
+def test_max_open_positions_requires_an_integer(value):
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy["max_open_positions"] = value
+    with pytest.raises(ValueError):
+        risk_guard.validate_policy(policy)
+
+
+def test_document_rejects_active_version_mismatch():
+    document = adaptive_policy.default_document()
+    document["active_version"] = 1
+    with pytest.raises(ValueError, match="no coincide"):
+        adaptive_policy._validate_document(document)
+
+
+def test_document_rejects_history_version_gap():
+    document = adaptive_policy.default_document()
+    document["history"][0]["version"] = 2
+    with pytest.raises(ValueError, match="Secuencia"):
+        adaptive_policy._validate_document(document)
+
+
+def test_document_rejects_active_policy_not_matching_history():
+    document = adaptive_policy.default_document()
+    document["active_policy"]["risk_per_trade_pct"] = 1.5
+    with pytest.raises(ValueError, match="no coincide"):
+        adaptive_policy._validate_document(document)
+
+
+def test_document_rejects_pending_proposal_from_old_version(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    adaptive_policy.propose_policy(
+        path, {"risk_per_trade_pct": 1.5}, "Propuesta de prueba"
+    )
+    document = adaptive_policy.load_policy(path)
+    document["pending"]["base_version"] = 9
+    with pytest.raises(ValueError, match="obsoleta"):
+        adaptive_policy._validate_document(document)
+
+
+def test_document_rejects_non_integer_history_position_limit():
+    document = adaptive_policy.default_document()
+    document["history"][0]["policy"]["max_open_positions"] = 3.0
+    with pytest.raises(ValueError):
+        adaptive_policy._validate_document(document)

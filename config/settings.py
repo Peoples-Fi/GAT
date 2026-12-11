@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -14,6 +15,82 @@ load_dotenv(ROOT / ".env")
 # ============================================================
 
 SOLANA_RPC_URL = os.getenv("SOLANA_RPC_URL", "").strip()
+SOLANA_WS_URL = os.getenv("SOLANA_WS_URL", "").strip()
+
+
+def _positive_float_env(name, default):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    return value if value > 0 and math.isfinite(value) else default
+
+
+def _positive_int_env(name, default):
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    return value if value >= 1 else default
+
+
+def _bounded_float_env(name, default, minimum, maximum):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    if not math.isfinite(value):
+        return default
+
+    return value if minimum <= value <= maximum else default
+
+
+def _bool_env(name, default=False):
+    value = os.getenv(name)
+
+    if value is None:
+        return default
+
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# ============================================================
+# CONTINUOUS LISTENER SERVICE
+# ============================================================
+
+# Desactivado por defecto para evitar consumo WebSocket global accidental.
+GAT_LISTENER_ENABLED = (
+    os.getenv("GAT_LISTENER_ENABLED", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+
+GAT_CYCLE_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_CYCLE_INTERVAL_SECONDS",
+    300.0,
+)
+
+GAT_LISTENER_BATCH_WINDOW_SECONDS = _positive_float_env(
+    "GAT_LISTENER_BATCH_WINDOW_SECONDS",
+    3.0,
+)
+
+GAT_LISTENER_EVENT_QUEUE_SIZE = _positive_int_env(
+    "GAT_LISTENER_EVENT_QUEUE_SIZE",
+    1000,
+)
+
+GAT_LISTENER_MAX_BATCH_SIZE = _positive_int_env(
+    "GAT_LISTENER_MAX_BATCH_SIZE",
+    100,
+)
+
+GAT_LISTENER_WORKER_COUNT = min(
+    32,
+    _positive_int_env("GAT_LISTENER_WORKER_COUNT", 4),
+)
 
 try:
     RPC_MAX_HTTP_REQUESTS = max(
@@ -96,6 +173,196 @@ MAX_DAILY_LOSS_PCT = 3.0
 MAX_TOTAL_EXPOSURE_PCT = 20.0
 MAX_OPEN_POSITIONS = 3
 
+
+# ============================================================
+# PAPER TRADING
+# ============================================================
+
+# Desactivado por defecto: se habilitará después de validar el motor.
+PAPER_TRADING_ENABLED = _bool_env(
+    "GAT_PAPER_TRADING_ENABLED",
+    False,
+)
+
+PAPER_INITIAL_CAPITAL = _positive_float_env(
+    "GAT_PAPER_INITIAL_CAPITAL",
+    INITIAL_CAPITAL,
+)
+
+# Costes asumidos por lado, no tarifas garantizadas de un DEX.
+PAPER_COMMISSION_RATE = _bounded_float_env(
+    "GAT_PAPER_COMMISSION_RATE",
+    0.003,
+    0.0,
+    0.05,
+)
+
+PAPER_SLIPPAGE_BPS = _bounded_float_env(
+    "GAT_PAPER_SLIPPAGE_BPS",
+    100.0,
+    0.0,
+    5000.0,
+)
+
+PAPER_STOP_LOSS_PCT = _bounded_float_env(
+    "GAT_PAPER_STOP_LOSS_PCT",
+    15.0,
+    0.1,
+    95.0,
+)
+
+PAPER_TAKE_PROFIT_PCT = _bounded_float_env(
+    "GAT_PAPER_TAKE_PROFIT_PCT",
+    30.0,
+    0.1,
+    1000.0,
+)
+
+PAPER_MAX_HOLD_HOURS = _positive_float_env(
+    "GAT_PAPER_MAX_HOLD_HOURS",
+    24.0,
+)
+
+PAPER_MAX_PRICE_AGE_SECONDS = _positive_float_env(
+    "GAT_PAPER_MAX_PRICE_AGE_SECONDS",
+    60.0,
+)
+
+PAPER_REENTRY_COOLDOWN_SECONDS = _positive_int_env(
+    "GAT_PAPER_REENTRY_COOLDOWN_SECONDS",
+    3600,
+)
+
+PAPER_MIN_POSITION_USD = _positive_float_env(
+    "GAT_PAPER_MIN_POSITION_USD",
+    1.0,
+)
+
+PAPER_STATE_FILE = DATA_DIR / "paper_trading_state.json"
+PAPER_OUTPUT_FILE = DATA_DIR / "paper_trading_results.json"
+ADAPTIVE_POLICY_FILE = DATA_DIR / "adaptive_strategy_policy.json"
+
+
+# ============================================================
+# GROK / xAI LLM ADAPTER
+# ============================================================
+
+GAT_LLM_ENABLED = _bool_env("GAT_LLM_ENABLED", False)
+
+# Secret: nunca registrar ni imprimir este valor.
+XAI_API_KEY = os.getenv("XAI_API_KEY", "").strip()
+
+XAI_BASE_URL = os.getenv(
+    "XAI_BASE_URL",
+    "https://api.x.ai/v1",
+).strip().rstrip("/")
+
+XAI_MODEL = os.getenv("XAI_MODEL", "grok-4.7").strip()
+
+GAT_LLM_TIMEOUT_SECONDS = _bounded_float_env(
+    "GAT_LLM_TIMEOUT_SECONDS",
+    30.0,
+    1.0,
+    120.0,
+)
+
+GAT_LLM_MAX_OUTPUT_TOKENS = min(
+    8192,
+    _positive_int_env("GAT_LLM_MAX_OUTPUT_TOKENS", 1200),
+)
+
+GAT_LLM_MAX_INPUT_CHARS = min(
+    100000,
+    _positive_int_env("GAT_LLM_MAX_INPUT_CHARS", 30000),
+)
+
+GAT_LLM_TOOLS_ENABLED = _bool_env(
+    "GAT_LLM_TOOLS_ENABLED",
+    False,
+)
+
+GAT_LLM_MAX_TOOL_CALLS = min(
+    10,
+    _positive_int_env("GAT_LLM_MAX_TOOL_CALLS", 3),
+)
+
+# False evita almacenar las respuestas de GAT en xAI por defecto.
+GAT_LLM_STORE_RESPONSES = _bool_env(
+    "GAT_LLM_STORE_RESPONSES",
+    False,
+)
+
+# Descubrimiento autónomo de tokens mediante búsquedas server-side de xAI.
+# Requiere activación independiente; no habilita herramientas del Director.
+GAT_GROK_SCOUT_ENABLED = _bool_env(
+    "GAT_GROK_SCOUT_ENABLED",
+    False,
+)
+GAT_GROK_SCOUT_SOURCE = os.getenv(
+    "GAT_GROK_SCOUT_SOURCE",
+    "x_search",
+).strip().lower()
+
+
+
+# ============================================================
+# BI HISTORICAL MARKET DATA (READ ONLY)
+# ============================================================
+
+BI_MARKET_DATA_ENABLED = _bool_env(
+    "GAT_BI_MARKET_DATA_ENABLED",
+    True,
+)
+
+BI_MARKET_DATA_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_BI_MARKET_DATA_INTERVAL_SECONDS",
+    300.0,
+)
+
+BI_MARKET_DATA_FILE = DATA_DIR / "market_ohlcv.jsonl"
+
+GECKOTERMINAL_BASE_URL = (
+    "https://api.geckoterminal.com/api/v2"
+)
+GECKOTERMINAL_NETWORK = "solana"
+GECKOTERMINAL_TIMEOUT = _positive_float_env(
+    "GAT_GECKOTERMINAL_TIMEOUT",
+    20.0,
+)
+# Margen conservador frente al límite público variable de GeckoTerminal.
+GECKOTERMINAL_MIN_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_GECKOTERMINAL_MIN_INTERVAL_SECONDS",
+    7.0,
+)
+GECKOTERMINAL_MAX_RETRIES = min(
+    5,
+    _positive_int_env("GAT_GECKOTERMINAL_MAX_RETRIES", 3),
+)
+GECKOTERMINAL_MAX_PAGES = min(
+    10,
+    _positive_int_env("GAT_GECKOTERMINAL_MAX_PAGES", 3),
+)
+
+# GMGN solo utiliza la API Key normal para consultas de mercado.
+# Nunca se carga ni se requiere GMGN_PRIVATE_KEY.
+GMGN_API_KEY = os.getenv("GMGN_API_KEY", "").strip()
+GMGN_CLI_PATH = os.getenv("GMGN_CLI_PATH", "gmgn-cli").strip()
+GMGN_TIMEOUT = _positive_float_env(
+    "GAT_GMGN_TIMEOUT",
+    30.0,
+)
+BI_GMGN_ENABLED = _bool_env(
+    "GAT_BI_GMGN_ENABLED",
+    False,
+)
+
+BI_MARKET_DATA_MAX_REQUESTS_PER_CYCLE = min(
+    20,
+    _positive_int_env(
+        "GAT_BI_MARKET_DATA_MAX_REQUESTS_PER_CYCLE",
+        4,
+    ),
+)
 
 # ============================================================
 # LP VERIFIER

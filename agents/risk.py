@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 
 
@@ -13,6 +14,32 @@ MAX_RISK_PER_TRADE_PCT = settings.MAX_RISK_PER_TRADE_PCT
 MAX_DAILY_LOSS_PCT = settings.MAX_DAILY_LOSS_PCT
 MAX_TOTAL_EXPOSURE_PCT = settings.MAX_TOTAL_EXPOSURE_PCT
 MAX_OPEN_POSITIONS = settings.MAX_OPEN_POSITIONS
+
+
+BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def is_valid_solana_mint(value):
+    """Comprueba que el mint sea una clave pública Solana Base58 de 32 bytes."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+
+    if any(character not in BASE58_ALPHABET for character in value):
+        return False
+
+    decoded = 0
+
+    for character in value:
+        decoded = decoded * 58 + BASE58_ALPHABET.index(character)
+
+    leading_zeros = len(value) - len(value.lstrip("1"))
+    decoded_bytes = (
+        (decoded.bit_length() + 7) // 8
+        if decoded
+        else 0
+    )
+
+    return leading_zeros + decoded_bytes == 32
 
 
 
@@ -32,9 +59,13 @@ def load_analyst_results():
 def evaluate_candidate(candidate):
     reasons = []
 
+    mint = candidate.get("mint")
     filter_status = candidate.get("filter_status", "UNKNOWN")
     security_approved = candidate.get("security_approved") is True
     opportunity_score = candidate.get("opportunity_score")
+
+    if not is_valid_solana_mint(mint):
+        reasons.append("Valid token mint is required")
 
     if filter_status != "PASSED" or not security_approved:
         reasons.append("Security approval from FILTER is required")
@@ -49,7 +80,10 @@ def evaluate_candidate(candidate):
             opportunity_score = None
 
     if opportunity_score is not None:
-        if not 0 <= opportunity_score <= 100:
+        if not math.isfinite(opportunity_score):
+            reasons.append("Opportunity score must be finite")
+            opportunity_score = None
+        elif not 0 <= opportunity_score <= 100:
             reasons.append("Opportunity score outside valid range")
         elif opportunity_score < 60:
             reasons.append("Opportunity score below minimum threshold")
@@ -62,6 +96,14 @@ def evaluate_candidate(candidate):
     return {
         "mint": candidate.get("mint"),
         "symbol": candidate.get("symbol"),
+        "strategy": candidate.get("strategy"),
+        "strategy_version": candidate.get("strategy_version"),
+        "strategies": candidate.get("strategies", []),
+        "market_data": (
+            candidate.get("market_data")
+            if isinstance(candidate.get("market_data"), dict)
+            else {}
+        ),
         "opportunity_score": opportunity_score,
         "filter_status": filter_status,
         "security_approved": security_approved,
@@ -81,13 +123,20 @@ def evaluate_candidates(candidates):
 
 
 def main():
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT.unlink(missing_ok=True)
+
     candidates = load_analyst_results()
     results = evaluate_candidates(candidates)
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-
-    with OUTPUT.open("w", encoding="utf-8") as file:
-        json.dump(results, file, indent=2, ensure_ascii=False)
+    temporary = OUTPUT.with_name(OUTPUT.name + ".tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as file:
+            json.dump(results, file, indent=2, ensure_ascii=False)
+        temporary.replace(OUTPUT)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
     print(f"RISK completed: {len(results)} candidates evaluated")
     print(f"Results saved to: {OUTPUT}")
