@@ -400,10 +400,10 @@ WALLET_INTELLIGENCE_CACHE_SECONDS = _positive_float_env(
     "GAT_WALLET_INTELLIGENCE_CACHE_SECONDS",
     86400.0,
 )
-WALLET_INTELLIGENCE_RPC_URL = os.getenv(
-    "GAT_WALLET_INTELLIGENCE_RPC_URL",
-    SOLANA_RPC_URL,
-).strip()
+WALLET_INTELLIGENCE_RPC_URL = (
+    os.getenv("GAT_WALLET_INTELLIGENCE_RPC_URL", "").strip()
+    or SOLANA_RPC_URL
+)
 
 
 # ============================================================
