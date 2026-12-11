@@ -342,10 +342,27 @@ async def run_service(
             # Wallet signal evaluation is local/read-only and runs only after
             # a wallet report exists; it never blocks the main pipeline.
             if Path(settings.WALLET_INTELLIGENCE_OUTPUT).exists():
-                try:
-                    wallet_bi = await asyncio.to_thread(
+                wallet_evaluation_task = asyncio.create_task(
+                    asyncio.to_thread(
                         bi_wallet_intelligence.generate_wallet_signal_report
+                    ),
+                    name="gat-bi-wallet-signal-evaluation",
+                )
+                try:
+                    wallet_bi = await asyncio.shield(wallet_evaluation_task)
+                except asyncio.CancelledError:
+                    # Wait for the non-cancellable thread before shutdown.
+                    try:
+                        await wallet_evaluation_task
+                    except Exception:
+                        pass
+                    raise
+                except Exception as exc:
+                    print(
+                        "[BI][WALLET] Evaluation failed; "
+                        f"error_type={type(exc).__name__}"
                     )
+                else:
                     if isinstance(wallet_bi, dict):
                         summary = wallet_bi.get("summary", {})
                         print(
@@ -355,11 +372,6 @@ async def run_service(
                             f"with_market_anchor="
                             f"{summary.get('tokens_with_market_anchor', 0)}"
                         )
-                except Exception as exc:
-                    print(
-                        "[BI][WALLET] Evaluation failed; "
-                        f"error_type={type(exc).__name__}"
-                    )
 
     bi_worker_task = None
     wallet_intelligence_worker_task = None
