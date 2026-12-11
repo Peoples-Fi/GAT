@@ -513,8 +513,10 @@ def generate_filter_bypass_report(
 
     cycle_groups = _group_decisions(decisions)
 
-    # Consolidar ciclos por mint. La entrada contrafactual es la primera
-    # ocasión en que SCOUT calificó y FILTER devolvió REVIEW/REJECTED.
+    # Consolidar ciclos por mint. Solo se consideran pérdidas potenciales
+    # cuando FILTER revisó/rechazó y el pipeline no llegó a simular el token.
+    # Las revisiones condicionales que RISK/EXECUTOR sí aprobaron para PAPER
+    # no se contabilizan como oportunidades perdidas.
     by_mint = defaultdict(list)
     for (cycle_id, mint), group in cycle_groups.items():
         by_mint[mint].append((cycle_id, group))
@@ -654,9 +656,9 @@ def generate_filter_bypass_report(
             "La ventana inicial dura el máximo de permanencia PAPER configurado.",
             "Si no existe una observación que alcance el horizonte, la "
             "rentabilidad se marca como provisional.",
-            "ANALYST, RISK y EXECUTOR se vuelven a ejecutar con sus funciones "
-            "actuales; FILTER se marca como aprobado solo dentro del análisis.",
-            "El contrafactual vuelve a ejecutar Opportunity Ranker antes de RISK.",
+            "ANALYST, Opportunity Ranker, RISK y EXECUTOR se vuelven a "
+            "ejecutar; FILTER se marca como aprobado solo dentro del análisis.",
+            "Las revisiones condicionales que sí llegaron a PAPER no se cuentan como bypass.",
             "Las simulaciones PAPER se aíslan por token con capital independiente.",
             "Los resultados no son una cartera consolidada ni descuentan "
             "competencia por capital entre tokens.",
