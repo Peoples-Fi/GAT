@@ -803,6 +803,13 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
             block("INVALID_RISK_MULTIPLIER")
             continue
 
+        if (
+            candidate.get("security_conditional") is True
+            and risk_multiplier > 0.5
+        ):
+            block("CONDITIONAL_RISK_MULTIPLIER_REQUIRED")
+            continue
+
         quote = fresh_quotes.get(mint)
 
         if quote is None:
