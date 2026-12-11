@@ -147,25 +147,40 @@ def _wallet_features(token, collected_at):
             ),
         })
 
+    creator = token.get("creator")
+    creator = creator if isinstance(creator, dict) else {}
     creator_history = token.get("creator_history")
     creator_history = (
         creator_history if isinstance(creator_history, dict) else {}
     )
+    creator_created_at = _parse_timestamp(creator.get("created_at"))
+    creator_address = creator.get("address")
+    verified_creator_history = (
+        creator.get("status") == "IDENTIFIED"
+        and isinstance(creator_address, str)
+        and creator_history.get("creator") == creator_address
+        and creator_created_at is not None
+    )
     launches = creator_history.get("launches")
     valid_launches = []
     mint = token.get("mint")
-    for item in launches if isinstance(launches, list) else []:
-        launch_mint = item.get("mint") if isinstance(item, dict) else None
-        if (
-            not isinstance(item, dict)
-            or not isinstance(launch_mint, str)
-            or not launch_mint.strip()
-            or launch_mint == mint
-        ):
-            continue
-        created_at = _parse_timestamp(item.get("created_at"))
-        if created_at is not None and created_at <= collected_at:
-            valid_launches.append(item)
+    if verified_creator_history:
+        for item in launches if isinstance(launches, list) else []:
+            launch_mint = item.get("mint") if isinstance(item, dict) else None
+            if (
+                not isinstance(item, dict)
+                or not isinstance(launch_mint, str)
+                or not launch_mint.strip()
+                or launch_mint == mint
+            ):
+                continue
+            created_at = _parse_timestamp(item.get("created_at"))
+            if (
+                created_at is not None
+                and created_at < creator_created_at
+                and created_at <= collected_at
+            ):
+                valid_launches.append(item)
     if valid_launches:
         features.append({
             "type": "CREATOR_PRIOR_PUMPFUN_LAUNCHES",
@@ -173,13 +188,15 @@ def _wallet_features(token, collected_at):
             "prior_launches_observed": len({
                 item["mint"] for item in valid_launches
             }),
+            "target_token_created_at": creator_created_at.isoformat(),
             "source_status": creator_history.get("status", "UNKNOWN"),
             "evidence_basis": (
-                "DECODED_PUMPFUN_CREATE_CREATE_V2_CREATOR_ARGUMENT"
+                "VERIFIED_CREATOR_AND_DECODED_PRIOR_PUMPFUN_CREATE_INSTRUCTIONS"
             ),
             "interpretation": (
-                "Prior Pump.fun launches are contextual history, not a "
-                "creator profitability or token-quality record."
+                "Launches strictly before the current token's verified "
+                "Pump.fun creation are contextual history, not a creator "
+                "profitability or token-quality record."
             ),
         })
 
