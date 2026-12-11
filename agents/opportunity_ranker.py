@@ -173,6 +173,19 @@ def _build_ranked_record(candidate, *, is_watchlist):
         if isinstance(assessment, dict)
         else None
     )
+    conditional_security = (
+        not is_watchlist
+        and filter_status == "REVIEW"
+        and candidate.get("security_conditional") is True
+        and isinstance(assessment, dict)
+        and assessment_severity == "ELEVATED"
+        and verification_complete is True
+        and assessment.get("conditional_eligible") is True
+        and not critical_findings
+    )
+
+    if conditional_security and rank_score is not None:
+        rank_score = round(rank_score * 0.90, 2)
 
     reasons = []
     if is_watchlist:
@@ -195,6 +208,11 @@ def _build_ranked_record(candidate, *, is_watchlist):
         reasons.extend(candidate.get("filter_reasons", []))
         if assessment_severity == "CRITICAL" or critical_findings:
             reasons.append("FILTER security assessment contains critical findings.")
+    elif conditional_security:
+        decision = "TRADE_CANDIDATE"
+        reasons.append(
+            "Conditional paper-only eligibility: risk budget is reduced."
+        )
     elif filter_status != "PASSED":
         decision = "WATCH"
         reasons.extend(candidate.get("filter_reasons", []))
@@ -253,6 +271,7 @@ def _build_ranked_record(candidate, *, is_watchlist):
             and security_classification == "VERIFIED_CLEAR"
         ),
         "security_assessment": assessment,
+        "security_conditional": conditional_security,
         "opportunity_score": analyst_score,
         "scout_score": scout_score,
         "score_basis": score_basis,
