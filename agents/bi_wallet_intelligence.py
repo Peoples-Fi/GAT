@@ -558,8 +558,8 @@ def generate_wallet_signal_report(
         "orders_submitted": 0,
         "assumptions": {
             "signal_availability_timestamp": (
-                "wallet_intelligence token observed_at; never historical "
-                "transaction block_time"
+                "wallet_intelligence token completed_at, falling back to "
+                "observed_at/generated_at; never historical transaction time"
             ),
             "entry_price": (
                 "last non-empty market observation at or before wallet "
