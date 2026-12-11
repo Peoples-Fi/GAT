@@ -41,8 +41,8 @@ def main(listener_tokens=None):
         "agents": [
             {"agent": name, "status": "PENDING"}
             for name in (
-                "SCOUT", "FILTER", "ANALYST", "RISK",
-                "EXECUTOR", "PAPER_TRADER",
+                "SCOUT", "FILTER", "ANALYST", "OPPORTUNITY_RANKER",
+                "RISK", "EXECUTOR", "PAPER_TRADER",
             )
         ],
     }
@@ -51,7 +51,7 @@ def main(listener_tokens=None):
     print("GAT | GROK AUTONOMOUS TRADER")
     print(f"Cycle ID: {cycle['cycle_id']}")
     print(
-        "Pipeline: SCOUT -> FILTER -> ANALYST -> "
+        "Pipeline: SCOUT -> FILTER -> ANALYST -> OPPORTUNITY_RANKER -> "
         "RISK -> EXECUTOR -> PAPER_TRADER -> LOGGER"
     )
     print("Trading execution: DISABLED")
@@ -61,6 +61,7 @@ def main(listener_tokens=None):
         ("SCOUT", scout),
         ("FILTER", filter_agent),
         ("ANALYST", analyst),
+        ("OPPORTUNITY_RANKER", opportunity_ranker),
         ("RISK", risk),
         ("EXECUTOR", executor),
         ("PAPER_TRADER", paper_trader),
@@ -78,6 +79,13 @@ def main(listener_tokens=None):
                 )
             else:
                 agent_result = agent.main()
+
+            if name == "OPPORTUNITY_RANKER":
+                cycle["opportunity_ranker"] = (
+                    agent_result
+                    if isinstance(agent_result, dict)
+                    else {"status": "COMPLETED"}
+                )
 
             if (
                 name == "PAPER_TRADER"
@@ -97,7 +105,7 @@ def main(listener_tokens=None):
         print(f"\nPIPELINE FAILED: {name}")
 
         try:
-            print("\n[7/7] Starting LOGGER after failure...")
+            print("\n[8/8] Starting LOGGER after failure...")
             logger.main(cycle)
         except Exception as logger_error:
             print(f"LOGGER ALSO FAILED: {logger_error}")
@@ -106,25 +114,7 @@ def main(listener_tokens=None):
 
     cycle["pipeline_status"] = "COMPLETED"
 
-    # El Ranker es informativo y no puede bloquear ni autorizar el pipeline.
-    try:
-        ranking_summary = opportunity_ranker.main()
-        cycle["opportunity_ranker"] = (
-            ranking_summary
-            if isinstance(ranking_summary, dict)
-            else {"status": "COMPLETED"}
-        )
-    except Exception as ranking_error:
-        cycle["opportunity_ranker"] = {
-            "status": "ERROR",
-            "error_type": type(ranking_error).__name__,
-        }
-        print(
-            "[OPPORTUNITY RANKER] Failed without blocking the pipeline: "
-            f"{type(ranking_error).__name__}"
-        )
-
-    print("\n[7/7] Starting LOGGER...")
+    print("\n[8/8] Starting LOGGER...")
     logger.main(cycle)
 
     print("\n" + "=" * 60)
