@@ -12,6 +12,7 @@ from agents import paper_trader
 from agents import logger
 from agents import listener
 from agents import bi_market_data
+from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
 from config import settings
@@ -337,6 +338,28 @@ async def run_service(
                 f"requests_used={result.get('requests_used', 0)}, "
                 f"candles_added={result.get('candles_added', 0)}"
             )
+
+            # Wallet signal evaluation is local/read-only and runs only after
+            # a wallet report exists; it never blocks the main pipeline.
+            if Path(settings.WALLET_INTELLIGENCE_OUTPUT).exists():
+                try:
+                    wallet_bi = await asyncio.to_thread(
+                        bi_wallet_intelligence.generate_wallet_signal_report
+                    )
+                    if isinstance(wallet_bi, dict):
+                        summary = wallet_bi.get("summary", {})
+                        print(
+                            "[BI][WALLET] Signal evaluation: "
+                            f"status={wallet_bi.get('status', 'UNKNOWN')}, "
+                            f"tokens={summary.get('tokens_total', 0)}, "
+                            f"with_market_anchor="
+                            f"{summary.get('tokens_with_market_anchor', 0)}"
+                        )
+                except Exception as exc:
+                    print(
+                        "[BI][WALLET] Evaluation failed; "
+                        f"error_type={type(exc).__name__}"
+                    )
 
     bi_worker_task = None
     wallet_intelligence_worker_task = None
