@@ -457,7 +457,6 @@ def _parsed_scan_request(
         "match": match,
         "limit": result_limit,
         "sortOrder": sort_order,
-        "status": "succeeded",
         "budget": {"maxScannedTransactions": scanned_budget},
     }
     url = _parsed_endpoint(settings.WALLET_INTELLIGENCE_RPC_URL)
@@ -694,7 +693,7 @@ def summarize_creator_history(creator, launches, scan_result, now):
     return {
         "creator": creator,
         "status": status,
-        "history_scope": "PUMPFUN_CREATE_AND_CREATE_V2_ONLY",
+        "history_scope": "PUMPFUN_PROGRAM_CREATE_INSTRUCTIONS_FILTERED_BY_CREATOR_ARGUMENT",
         "launches_returned": len(launches),
         "launches_last_24h": sum(
             0 <= (now - date).total_seconds() <= 86400 for date in dates
@@ -903,7 +902,7 @@ def collect_pending_wallet_intelligence(
             },
             "creator_history": {
                 "status": "NOT_CHECKED",
-                "history_scope": "PUMPFUN_CREATE_AND_CREATE_V2_ONLY",
+                "history_scope": "PUMPFUN_PROGRAM_CREATE_INSTRUCTIONS_FILTERED_BY_CREATOR_ARGUMENT",
                 "launches": [],
             },
             "dex_swaps": {
@@ -929,7 +928,7 @@ def collect_pending_wallet_intelligence(
                 "Shared funding does not prove shared ownership or coordinated intent.",
                 "Only the first five observed early recipient candidates are checked for SOL/WSOL funding.",
                 "Funding checks inspect at most 50 inbound SOL/WSOL transfers per wallet; no transfer-history pagination is performed.",
-                "Creator history is currently limited to decoded Pump.fun create/create_v2 instructions; other launchpads are not covered.",
+                "Creator history filters decoded Pump.fun create/create_v2 instructions by the creator argument; the scan is bounded to 1,000 program transactions and 20 returned matches.",
                 "DEX buy/sell direction requires Parsed Events summary.type=swap and explicit input/output mint fields.",
                 "Wallet evidence is informational and cannot change FILTER, RISK, ranking, or execution decisions.",
             ],
@@ -1141,7 +1140,7 @@ def collect_pending_wallet_intelligence(
         if creator_address:
             try:
                 creator_history_scan = _parsed_scan_request(
-                    creator_address,
+                    PUMPFUN_PROGRAM,
                     {
                         "programs": [{
                             "programId": PUMPFUN_PROGRAM,

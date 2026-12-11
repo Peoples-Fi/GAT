@@ -210,6 +210,9 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
         "parsed_scan",
         "parsed_scan",
     ]
+    assert [item[1] for item in calls[3:]] == [
+        MINT, MINT, wallet.PUMPFUN_PROGRAM,
+    ]
 
     budget = json.loads(budget_path.read_text(encoding="utf-8"))
     assert budget["credits_used"] == 63
@@ -453,4 +456,5 @@ def test_parsed_scan_uses_scoped_endpoint_and_reserves_worst_case_credits(
         "https://mainnet.helius-rpc.com/v1/parsed-events/scan?api-key=redacted"
     )
     assert calls[0][1]["budget"]["maxScannedTransactions"] == 1000
+    assert "status" not in calls[0][1]
 
