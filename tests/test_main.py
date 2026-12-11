@@ -313,6 +313,79 @@ def test_run_service_bi_worker_does_not_block_pipeline_and_waits_on_shutdown(
     assert collector_finished.is_set()
 
 
+def test_run_service_refreshes_wallet_signal_bi_after_market_collection(
+    monkeypatch, tmp_path,
+):
+    import asyncio
+    import threading
+    import time
+
+    received_batches = []
+    analysis_started = threading.Event()
+    analysis_finished = threading.Event()
+    pipeline_overlap = []
+
+    wallet_report = tmp_path / "wallet_intelligence_report.json"
+    wallet_report.write_text("{}", encoding="utf-8")
+
+    async def fake_listener(on_mint, **kwargs):
+        await asyncio.Event().wait()
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+        if len(received_batches) == 2:
+            pipeline_overlap.append(
+                analysis_started.is_set() and not analysis_finished.is_set()
+            )
+
+    def fake_collect():
+        return {
+            "status": "OK",
+            "tokens_checked": 1,
+            "requests_used": 1,
+            "candles_added": 5,
+        }
+
+    def fake_generate():
+        analysis_started.set()
+        time.sleep(0.05)
+        analysis_finished.set()
+        return {
+            "status": "COMPLETED",
+            "summary": {
+                "tokens_total": 1,
+                "tokens_with_market_anchor": 1,
+            },
+        }
+
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", True)
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(
+        main.settings, "WALLET_INTELLIGENCE_OUTPUT", wallet_report
+    )
+    monkeypatch.setattr(
+        main.bi_market_data, "collect_pending_market_data", fake_collect
+    )
+    monkeypatch.setattr(
+        main.bi_wallet_intelligence,
+        "generate_wallet_signal_report",
+        fake_generate,
+    )
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(cycle_interval_seconds=0.01, max_cycles=2)
+    )
+
+    assert result == 2
+    assert len(received_batches) == 2
+    assert analysis_started.is_set()
+    assert analysis_finished.is_set()
+    assert pipeline_overlap == [True]
+
+
 def test_run_service_bi_worker_errors_do_not_stop_pipeline(monkeypatch):
     import asyncio
 
