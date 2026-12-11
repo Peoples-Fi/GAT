@@ -6,6 +6,7 @@ import main as pipeline
 
 from agents import (
     analyst,
+    opportunity_ranker,
     risk,
     executor,
     paper_trader,
@@ -29,6 +30,7 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
     scout_file = tmp_path / "scout_candidates.json"
     filter_file = tmp_path / "filter_results.json"
     analyst_file = tmp_path / "analyst_results.json"
+    ranked_file = tmp_path / "opportunity_rankings.json"
     risk_file = tmp_path / "risk_results.json"
     execution_file = tmp_path / "execution_results.json"
 
@@ -76,8 +78,14 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
     monkeypatch.setattr(analyst, "FILTER_INPUT", filter_file)
     monkeypatch.setattr(analyst, "OUTPUT", analyst_file)
 
-    # Rutas temporales de RISK.
-    monkeypatch.setattr(risk, "INPUT", analyst_file)
+    # Ranker y RISK usan únicamente archivos temporales de esta prueba.
+    monkeypatch.setattr(opportunity_ranker, "ANALYST_INPUT", analyst_file)
+    monkeypatch.setattr(
+        opportunity_ranker, "WATCHLIST_INPUT", tmp_path / "scout_watchlist.json"
+    )
+    monkeypatch.setattr(opportunity_ranker, "OUTPUT", ranked_file)
+
+    monkeypatch.setattr(risk, "INPUT", ranked_file)
     monkeypatch.setattr(risk, "OUTPUT", risk_file)
 
     # Rutas temporales de EXECUTOR.
@@ -124,6 +132,7 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
             "SCOUT": scout_file,
             "FILTER": filter_file,
             "ANALYST": analyst_file,
+            "OPPORTUNITY_RANKER": ranked_file,
             "RISK": risk_file,
             "EXECUTOR": execution_file,
         },
@@ -143,6 +152,7 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
         "SCOUT": "COMPLETED",
         "FILTER": "COMPLETED",
         "ANALYST": "COMPLETED",
+        "OPPORTUNITY_RANKER": "COMPLETED",
         "RISK": "COMPLETED",
         "EXECUTOR": "COMPLETED",
         "PAPER_TRADER": "COMPLETED",
@@ -357,7 +367,12 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
     monkeypatch.setattr(analyst, "FILTER_INPUT", filter_file)
     monkeypatch.setattr(analyst, "OUTPUT", analyst_file)
 
-    monkeypatch.setattr(risk, "INPUT", analyst_file)
+    monkeypatch.setattr(opportunity_ranker, "ANALYST_INPUT", analyst_file)
+    monkeypatch.setattr(
+        opportunity_ranker, "WATCHLIST_INPUT", tmp_path / "scout_watchlist.json"
+    )
+    monkeypatch.setattr(opportunity_ranker, "OUTPUT", ranked_file)
+    monkeypatch.setattr(risk, "INPUT", ranked_file)
     monkeypatch.setattr(risk, "OUTPUT", risk_file)
 
     # EXECUTOR real.
