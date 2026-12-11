@@ -51,12 +51,12 @@ def test_no_change_decision_is_valid():
 def test_policy_proposal_is_validated_without_activation():
     payload = base_decision(
         action="PROPOSE_POLICY",
-        summary="Aumentar moderadamente el presupuesto de riesgo.",
+        summary="Reducir moderadamente el presupuesto de riesgo.",
         rationale="La evidencia histórica apoya una prueba controlada.",
         evidence=evidence(),
         policy_changes=[{
             "parameter": "risk_per_trade_pct",
-            "proposed_value": 1.5,
+            "proposed_value": 0.75,
         }],
         required_validation=[
             "BACKTEST",
@@ -68,7 +68,7 @@ def test_policy_proposal_is_validated_without_activation():
     original = copy.deepcopy(BASELINE_POLICY)
     result = validate_director_decision(payload, original)
 
-    assert result["proposed_policy"]["risk_per_trade_pct"] == 1.5
+    assert result["proposed_policy"]["risk_per_trade_pct"] == 0.75
     assert result["active_policy"] == original
     assert original["risk_per_trade_pct"] == 1.0
     assert result["activation_allowed"] is False
@@ -165,8 +165,8 @@ def test_duplicate_policy_parameters_are_rejected():
         action="PROPOSE_POLICY",
         evidence=evidence(),
         policy_changes=[
-            {"parameter": "risk_per_trade_pct", "proposed_value": 1.2},
-            {"parameter": "risk_per_trade_pct", "proposed_value": 1.4},
+            {"parameter": "risk_per_trade_pct", "proposed_value": 0.9},
+            {"parameter": "risk_per_trade_pct", "proposed_value": 0.8},
         ],
         required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
     )
