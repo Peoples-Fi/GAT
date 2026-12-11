@@ -158,12 +158,28 @@ def test_evaluate_execution_rejects_non_object_candidate():
 
 
 def test_executor_preserves_conditional_risk_multiplier():
-    candidate = valid_candidate()
-    candidate.update({
+    candidate = {
+        "mint": "So11111111111111111111111111111111111111112",
+        "symbol": "TEST",
+        "strategy": "EARLY-STAGE",
+        "strategy_version": 0,
+        "strategies": ["EARLY-STAGE"],
+        "market_data": {
+            "price_usd": 0.001,
+            "price_observed_at": "2026-12-11T12:00:00+00:00",
+        },
+        "opportunity_score": 80.0,
+        "filter_status": "REVIEW",
+        "security_approved": False,
+        "security_conditional": True,
+        "risk_status": "ELIGIBLE_FOR_SIMULATION",
+        "simulation_allowed": True,
+        "trading_allowed": False,
+        "position_size_usd": 0.0,
+        "risk_budget_usd": 0.20,
         "risk_multiplier": 0.5,
         "effective_risk_per_trade_pct": 0.5,
-        "security_conditional": True,
-    })
+    }
 
     result = executor.evaluate_execution(candidate)
 
