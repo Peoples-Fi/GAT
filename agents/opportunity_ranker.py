@@ -97,6 +97,12 @@ def _security_classification(filter_status, assessment):
             "ELEVATED_AND_UNVERIFIED",
         }:
             return severity
+        if (
+            severity == "CLEAR"
+            and assessment.get("verification_complete") is True
+        ):
+            return "VERIFIED_CLEAR"
+        return "UNVERIFIED"
     if filter_status == "REJECTED":
         return "CRITICAL_OR_POLICY_REJECT"
     if filter_status == "PASSED":
@@ -198,12 +204,11 @@ def _build_ranked_record(candidate, *, is_watchlist):
         decision = "WATCH"
         reasons.append("FILTER status and security approval are inconsistent.")
     elif (
-        assessment_severity in {
-            "UNVERIFIED",
-            "ELEVATED",
-            "ELEVATED_AND_UNVERIFIED",
-        }
-        or verification_complete is False
+        isinstance(assessment, dict)
+        and (
+            assessment_severity != "CLEAR"
+            or verification_complete is not True
+        )
     ):
         decision = "WATCH"
         reasons.append("FILTER security assessment is elevated or incomplete.")
