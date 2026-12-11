@@ -160,6 +160,7 @@ def _wallet_features(token, collected_at):
         and isinstance(creator_address, str)
         and creator_history.get("creator") == creator_address
         and creator_created_at is not None
+        and creator_created_at <= collected_at
     )
     launches = creator_history.get("launches")
     valid_launches = []
