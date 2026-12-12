@@ -41,7 +41,7 @@ def test_preflight_validates_live_response_without_tools(monkeypatch):
     assert client.kwargs["max_output_tokens"] == grok_preflight.settings.GAT_LLM_MAX_OUTPUT_TOKENS
 
 
-def test_preflight_rejects_unexpected_model_response(monkeypatch):
+def test_preflight_accepts_any_nonempty_completed_response(monkeypatch):
     monkeypatch.setattr(grok_preflight.settings, "GAT_LLM_ENABLED", True)
     monkeypatch.setattr(grok_preflight.settings, "GAT_GROK_SCOUT_ENABLED", True)
     monkeypatch.setattr(grok_preflight.settings, "GAT_LLM_TOOLS_ENABLED", True)
@@ -49,9 +49,43 @@ def test_preflight_rejects_unexpected_model_response(monkeypatch):
 
     class FakeClient:
         def create_response(self, **kwargs):
-            return {"text": "invented response"}
+            return {
+                "text": "He recibido la solicitud de diagnóstico.",
+                "function_calls": [],
+            }
 
-    with pytest.raises(RuntimeError, match="validación de contenido"):
+    result = grok_preflight.run_preflight(client=FakeClient())
+    assert result["status"] == "CONNECTED"
+
+
+def test_preflight_rejects_empty_response_text(monkeypatch):
+    monkeypatch.setattr(grok_preflight.settings, "GAT_LLM_ENABLED", True)
+    monkeypatch.setattr(grok_preflight.settings, "GAT_GROK_SCOUT_ENABLED", True)
+    monkeypatch.setattr(grok_preflight.settings, "GAT_LLM_TOOLS_ENABLED", True)
+    monkeypatch.setattr(grok_preflight.settings, "XAI_API_KEY", "configured")
+
+    class FakeClient:
+        def create_response(self, **kwargs):
+            return {"text": "   ", "function_calls": []}
+
+    with pytest.raises(RuntimeError, match="texto vacío"):
+        grok_preflight.run_preflight(client=FakeClient())
+
+
+def test_preflight_rejects_unexpected_tool_calls(monkeypatch):
+    monkeypatch.setattr(grok_preflight.settings, "GAT_LLM_ENABLED", True)
+    monkeypatch.setattr(grok_preflight.settings, "GAT_GROK_SCOUT_ENABLED", True)
+    monkeypatch.setattr(grok_preflight.settings, "GAT_LLM_TOOLS_ENABLED", True)
+    monkeypatch.setattr(grok_preflight.settings, "XAI_API_KEY", "configured")
+
+    class FakeClient:
+        def create_response(self, **kwargs):
+            return {
+                "text": "Conectado.",
+                "function_calls": [{"name": "unexpected"}],
+            }
+
+    with pytest.raises(RuntimeError, match="llamadas a herramientas"):
         grok_preflight.run_preflight(client=FakeClient())
 
 
