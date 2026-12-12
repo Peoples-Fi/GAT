@@ -82,6 +82,15 @@ def test_helius_cost_estimator_prices_common_and_expensive_methods():
     ) == 30
 
 
+def test_helius_credit_period_uses_configured_billing_cycle_day(monkeypatch):
+    monkeypatch.setattr(settings, "HELIUS_RPC_CREDIT_CYCLE_START_DAY", 15)
+
+    before_reset = datetime(2026, 12, 14, 23, 59, tzinfo=timezone.utc)
+    on_reset = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+    assert solana_rpc._current_helius_period_start(before_reset).isoformat() == "2026-11-15"
+    assert solana_rpc._current_helius_period_start(on_reset).isoformat() == "2026-12-15"
+
+
 def test_helius_monthly_budget_reserves_and_reports_credits(tmp_path, monkeypatch):
     path = tmp_path / "helius_budget.json"
     monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
@@ -106,7 +115,7 @@ def test_helius_monthly_budget_reserves_and_reports_credits(tmp_path, monkeypatc
         now=datetime(2026, 12, 12, 12, 2, tzinfo=timezone.utc),
         budget_path=path,
     )
-    assert report["status"] == "CURRENT_UTC_MONTH"
+    assert report["status"] == "CURRENT_BILLING_PERIOD"
     assert report["credits_by_method"] == {
         "getAccountInfo": 1,
         "getProgramAccounts": 10,
@@ -169,7 +178,7 @@ def test_helius_monthly_budget_rejects_noncanonical_month(
     monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
     path.write_text(json.dumps({
         "schema_version": 1,
-        "utc_month": month,
+        "period_start": month,
         "credits_reserved": 0,
         "requests_reserved": 0,
         "credits_by_method": {},
@@ -191,7 +200,7 @@ def test_helius_monthly_budget_resets_only_from_valid_previous_month(
     monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
     path.write_text(json.dumps({
         "schema_version": 1,
-        "utc_month": "2026-11",
+        "period_start": "2026-11-01",
         "credits_reserved": 90,
         "requests_reserved": 9,
         "credits_by_method": {"getProgramAccounts": 90},
@@ -205,7 +214,7 @@ def test_helius_monthly_budget_resets_only_from_valid_previous_month(
     )
     assert result["credits_reserved"] == 1
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["utc_month"] == "2026-12"
+    assert stored["period_start"] == "2026-12-01"
     assert stored["credits_by_method"] == {"getAccountInfo": 1}
 
 
@@ -214,7 +223,7 @@ def test_helius_monthly_budget_rejects_future_month(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
     path.write_text(json.dumps({
         "schema_version": 1,
-        "utc_month": "2027-01",
+        "period_start": "2027-01-01",
         "credits_reserved": 1,
         "requests_reserved": 1,
         "credits_by_method": {"getAccountInfo": 1},
