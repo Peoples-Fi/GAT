@@ -4177,3 +4177,61 @@ def test_main_writes_filter_statuses_and_fails_closed(
     assert error_result["checks"]["locker_verified"] is False
     assert error_result["checks"]["lp_verification"]["available"] is False
     assert "Synthetic analysis failure" in error_result["error"]
+
+
+def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
+    from agents import adaptive_policy
+
+    policy_path = tmp_path / "adaptive_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        policy_path,
+        {
+            "max_top_holder_pct": 17.0,
+            "max_top10_holders_pct": 42.0,
+            "critical_top10_pct": 66.0,
+            "min_lp_locked_pct": 58.0,
+            "min_meaningful_pool_usd": 1750.0,
+        },
+        "Verified FILTER policy test.",
+    )
+    adaptive_policy.activate_policy(
+        policy_path,
+        proposal["proposal_id"],
+        {"passed": True, "comparison_id": "filter-test-001"},
+    )
+
+    input_path = tmp_path / "scout_candidates.json"
+    output_path = tmp_path / "filter_results.json"
+    input_path.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(filter_agent, "INPUT_FILE", input_path)
+    monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_path)
+    monkeypatch.setattr(
+        filter_agent.settings, "ADAPTIVE_POLICY_FILE", policy_path
+    )
+
+    filter_agent.main()
+
+    assert filter_agent.MAX_TOP_HOLDER_PCT == 17.0
+    assert filter_agent.MAX_TOP10_HOLDERS_PCT == 42.0
+    assert filter_agent.CRITICAL_TOP10_PCT == 66.0
+    assert filter_agent.MIN_LP_LOCKED_PCT == 58.0
+    assert filter_agent.MIN_MEANINGFUL_POOL_USD == 1750.0
+
+
+def test_filter_fails_closed_on_corrupt_adaptive_policy(tmp_path, monkeypatch):
+    policy_path = tmp_path / "adaptive_policy.json"
+    policy_path.write_text("{invalid", encoding="utf-8")
+    input_path = tmp_path / "scout_candidates.json"
+    output_path = tmp_path / "filter_results.json"
+    input_path.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(filter_agent, "INPUT_FILE", input_path)
+    monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_path)
+    monkeypatch.setattr(
+        filter_agent.settings, "ADAPTIVE_POLICY_FILE", policy_path
+    )
+
+    filter_agent.main()
+
+    assert output_path.read_text(encoding="utf-8") == "[]"
