@@ -51,6 +51,10 @@ def valid_environment(tmp_path, monkeypatch):
         settings, "SOLANA_WS_URL", "wss://rpc.example", raising=False
     )
     monkeypatch.setattr(settings, "DATA_DIR", data_dir, raising=False)
+    monkeypatch.setattr(
+        settings, "ADAPTIVE_POLICY_FILE", data_dir / "adaptive_strategy_policy.json",
+        raising=False,
+    )
 
     monkeypatch.setattr(executor, "LIVE_TRADING_ENABLED", False)
     monkeypatch.setattr(
@@ -244,5 +248,16 @@ def test_preflight_rejects_insecure_state_permissions(
     with pytest.raises(
         paper_preflight.PreflightError,
         match="Cuenta PAPER existente tiene permisos 600",
+    ):
+        run_valid_preflight()
+
+
+def test_preflight_rejects_corrupt_adaptive_policy(valid_environment):
+    policy_path = valid_environment["data"] / "adaptive_strategy_policy.json"
+    policy_path.write_text("{invalid", encoding="utf-8")
+
+    with pytest.raises(
+        paper_preflight.PreflightError,
+        match="política adaptativa RISK/FILTER no es válida",
     ):
         run_valid_preflight()
