@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
 fail() {
@@ -32,10 +32,12 @@ print(f"PYTHON: {sys.version.split()[0]}")
 PY
 
 VENV="$ROOT/.venv"
+[[ ! -L "$VENV" ]] || fail ".venv no puede ser enlace simbólico."
 if [[ ! -x "$VENV/bin/python" ]]; then
     "$PYTHON_BIN" -m venv "$VENV"
 fi
 PY="$VENV/bin/python"
+[[ ! -L "$PY" ]] || fail "El intérprete del entorno virtual no puede ser enlace simbólico."
 
 # Smoke aislado: PAPER sí; LIVE, Listener, Grok, BI remoto y wallet research no.
 export LIVE_TRADING_ENABLED=false
@@ -50,6 +52,7 @@ export GAT_BI_GMGN_ENABLED=false
 
 "$PY" -m pip install --upgrade pip
 "$PY" -m pip install -r requirements.txt
+"$PY" -m pip check
 "$PY" -m compileall -q agents config main.py ops
 "$PY" -m pytest -q
 
