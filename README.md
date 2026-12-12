@@ -112,10 +112,27 @@ El informe Helius conserva únicamente la última observación por mint, pero BI
 
 El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad del usuario de servicio y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Desactiva LIVE, Listener, Grok/xAI, BI remoto y wallet research. No crea ni inicia servicios systemd y rechaza ejecutarse desde `/opt/gat/app`, para preservar la instalación y los datos anteriores.
 
-Ejecutar desde el release aislado como usuario del servicio:
+Para crear el release aislado desde Oracle, ejecutar como usuario `ubuntu` desde el clon existente `/opt/gat/app`:
 
 ```bash
-bash ops/oracle_paper_smoke.sh
+git fetch --no-tags origin pull/2/merge
+git show FETCH_HEAD:ops/deploy_oracle_release.sh > /tmp/gat-deploy-oracle-release.sh
+chmod 700 /tmp/gat-deploy-oracle-release.sh
+sudo install -d -o ubuntu -g ubuntu -m 755 /opt/gat/releases
+/tmp/gat-deploy-oracle-release.sh
+```
+
+El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout, no modifica archivos de `/opt/gat/app`, no copia la cuenta PAPER antigua y no inicia systemd.
+
+Tras obtener `ORACLE_RELEASE_ID` y un smoke aprobado, la observación prolongada se inicia explícitamente:
+
+```bash
+RELEASE_ID=<release-id>
+sudo install -o root -g root -m 644 \
+  "/opt/gat/releases/$RELEASE_ID/ops/gat-paper-release@.service" \
+  /etc/systemd/system/gat-paper-release@.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now "gat-paper-release@$RELEASE_ID.service"
 ```
 
 La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad. Solo valida compatibilidad, arranque y un ciclo controlado. También deja preparado el progreso de 168 horas y ejecuta `ops.paper_preflight` al finalizar.
