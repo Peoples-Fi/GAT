@@ -2,11 +2,16 @@
 
 import json
 import math
+import os
 import re
+import tempfile
 import threading
 import time
-from datetime import timezone
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from config import settings
 
@@ -35,6 +40,288 @@ _requests_by_module = {}
 _status_counts_by_module = {}
 _wait_seconds_by_module = {}
 _last_rate_limit_event = None
+
+
+HELIUS_MONTHLY_BUDGET_SCHEMA_VERSION = 1
+HELIUS_FREE_MONTHLY_CREDITS = 1_000_000
+
+_STANDARD_ONE_CREDIT_METHODS = {
+    "getAccountInfo", "getBalance", "getBlock", "getBlockHeight",
+    "getBlockTime", "getClusterNodes", "getEpochInfo", "getEpochSchedule",
+    "getFeeForMessage", "getFirstAvailableBlock", "getGenesisHash",
+    "getHealth", "getIdentity", "getInflationGovernor", "getInflationRate",
+    "getLargestAccounts", "getLatestBlockhash", "getLeaderSchedule",
+    "getMinimumBalanceForRentExemption", "getMultipleAccounts",
+    "getRecentBlockhash", "getRecentPerformanceSamples", "getSignatureStatuses",
+    "getSignaturesForAddress", "getSlot", "getSlotLeader", "getSlotLeaders",
+    "getStakeActivation", "getStakeMinimumDelegation", "getSupply",
+    "getTokenLargestAccounts", "getTokenSupply", "getTransaction",
+    "getTransactionCount", "getVersion", "isBlockhashValid",
+    "requestAirdrop", "sendTransaction", "simulateTransaction",
+}
+_TEN_CREDIT_METHODS = {
+    "getProgramAccounts", "getTransfersByAddress",
+    "getAsset", "getAssetBatch", "getAssetsByOwner", "getAssetsByGroup",
+    "searchAssets",
+}
+
+
+@contextmanager
+def _monthly_budget_file_lock(path):
+    """Serialize Helius monthly-budget updates across OS processes."""
+    lock_path = Path(path).with_name(f"{Path(path).name}.lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_LOCK_FAILED") from None
+
+    backend = None
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(fd).st_size == 0:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, b"\\0")
+                os.fsync(fd)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            backend = ("windows", msvcrt)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            backend = ("posix", fcntl)
+    except (ImportError, OSError):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_LOCK_FAILED") from None
+
+    try:
+        yield
+    finally:
+        try:
+            if backend and backend[0] == "windows":
+                backend[1].locking(fd, backend[1].LK_UNLCK, 1)
+            elif backend:
+                backend[1].flock(fd, backend[1].LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _atomic_write_json(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _read_monthly_budget(path):
+    try:
+        with Path(path).open("r", encoding="utf-8") as stream:
+            value = json.load(stream)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID") from None
+
+    if not isinstance(value, dict):
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+    if (
+        type(value.get("schema_version")) is not int
+        or value["schema_version"] != HELIUS_MONTHLY_BUDGET_SCHEMA_VERSION
+    ):
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+
+    month = value.get("utc_month")
+    try:
+        parsed_month = date.fromisoformat(f"{month}-01") if isinstance(month, str) else None
+    except ValueError:
+        parsed_month = None
+    if parsed_month is None or parsed_month.strftime("%Y-%m") != month:
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+
+    for field in ("credits_reserved", "requests_reserved"):
+        number = value.get(field)
+        if type(number) is not int or number < 0:
+            raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+
+    for field in ("credits_by_method", "requests_by_module"):
+        counts = value.get(field)
+        if not isinstance(counts, dict) or any(
+            not isinstance(key, str) or type(number) is not int or number < 0
+            for key, number in counts.items()
+        ):
+            raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+
+    if value["credits_reserved"] > HELIUS_FREE_MONTHLY_CREDITS:
+        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+    return value
+
+
+def _month_budget_default(now):
+    return {
+        "schema_version": HELIUS_MONTHLY_BUDGET_SCHEMA_VERSION,
+        "utc_month": now.strftime("%Y-%m"),
+        "credits_reserved": 0,
+        "requests_reserved": 0,
+        "credits_by_method": {},
+        "requests_by_module": {},
+        "updated_at": now.isoformat(),
+    }
+
+
+def _helius_url_from_call(args):
+    if not args:
+        return None
+    first = args[0]
+    if isinstance(first, str) and first.upper() in {
+        "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"
+    }:
+        return args[1] if len(args) > 1 else None
+    return first
+
+
+def _is_helius_rpc_url(url):
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and (
+        host == "helius-rpc.com"
+        or host.endswith(".helius-rpc.com")
+        or host == "helius.xyz"
+        or host.endswith(".helius.xyz")
+    )
+
+
+def _estimate_helius_credits(method, kwargs):
+    """Conservative published-cost estimate for RPC methods used by GAT."""
+    if method in _TEN_CREDIT_METHODS:
+        return 10
+    if method == "getTransactionsForAddress":
+        payload = kwargs.get("json")
+        params = payload.get("params") if isinstance(payload, dict) else None
+        options = params[1] if isinstance(params, list) and len(params) > 1 else {}
+        options = options if isinstance(options, dict) else {}
+        if options.get("transactionDetails", "full") == "signatures":
+            return 10
+        limit = options.get("limit", 1000)
+        if type(limit) is not int or limit < 1:
+            limit = 1000
+        return max(10, ((limit + 99) // 100) * 10)
+    # Unknown methods reserve the higher known common RPC tier.
+    return 1 if method in _STANDARD_ONE_CREDIT_METHODS else 10
+
+
+def _reserve_helius_credits(
+    method, module, credits, *, now=None, budget_path=None
+):
+    """Reserve credits before a Helius RPC request; never release on errors."""
+    now = now or datetime.now(timezone.utc)
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    now = now.astimezone(timezone.utc)
+
+    if type(credits) is not int or credits <= 0:
+        raise RuntimeError("HELIUS_MONTHLY_CREDIT_RESERVATION_INVALID")
+
+    limit = settings.HELIUS_RPC_MONTHLY_CREDIT_LIMIT
+    if type(limit) is not int or not 1 <= limit <= HELIUS_FREE_MONTHLY_CREDITS:
+        raise RuntimeError("HELIUS_MONTHLY_CREDIT_LIMIT_INVALID")
+
+    path = Path(budget_path or settings.HELIUS_RPC_MONTHLY_BUDGET_FILE)
+    with _monthly_budget_file_lock(path):
+        budget = _read_monthly_budget(path)
+        current_month = now.strftime("%Y-%m")
+        if budget is None:
+            budget = _month_budget_default(now)
+        elif budget["utc_month"] > current_month:
+            raise RuntimeError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
+        elif budget["utc_month"] < current_month:
+            budget = _month_budget_default(now)
+
+        if budget["credits_reserved"] + credits > limit:
+            raise RuntimeError("HELIUS_MONTHLY_CREDIT_BUDGET_EXHAUSTED")
+
+        budget["credits_reserved"] += credits
+        budget["requests_reserved"] += 1
+        budget["credits_by_method"][method] = (
+            budget["credits_by_method"].get(method, 0) + credits
+        )
+        budget["requests_by_module"][module] = (
+            budget["requests_by_module"].get(module, 0) + 1
+        )
+        budget["updated_at"] = now.isoformat()
+        _atomic_write_json(path, budget)
+
+    return {
+        "utc_month": budget["utc_month"],
+        "credits_reserved": budget["credits_reserved"],
+        "credits_remaining": limit - budget["credits_reserved"],
+        "requests_reserved": budget["requests_reserved"],
+        "monthly_credit_limit": limit,
+    }
+
+
+def get_helius_monthly_budget(*, now=None, budget_path=None):
+    """Read sanitized monthly credit usage without making a network request."""
+    now = now or datetime.now(timezone.utc)
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    now = now.astimezone(timezone.utc)
+    limit = settings.HELIUS_RPC_MONTHLY_CREDIT_LIMIT
+    path = Path(budget_path or settings.HELIUS_RPC_MONTHLY_BUDGET_FILE)
+
+    with _monthly_budget_file_lock(path):
+        budget = _read_monthly_budget(path)
+        current_month = now.strftime("%Y-%m")
+        if budget is None or budget["utc_month"] < current_month:
+            return {
+                "status": "INITIAL" if budget is None else "NEW_UTC_MONTH",
+                "utc_month": current_month,
+                "credits_reserved": 0,
+                "credits_remaining": limit,
+                "requests_reserved": 0,
+                "monthly_credit_limit": limit,
+                "credits_by_method": {},
+                "requests_by_module": {},
+            }
+        if budget["utc_month"] > current_month:
+            raise RuntimeError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
+        return {
+            "status": "CURRENT_UTC_MONTH",
+            "utc_month": current_month,
+            "credits_reserved": budget["credits_reserved"],
+            "credits_remaining": max(0, limit - budget["credits_reserved"]),
+            "requests_reserved": budget["requests_reserved"],
+            "monthly_credit_limit": limit,
+            "credits_by_method": dict(budget["credits_by_method"]),
+            "requests_by_module": dict(budget["requests_by_module"]),
+        }
 
 
 def _retry_after_seconds(response):
@@ -188,6 +475,14 @@ def request_with_shared_limit(
         _requests_by_module[module] = (
             _requests_by_module.get(module, 0) + 1
         )
+
+        helius_url = _helius_url_from_call(args)
+        if module != "wallet_intelligence" and _is_helius_rpc_url(helius_url):
+            rpc_method = _rpc_method_from_kwargs(kwargs)
+            estimated_credits = _estimate_helius_credits(rpc_method, kwargs)
+            _reserve_helius_credits(
+                rpc_method, module, estimated_credits
+            )
 
         response = request_callable(*args, **kwargs)
         status = getattr(response, "status_code", None)
