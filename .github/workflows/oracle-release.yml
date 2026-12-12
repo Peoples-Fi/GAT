@@ -89,7 +89,7 @@ jobs:
         with:
           name: gat-oracle-source-${{ github.sha }}
           path: |
-            gat-oracle-source-${{ github.sha }}.zip
+            gat-oracle-source-*.zip
             SHA256SUMS
             RELEASE_MANIFEST.txt
           if-no-files-found: error
