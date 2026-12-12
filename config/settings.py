@@ -180,6 +180,12 @@ RPC_MIN_INTERVAL_SECONDS = 0.5
 RPC_MAX_ATTEMPTS = 4
 RPC_MAX_RETRY_WAIT = 20
 
+# Helius Free allowance is 1M credits/month; keep 10% headroom by default.
+HELIUS_RPC_MONTHLY_CREDIT_LIMIT = min(
+    1_000_000,
+    _positive_int_env("GAT_HELIUS_MONTHLY_CREDIT_LIMIT", 900_000),
+)
+
 MAX_METEORA_POSITIONS_TO_PROCESS = 5000
 
 
@@ -463,6 +469,7 @@ EXECUTOR_OUTPUT = DATA_DIR / "execution_results.json"
 LOGGER_OUTPUT = DATA_DIR / "gat_history.jsonl"
 WALLET_INTELLIGENCE_OUTPUT = DATA_DIR / "wallet_intelligence_report.json"
 WALLET_INTELLIGENCE_BUDGET_FILE = DATA_DIR / "wallet_intelligence_budget.json"
+HELIUS_RPC_MONTHLY_BUDGET_FILE = DATA_DIR / "helius_rpc_monthly_budget.json"
 
 
 # ============================================================
