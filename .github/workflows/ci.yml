@@ -47,7 +47,7 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile source
         run: python -m compileall -q agents config main.py ops
-      - name: Validate Oracle smoke script
-        run: bash -n ops/oracle_paper_smoke.sh
+      - name: Validate Oracle release scripts
+        run: bash -n ops/oracle_paper_smoke.sh ops/deploy_oracle_release.sh
       - name: Run test suite
         run: python -m pytest -q
