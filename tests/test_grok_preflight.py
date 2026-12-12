@@ -38,7 +38,7 @@ def test_preflight_validates_live_response_without_tools(monkeypatch):
     assert result["store"] is False
     assert result["tools_used"] is False
     assert client.kwargs["store"] is False
-    assert client.kwargs["max_output_tokens"] == 32
+    assert client.kwargs["max_output_tokens"] == grok_preflight.settings.GAT_LLM_MAX_OUTPUT_TOKENS
 
 
 def test_preflight_rejects_unexpected_model_response(monkeypatch):
