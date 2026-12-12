@@ -4221,8 +4221,18 @@ def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
 
     input_path = tmp_path / "scout_candidates.json"
     output_path = tmp_path / "filter_results.json"
-    input_path.write_text("[]", encoding="utf-8")
+    input_path.write_text(
+        json.dumps([{"mint": "MintA", "symbol": "TEST"}]),
+        encoding="utf-8",
+    )
 
+    monkeypatch.setattr(filter_agent, "analyze_token", lambda candidate: {
+        "mint": candidate["mint"],
+        "symbol": candidate["symbol"],
+        "status": "PASSED",
+        "reasons": [],
+    })
+    monkeypatch.setattr(filter_agent, "DELAY_SECONDS", 0)
     monkeypatch.setattr(filter_agent, "INPUT_FILE", input_path)
     monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_path)
     monkeypatch.setattr(filter_agent, "MAX_TOP_HOLDER_PCT", 20.0)
@@ -4241,6 +4251,16 @@ def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
     assert filter_agent.CRITICAL_TOP10_PCT == 66.0
     assert filter_agent.MIN_LP_LOCKED_PCT == 58.0
     assert filter_agent.MIN_MEANINGFUL_POOL_USD == 1750.0
+
+    results = json.loads(output_path.read_text(encoding="utf-8"))
+    assert results[0]["filter_policy_version"] == 1
+    assert results[0]["filter_policy_snapshot"] == {
+        "max_top_holder_pct": 17.0,
+        "max_top10_holders_pct": 42.0,
+        "critical_top10_pct": 66.0,
+        "min_lp_locked_pct": 58.0,
+        "min_meaningful_pool_usd": 1750.0,
+    }
 
 
 def test_filter_fails_closed_on_corrupt_adaptive_policy(tmp_path, monkeypatch):
