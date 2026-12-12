@@ -42,13 +42,12 @@ PY="$VENV/bin/python"
 [[ ! -L "$ROOT/data" ]] || fail "data/ no puede ser enlace simbólico."
 mkdir -p "$ROOT/data"
 
-# Smoke aislado: PAPER sí; LIVE, Listener, Grok, BI remoto y wallet research no.
+# Smoke aislado: PAPER sí; LIVE, Listener y wallet research no.
+# Grok se habilita desde .env y se valida contra xAI antes del ciclo.
 export LIVE_TRADING_ENABLED=false
 export GAT_LIVE_TRADING_ENABLED=false
 export GAT_PAPER_TRADING_ENABLED=true
 export GAT_LISTENER_ENABLED=false
-export GAT_LLM_ENABLED=false
-export GAT_GROK_SCOUT_ENABLED=false
 export GAT_WALLET_INTELLIGENCE_ENABLED=false
 export GAT_BI_MARKET_DATA_ENABLED=false
 export GAT_BI_GMGN_ENABLED=false
@@ -67,6 +66,7 @@ import asyncio
 from config import settings
 from agents import executor
 from main import run_service
+from ops.grok_preflight import run_preflight
 
 if settings.PAPER_TRADING_ENABLED is not True:
     raise SystemExit("PAPER_TRADING_ENABLED no quedó activo.")
@@ -76,6 +76,11 @@ if executor.LIVE_TRADING_ENABLED is not False:
     raise SystemExit("EXECUTOR no mantiene LIVE desactivado.")
 if not settings.SOLANA_RPC_URL.startswith("https://"):
     raise SystemExit("SOLANA_RPC_URL HTTPS no está configurado.")
+
+grok = run_preflight()
+print("GROK_XAI_PREFLIGHT: PASSED")
+print(f"GROK_MODEL: {grok['model']}")
+print(f"GROK_LATENCY_MS: {grok['latency_ms']}")
 
 completed = asyncio.run(run_service(max_cycles=1))
 if completed != 1:
