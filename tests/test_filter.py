@@ -1,4 +1,7 @@
 
+import hashlib
+import json
+
 import pytest
 
 from agents import filter as filter_agent
@@ -4179,6 +4182,22 @@ def test_main_writes_filter_statuses_and_fails_closed(
     assert "Synthetic analysis failure" in error_result["error"]
 
 
+def _policy_validation_artifacts(tmp_path, comparison_id):
+    artifacts = []
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        raw = json.dumps({
+            "gate": gate, "comparison_id": comparison_id, "passed": True,
+        }, sort_keys=True).encode("utf-8")
+        (tmp_path / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {"passed": True, "comparison_id": comparison_id, "artifacts": artifacts}
+
+
 def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
     from agents import adaptive_policy
 
@@ -4197,7 +4216,7 @@ def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
     adaptive_policy.activate_policy(
         policy_path,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "filter-test-001"},
+        _policy_validation_artifacts(tmp_path, "filter-test-001"),
     )
 
     input_path = tmp_path / "scout_candidates.json"
@@ -4206,6 +4225,11 @@ def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
 
     monkeypatch.setattr(filter_agent, "INPUT_FILE", input_path)
     monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_path)
+    monkeypatch.setattr(filter_agent, "MAX_TOP_HOLDER_PCT", 20.0)
+    monkeypatch.setattr(filter_agent, "MAX_TOP10_HOLDERS_PCT", 50.0)
+    monkeypatch.setattr(filter_agent, "CRITICAL_TOP10_PCT", 70.0)
+    monkeypatch.setattr(filter_agent, "MIN_LP_LOCKED_PCT", 50.0)
+    monkeypatch.setattr(filter_agent, "MIN_MEANINGFUL_POOL_USD", 1000.0)
     monkeypatch.setattr(
         filter_agent.settings, "ADAPTIVE_POLICY_FILE", policy_path
     )
