@@ -1,0 +1,96 @@
+name: GAT Oracle Source Release
+
+on:
+  push:
+    branches:
+      - "automation/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gat-oracle-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build and verify Oracle source archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact source revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Audit tracked release contents
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python - <<'PY'
+          import subprocess
+          import sys
+
+          paths = subprocess.check_output(
+              ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+              text=True,
+          ).splitlines()
+
+          forbidden = []
+          for path in paths:
+              parts = path.split("/")
+              name = parts[-1].lower()
+              if name == ".env" or name.startswith(".env.") and name != ".env.example":
+                  forbidden.append(path)
+              if any(part.startswith(".venv") for part in parts):
+                  forbidden.append(path)
+              if name.endswith((".pem", ".key", ".p12", ".pfx", ".sqlite", ".db")):
+                  forbidden.append(path)
+              if path.startswith("data/") and path != "data/.gitkeep":
+                  forbidden.append(path)
+
+          required = [
+              "main.py",
+              "requirements.txt",
+              "agents/listener.py",
+              "ops/paper_preflight.py",
+              "ops/paper_service.py",
+          ]
+          missing = [path for path in required if path not in paths]
+
+          print(f"TRACKED_FILES: {len(paths)}")
+          print(f"FORBIDDEN_FILES: {len(set(forbidden))}")
+          print(f"REQUIRED_FILES: {'OK' if not missing else ','.join(missing)}")
+          if forbidden or missing:
+              for path in sorted(set(forbidden)):
+                  print(f"FORBIDDEN: {path}")
+              sys.exit("Release content audit failed.")
+          PY
+
+      - name: Build source ZIP and checksum
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          ZIP="gat-oracle-source-${SHORT_SHA}.zip"
+          git archive --format=zip --prefix="gat-${SHORT_SHA}/" --output="$ZIP" "$GITHUB_SHA"
+          unzip -t "$ZIP"
+          if unzip -Z1 "$ZIP" | grep -E '(^|/)(\.env$|\.venv[^/]*|data/[^/]+\.(json|jsonl)|[^/]+\.(pem|key|p12|pfx|sqlite|db)$)' ; then
+            echo "Forbidden content found in archive."
+            exit 1
+          fi
+          sha256sum "$ZIP" | tee SHA256SUMS
+          printf 'COMMIT=%s\nARCHIVE=%s\n' "$GITHUB_SHA" "$ZIP" > RELEASE_MANIFEST.txt
+          cat RELEASE_MANIFEST.txt
+
+      - name: Upload verified source release
+        uses: actions/upload-artifact@v4
+        with:
+          name: gat-oracle-source-${{ github.sha }}
+          path: |
+            gat-oracle-source-${{ github.sha }}.zip
+            SHA256SUMS
+            RELEASE_MANIFEST.txt
+          if-no-files-found: error
+          retention-days: 30
