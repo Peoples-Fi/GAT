@@ -98,7 +98,7 @@ for raw_line in open(path, encoding="utf-8"):
     line = raw_line.strip()
     if not line or line.startswith("#"):
         continue
-    match = re.match(r"^(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.*?)\\s*$", line)
+    match = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
     if not match:
         continue
     name, value = match.groups()
