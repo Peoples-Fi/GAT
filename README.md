@@ -122,7 +122,7 @@ sudo install -d -o ubuntu -g ubuntu -m 755 /opt/gat/releases
 /tmp/gat-deploy-oracle-release.sh
 ```
 
-El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout, no modifica archivos de `/opt/gat/app`, no copia la cuenta PAPER antigua y no inicia systemd.
+El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout ni altera el árbol de trabajo o `data/` de `/opt/gat/app`; solo actualiza metadatos dentro de `.git` para descargar el merge ref. No copia la cuenta PAPER antigua ni inicia systemd.
 
 Tras obtener `ORACLE_RELEASE_ID` y un smoke aprobado, la observación prolongada se inicia explícitamente:
 
