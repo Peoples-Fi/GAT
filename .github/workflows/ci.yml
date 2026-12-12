@@ -51,5 +51,40 @@ jobs:
         run: |
           bash -n ops/oracle_paper_smoke.sh
           bash -n ops/deploy_oracle_release.sh
+          bash -n ops/install_oracle_release_artifact.sh
       - name: Run test suite
         run: python -m pytest -q
+      - name: Package isolated Oracle release
+        if: matrix.python-version == '3.12'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p dist
+          test ! -e RELEASE_SHA
+          git rev-parse HEAD > RELEASE_SHA
+          tar -czf dist/gat-oracle-release.tar.gz \
+            --exclude='./.git' \
+            --exclude='./.github' \
+            --exclude='./.venv' \
+            --exclude='./.venv*' \
+            --exclude='./.pytest_cache' \
+            --exclude='./__pycache__' \
+            --exclude='*/__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='./data' \
+            --exclude='./dist' \
+            --exclude='./.env' \
+            --exclude='./.env.*' \
+            .
+          cp ops/install_oracle_release_artifact.sh dist/
+          rm -f RELEASE_SHA
+      - name: Upload Oracle release artifact
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gat-oracle-release-${{ github.sha }}
+          path: |
+            dist/gat-oracle-release.tar.gz
+            dist/install_oracle_release_artifact.sh
+          if-no-files-found: error
+          retention-days: 7
