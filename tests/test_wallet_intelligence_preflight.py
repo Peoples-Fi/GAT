@@ -51,7 +51,7 @@ def test_preflight_is_read_only_sanitized_and_keeps_quota_unverified(
     assert "do-not-print-this" not in serialized
     assert report["network_requests_made"] == 0
     assert report["credentials_printed"] is False
-    assert report["helius_account_quota"].startswith("NOT_CHECKED")
+    assert report["helius_account_quota"].startswith("NOT_CONFIRMED")
     assert report["budget"]["status"] == "MISSING_INITIAL_STATE"
     assert budget_path.exists() is False
 
