@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
@@ -38,6 +39,9 @@ if [[ ! -x "$VENV/bin/python" ]]; then
 fi
 PY="$VENV/bin/python"
 
+[[ ! -L "$ROOT/data" ]] || fail "data/ no puede ser enlace simbólico."
+mkdir -p "$ROOT/data"
+
 # Smoke aislado: PAPER sí; LIVE, Listener, Grok, BI remoto y wallet research no.
 export LIVE_TRADING_ENABLED=false
 export GAT_LIVE_TRADING_ENABLED=false
@@ -52,6 +56,7 @@ export GAT_BI_GMGN_ENABLED=false
 "$PY" -m pip install --upgrade pip
 "$PY" -m pip install -r requirements.txt
 "$PY" -m pip check
+"$PY" -m pip freeze > "$ROOT/data/oracle_paper_smoke_requirements.txt"
 "$PY" -m compileall -q agents config main.py ops
 "$PY" -m pytest -q
 
