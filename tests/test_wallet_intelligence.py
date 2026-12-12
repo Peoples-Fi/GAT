@@ -541,6 +541,41 @@ def test_creator_launch_history_requires_same_decoded_creator_and_excludes_curre
     assert launches[0]["signature"] == "older"
 
 
+@pytest.mark.parametrize(
+    "invalid_value",
+    [True, False, -1, 1.5, "11", float("nan"), float("inf")],
+)
+def test_scan_coverage_rejects_invalid_numeric_provider_metadata(invalid_value):
+    coverage = wallet._scan_coverage({
+        "scan": {
+            "scannedTransactions": invalid_value,
+            "matchedTransactions": invalid_value,
+            "creditsCharged": invalid_value,
+            "stoppedOn": "windowEnd",
+        },
+    })
+
+    assert coverage["scanned_transactions"] is None
+    assert coverage["matched_transactions"] is None
+    assert coverage["credits_charged"] is None
+    assert coverage["complete_for_scanned_scope"] is True
+
+
+def test_scan_coverage_preserves_nonnegative_integer_provider_metadata():
+    coverage = wallet._scan_coverage({
+        "scan": {
+            "scannedTransactions": 1000,
+            "matchedTransactions": 0,
+            "creditsCharged": 11,
+            "stoppedOn": "windowEnd",
+        },
+    })
+
+    assert coverage["scanned_transactions"] == 1000
+    assert coverage["matched_transactions"] == 0
+    assert coverage["credits_charged"] == 11
+
+
 def test_creator_history_marks_scan_coverage_and_launch_frequency():
     now = datetime(2026, 12, 11, tzinfo=timezone.utc)
     creator = FUNDER
