@@ -251,9 +251,12 @@ def test_director_accepts_proposal_only_with_comparable_evidence(tmp_path):
     assert result["decision"]["action"] == "PROPOSE_POLICY"
     assert result["proposed_policy"]["risk_per_trade_pct"] == 0.75
     assert result["active_policy"] == BASELINE_POLICY
-    assert result["policy_proposal_recorded"] is False
+    from agents import adaptive_policy
+    document = adaptive_policy.load_policy(policy_path)
+    assert result["policy_proposal_recorded"] is True
     assert result["policy_activated"] is False
-    assert not policy_path.exists()
+    assert document["active_version"] == 0
+    assert document["pending"]["policy"]["risk_per_trade_pct"] == 0.75
 
 
 def test_director_refuses_proposal_from_stale_reports(tmp_path):
@@ -432,15 +435,19 @@ def test_director_rejects_context_with_wrong_type(tmp_path):
     assert client.calls == []
 
 
-def test_director_never_changes_active_policy_file(tmp_path):
+def test_director_records_pending_without_changing_active_policy(tmp_path):
     policy_path = tmp_path / "policy.json"
     client = FakeClient(proposal_payload())
     director = GrokDirector(client=client, policy_path=policy_path)
 
     result = director.analyze(context=make_context())
 
+    from agents import adaptive_policy
+    document = adaptive_policy.load_policy(policy_path)
     assert result["proposed_policy"]["risk_per_trade_pct"] == 0.75
-    assert not policy_path.exists()
+    assert document["active_version"] == 0
+    assert document["active_policy"] == BASELINE_POLICY
+    assert document["pending"] is not None
 
 
 def test_director_rejects_invalid_context_size_before_api(tmp_path):
