@@ -66,26 +66,39 @@ def rpc_call(method, params):
 
     from agents.solana_rpc import request_with_shared_limit
 
-    response = request_with_shared_limit(
-        requests.post,
-        SOLANA_RPC,
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params,
-        },
-        timeout=TIMEOUT,
-        module="lp_verifier",
-        min_interval_seconds=settings.RPC_MIN_INTERVAL_SECONDS,
-    )
+    try:
+        response = request_with_shared_limit(
+            requests.post,
+            SOLANA_RPC,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "params": params,
+            },
+            timeout=TIMEOUT,
+            module="lp_verifier",
+            min_interval_seconds=settings.RPC_MIN_INTERVAL_SECONDS,
+        )
+    except requests.RequestException:
+        # Requests exceptions may contain the full URL, including api-key.
+        raise RuntimeError("Solana RPC transport failure") from None
 
-    response.raise_for_status()
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int) or isinstance(status, bool):
+        raise RuntimeError("Solana RPC returned an invalid HTTP status")
+    if status >= 400:
+        raise RuntimeError(f"Solana RPC HTTP status {status}")
 
-    payload = response.json()
+    try:
+        payload = response.json()
+    except ValueError:
+        raise RuntimeError("Solana RPC returned invalid JSON") from None
 
-    if "error" in payload:
-        raise RuntimeError(str(payload["error"]))
+    if not isinstance(payload, dict):
+        raise RuntimeError("Solana RPC returned a non-object response")
+    if payload.get("error") is not None:
+        raise RuntimeError("Solana RPC error response")
 
     return payload.get("result")
 
