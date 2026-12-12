@@ -41,6 +41,8 @@ def test_preflight_is_read_only_sanitized_and_keeps_quota_unverified(
 
     serialized = json.dumps(report)
     assert report["configuration_ok"] is True
+    assert report["activation_allowed"] is False
+    assert report["activation_blocker"] == "HELIUS_QUOTA_NOT_VERIFIED"
     assert report["provider_url_valid"] is True
     assert report["api_key_present_in_query"] is True
     assert report["provider_host"] == "mainnet.helius-rpc.com"
