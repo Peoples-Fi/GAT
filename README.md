@@ -50,7 +50,7 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Configura solo las variables necesarias en `.env`. No compartas el archivo, API keys, credenciales ni claves privadas. Nunca se necesitan seed phrases ni claves privadas para el análisis. Para consultar el presupuesto RPC local sin llamadas de red, ejecuta `python -m ops.helius_rpc_preflight`; el informe no muestra la clave ni verifica su validez ante Helius.
+Configura solo las variables necesarias en `.env`. No compartas el archivo, API keys, credenciales ni claves privadas. Nunca se necesitan seed phrases ni claves privadas para el análisis. Para consultar el presupuesto RPC local sin llamadas de red, ejecuta `python -m ops.helius_rpc_preflight`; el informe no muestra la clave ni verifica su validez ante Helius. Para una validación real de conectividad, ejecuta `python -m ops.helius_rpc_preflight --check-network`: realiza una sola consulta de solo lectura `getHealth`, reservada por el contador (1 crédito estimado), y devuelve únicamente el resultado sanitizado.
 
 ### RPC principal de Helius
 
