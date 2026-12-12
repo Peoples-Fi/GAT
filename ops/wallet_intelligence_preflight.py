@@ -66,7 +66,13 @@ def _read_budget(path: Path, today: date, daily_cap: int) -> dict:
             "credits_remaining": None,
         }
 
-    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+    schema_version = raw.get("schema_version") if isinstance(raw, dict) else None
+    if (
+        not isinstance(raw, dict)
+        or isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+    ):
         return {
             "status": "INVALID",
             "credits_used_today": None,
@@ -83,6 +89,7 @@ def _read_budget(path: Path, today: date, daily_cap: int) -> dict:
 
     if (
         budget_date is None
+        or budget_date.isoformat() != raw_date
         or isinstance(used, bool)
         or not isinstance(used, int)
         or used < 0
