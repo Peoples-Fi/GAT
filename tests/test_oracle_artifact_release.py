@@ -29,6 +29,22 @@ def test_oracle_artifact_installer_is_git_independent_and_preserves_old_installa
     assert 'rm -rf -- "$SOURCE_ROOT"' not in script
 
 
+def test_oracle_paper_smoke_uses_one_preflight_and_disables_grok_scout_before_cycle():
+    script = (ROOT / "ops" / "oracle_paper_smoke.sh").read_text(
+        encoding="utf-8"
+    )
+
+    preflight = "grok = run_preflight()"
+    disable_scout = "settings.GAT_GROK_SCOUT_ENABLED = False"
+    run_cycle = "completed = asyncio.run(run_service(max_cycles=1))"
+
+    assert script.count(preflight) == 1
+    assert script.count(disable_scout) == 1
+    assert script.index(preflight) < script.index(disable_scout)
+    assert script.index(disable_scout) < script.index(run_cycle)
+    assert "GROK_SCOUT_DURING_PAPER_SMOKE: DISABLED" in script
+
+
 def test_oracle_artifact_installer_rejects_unsafe_tar_members():
     script = (ROOT / "ops" / "install_oracle_release_artifact.sh").read_text(
         encoding="utf-8"
