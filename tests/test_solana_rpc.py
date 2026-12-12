@@ -425,6 +425,50 @@ def test_helius_api_key_builds_mainnet_rpc_url_and_overrides_fallback():
     )
 
 
+def test_helius_api_key_preserves_explicit_z2_host_and_appends_key():
+    from urllib.parse import parse_qs, urlsplit
+
+    secret = "z2-endpoint-secret"
+    endpoint = settings._build_solana_rpc_url(
+        secret,
+        "https://mainnet.global.z2.helius-rpc.com/",
+    )
+
+    parsed = urlsplit(endpoint)
+    assert parsed.scheme == "https"
+    assert parsed.netloc == "mainnet.global.z2.helius-rpc.com"
+    assert parse_qs(parsed.query) == {"api-key": [secret]}
+
+
+def test_helius_api_key_preserves_matching_z2_query_without_duplication():
+    secret = "z2-endpoint-secret"
+    endpoint = settings._build_solana_rpc_url(
+        secret,
+        f"https://mainnet.global.z2.helius-rpc.com/?api-key={secret}",
+    )
+
+    from urllib.parse import parse_qs, urlsplit
+
+    assert urlsplit(endpoint).netloc == "mainnet.global.z2.helius-rpc.com"
+    assert parse_qs(urlsplit(endpoint).query) == {"api-key": [secret]}
+
+
+def test_helius_api_key_rejects_mismatched_explicit_endpoint_key():
+    with pytest.raises(ValueError, match="no coincide"):
+        settings._build_solana_rpc_url(
+            "current-secret",
+            "https://mainnet.global.z2.helius-rpc.com/?api-key=stale-secret",
+        )
+
+
+def test_helius_api_key_rejects_insecure_explicit_helius_endpoint():
+    with pytest.raises(ValueError, match="HTTPS"):
+        settings._build_solana_rpc_url(
+            "secret",
+            "http://mainnet.global.z2.helius-rpc.com/",
+        )
+
+
 def test_helius_api_key_is_url_encoded():
     endpoint = settings._build_solana_rpc_url(
         "key+with&reserved=chars",
