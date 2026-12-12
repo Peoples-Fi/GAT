@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from calendar import monthrange
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -153,12 +154,19 @@ def _read_monthly_budget(path):
     ):
         raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
 
-    month = value.get("utc_month")
+    raw_period_start = value.get("period_start")
     try:
-        parsed_month = date.fromisoformat(f"{month}-01") if isinstance(month, str) else None
+        parsed_period_start = (
+            date.fromisoformat(raw_period_start)
+            if isinstance(raw_period_start, str)
+            else None
+        )
     except ValueError:
-        parsed_month = None
-    if parsed_month is None or parsed_month.strftime("%Y-%m") != month:
+        parsed_period_start = None
+    if (
+        parsed_period_start is None
+        or parsed_period_start.isoformat() != raw_period_start
+    ):
         raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
 
     for field in ("credits_reserved", "requests_reserved"):
@@ -179,10 +187,28 @@ def _read_monthly_budget(path):
     return value
 
 
+def _current_helius_period_start(now):
+    start_day = settings.HELIUS_RPC_CREDIT_CYCLE_START_DAY
+    if type(start_day) is not int or not 1 <= start_day <= 31:
+        raise RuntimeError("HELIUS_CREDIT_CYCLE_START_DAY_INVALID")
+
+    current_day = min(start_day, monthrange(now.year, now.month)[1])
+    candidate = date(now.year, now.month, current_day)
+    if now.date() >= candidate:
+        return candidate
+
+    if now.month == 1:
+        year, month = now.year - 1, 12
+    else:
+        year, month = now.year, now.month - 1
+    prior_day = min(start_day, monthrange(year, month)[1])
+    return date(year, month, prior_day)
+
+
 def _month_budget_default(now):
     return {
         "schema_version": HELIUS_MONTHLY_BUDGET_SCHEMA_VERSION,
-        "utc_month": now.strftime("%Y-%m"),
+        "period_start": _current_helius_period_start(now).isoformat(),
         "credits_reserved": 0,
         "requests_reserved": 0,
         "credits_by_method": {},
@@ -256,12 +282,12 @@ def _reserve_helius_credits(
     path = Path(budget_path or settings.HELIUS_RPC_MONTHLY_BUDGET_FILE)
     with _monthly_budget_file_lock(path):
         budget = _read_monthly_budget(path)
-        current_month = now.strftime("%Y-%m")
+        current_period_start = _current_helius_period_start(now).isoformat()
         if budget is None:
             budget = _month_budget_default(now)
-        elif budget["utc_month"] > current_month:
+        elif budget["period_start"] > current_period_start:
             raise RuntimeError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
-        elif budget["utc_month"] < current_month:
+        elif budget["period_start"] < current_period_start:
             budget = _month_budget_default(now)
 
         if budget["credits_reserved"] + credits > limit:
@@ -279,7 +305,7 @@ def _reserve_helius_credits(
         _atomic_write_json(path, budget)
 
     return {
-        "utc_month": budget["utc_month"],
+        "period_start": budget["period_start"],
         "credits_reserved": budget["credits_reserved"],
         "credits_remaining": limit - budget["credits_reserved"],
         "requests_reserved": budget["requests_reserved"],
@@ -298,11 +324,11 @@ def get_helius_monthly_budget(*, now=None, budget_path=None):
 
     with _monthly_budget_file_lock(path):
         budget = _read_monthly_budget(path)
-        current_month = now.strftime("%Y-%m")
-        if budget is None or budget["utc_month"] < current_month:
+        current_period_start = _current_helius_period_start(now).isoformat()
+        if budget is None or budget["period_start"] < current_period_start:
             return {
-                "status": "INITIAL" if budget is None else "NEW_UTC_MONTH",
-                "utc_month": current_month,
+                "status": "INITIAL" if budget is None else "NEW_BILLING_PERIOD",
+                "period_start": current_period_start,
                 "credits_reserved": 0,
                 "credits_remaining": limit,
                 "requests_reserved": 0,
@@ -310,11 +336,11 @@ def get_helius_monthly_budget(*, now=None, budget_path=None):
                 "credits_by_method": {},
                 "requests_by_module": {},
             }
-        if budget["utc_month"] > current_month:
+        if budget["period_start"] > current_period_start:
             raise RuntimeError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
         return {
-            "status": "CURRENT_UTC_MONTH",
-            "utc_month": current_month,
+            "status": "CURRENT_BILLING_PERIOD",
+            "period_start": current_period_start,
             "credits_reserved": budget["credits_reserved"],
             "credits_remaining": max(0, limit - budget["credits_reserved"]),
             "requests_reserved": budget["requests_reserved"],
