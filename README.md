@@ -115,14 +115,14 @@ El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/g
 Para crear el release aislado desde Oracle, ejecutar como usuario `ubuntu` desde el clon existente `/opt/gat/app`:
 
 ```bash
-git fetch --no-tags origin pull/2/merge
+git fetch --no-tags origin pull/3/merge
 git show FETCH_HEAD:ops/deploy_oracle_release.sh > /tmp/gat-deploy-oracle-release.sh
 chmod 700 /tmp/gat-deploy-oracle-release.sh
 sudo install -d -o ubuntu -g ubuntu -m 755 /opt/gat/releases
 /tmp/gat-deploy-oracle-release.sh
 ```
 
-El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout ni altera el árbol de trabajo o `data/` de `/opt/gat/app`; solo actualiza metadatos dentro de `.git` para descargar el merge ref. No copia la cuenta PAPER antigua ni inicia systemd.
+El script vuelve a obtener el merge ref del PR #3, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout ni altera el árbol de trabajo o `data/` de `/opt/gat/app`; solo actualiza metadatos dentro de `.git` para descargar el merge ref. No copia la cuenta PAPER antigua ni inicia systemd.
 
 Tras obtener `ORACLE_RELEASE_ID` y un smoke aprobado, la observación prolongada se inicia explícitamente:
 
