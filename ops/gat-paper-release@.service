@@ -1,0 +1,38 @@
+[Unit]
+Description=GAT isolated PAPER release %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/gat/releases/%i
+Environment=PYTHONUNBUFFERED=1
+Environment=LIVE_TRADING_ENABLED=false
+Environment=GAT_LIVE_TRADING_ENABLED=false
+Environment=GAT_PAPER_TRADING_ENABLED=true
+Environment=GAT_LISTENER_ENABLED=false
+Environment=GAT_LLM_ENABLED=false
+Environment=GAT_GROK_SCOUT_ENABLED=false
+Environment=GAT_WALLET_INTELLIGENCE_ENABLED=false
+Environment=GAT_BI_MARKET_DATA_ENABLED=true
+Environment=GAT_CYCLE_INTERVAL_SECONDS=300
+Environment=GAT_RPC_MAX_HTTP_REQUESTS=500
+Environment=GAT_PAPER_SERVICE_LOG_FILE=/var/log/gat/paper-%i.log
+ExecStartPre=/opt/gat/releases/%i/.venv/bin/python -m ops.paper_preflight
+ExecStart=/opt/gat/releases/%i/.venv/bin/python -m ops.paper_service
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=300
+TimeoutStopSec=1500
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/gat/releases/%i/data /var/log/gat
+
+[Install]
+WantedBy=multi-user.target
