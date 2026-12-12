@@ -47,14 +47,15 @@ def validate_policy(policy):
             raise ValueError(f"{key}: valor no finito.")
 
         if key in RISK_CEILINGS:
-            minimum, maximum = 0.0, RISK_CEILINGS[key]
+            maximum = RISK_CEILINGS[key]
+            if not 0 < value <= maximum:
+                raise ValueError(f"{key}: debe ser mayor que 0 y no superar {maximum}.")
         else:
             minimum, maximum = FILTER_RANGES[key]
-
-        if not minimum <= value <= maximum:
-            raise ValueError(
-                f"{key}: debe estar entre {minimum} y {maximum}."
-            )
+            if not minimum <= value <= maximum:
+                raise ValueError(
+                    f"{key}: debe estar entre {minimum} y {maximum}."
+                )
 
         if key == "max_open_positions" and not isinstance(value, int):
             raise ValueError("max_open_positions debe ser entero.")
