@@ -4,6 +4,7 @@ Signal availability is anchored to the wallet report collection timestamp,
 not historical on-chain event timestamps. This avoids look-ahead bias.
 """
 import json
+import math
 import statistics
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -348,102 +349,241 @@ def _measure_horizon(anchor, collected_at, horizon_minutes):
     }
 
 
-def _aggregate_outcomes(rows):
+MIN_INDEPENDENT_MINTS_EXPLORATORY = 30
+MIN_INDEPENDENT_MINTS_MANUAL_REVIEW = 100
+WILSON_Z_95 = 1.959963984540054
+
+
+def _first_sample_per_mint(rows):
+    """Select the earliest available wallet collection for each mint."""
+    first_by_mint = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        mint = row.get("mint")
+        observed_at = _parse_timestamp(row.get("wallet_collection_at"))
+        if not isinstance(mint, str) or not mint.strip() or observed_at is None:
+            continue
+        previous = first_by_mint.get(mint)
+        if previous is None or observed_at < previous[0]:
+            first_by_mint[mint] = (observed_at, row)
+    return [
+        item[1]
+        for item in sorted(
+            first_by_mint.values(),
+            key=lambda item: (item[0], item[1]["mint"]),
+        )
+    ]
+
+
+def _horizon_returns(rows, horizon):
+    returns = []
+    mints = set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        outcomes = row.get("outcomes")
+        outcome = outcomes.get(horizon) if isinstance(outcomes, dict) else None
+        if not isinstance(outcome, dict) or outcome.get("status") != "SIMULATED":
+            continue
+        value = _finite_number(outcome.get("net_return_pct"))
+        if value is None:
+            continue
+        returns.append(value)
+        if isinstance(row.get("mint"), str):
+            mints.add(row["mint"])
+    return returns, mints
+
+
+def _wilson_interval_pct(successes, total):
+    """Return a two-sided 95% Wilson score interval in percentage points."""
+    if (
+        isinstance(successes, bool)
+        or not isinstance(successes, int)
+        or isinstance(total, bool)
+        or not isinstance(total, int)
+        or total < 1
+        or successes < 0
+        or successes > total
+    ):
+        return None
+    proportion = successes / total
+    z_squared = WILSON_Z_95 ** 2
+    denominator = 1.0 + z_squared / total
+    centre = (
+        proportion + z_squared / (2.0 * total)
+    ) / denominator
+    margin = (
+        WILSON_Z_95
+        * math.sqrt(
+            proportion * (1.0 - proportion) / total
+            + z_squared / (4.0 * total * total)
+        )
+        / denominator
+    )
+    return [
+        round(max(0.0, centre - margin) * 100.0, 4),
+        round(min(1.0, centre + margin) * 100.0, 4),
+    ]
+
+
+def _sample_status(sample_count):
+    if sample_count < MIN_INDEPENDENT_MINTS_EXPLORATORY:
+        return "INSUFFICIENT_INDEPENDENT_MINTS"
+    if sample_count < MIN_INDEPENDENT_MINTS_MANUAL_REVIEW:
+        return "EXPLORATORY_ONLY"
+    return "MINIMUM_COUNT_FOR_MANUAL_REVIEW_REACHED"
+
+
+def _performance_summary(rows, horizon, *, direction=None, independent=True):
+    returns, mints = _horizon_returns(rows, horizon)
+    evaluated = len(returns)
+    favorable = sum(value > 0 for value in returns)
+    unfavorable = evaluated - favorable
+    false_positives = (
+        unfavorable if direction == "BULLISH_CANDIDATE" else None
+    )
+    summary = {
+        "evaluated": evaluated,
+        "unique_mints_evaluated": len(mints),
+        "favorable_after_costs": favorable,
+        "unfavorable_or_flat_after_costs": unfavorable,
+        "favorable_rate_pct": (
+            favorable / evaluated * 100.0 if evaluated else None
+        ),
+        "mean_net_return_pct": (
+            sum(returns) / evaluated if evaluated else None
+        ),
+        "median_net_return_pct": (
+            statistics.median(returns) if evaluated else None
+        ),
+        "false_positives": false_positives,
+        "false_positive_rate_pct": (
+            false_positives / evaluated * 100.0
+            if evaluated and false_positives is not None
+            else None
+        ),
+    }
+    if independent:
+        summary.update({
+            "sample_unit": "UNIQUE_MINT_FIRST_WALLET_COLLECTION",
+            "sample_status": _sample_status(len(mints)),
+            "minimum_mints_for_exploratory": (
+                MIN_INDEPENDENT_MINTS_EXPLORATORY
+            ),
+            "minimum_mints_for_manual_review": (
+                MIN_INDEPENDENT_MINTS_MANUAL_REVIEW
+            ),
+            "favorable_rate_wilson_95_ci_pct": (
+                _wilson_interval_pct(favorable, evaluated)
+                if evaluated else None
+            ),
+            "false_positive_wilson_95_ci_pct": (
+                _wilson_interval_pct(false_positives, evaluated)
+                if evaluated and false_positives is not None
+                else None
+            ),
+        })
+    else:
+        summary["sample_unit"] = "REPEATED_COLLECTION_SAMPLES_CORRELATED"
+        summary["sample_status"] = "DESCRIPTIVE_ONLY_NOT_INDEPENDENT"
+    return summary
+
+
+def _aggregate_outcomes(rows, *, independent=True):
     result = {}
     for horizon in HORIZONS_MINUTES:
-        selected = [
-            row["outcomes"][horizon]
-            for row in rows
-            if isinstance(row.get("outcomes"), dict)
-            and row["outcomes"].get(horizon, {}).get("status") == "SIMULATED"
-        ]
-        returns = [
-            item["net_return_pct"] for item in selected
-            if _finite_number(item.get("net_return_pct")) is not None
-        ]
-        favorable = sum(value > 0 for value in returns)
-        result[horizon] = {
-            "evaluated": len(returns),
-            "favorable_after_costs": favorable,
-            "unfavorable_or_flat_after_costs": len(returns) - favorable,
-            "favorable_rate_pct": (
-                favorable / len(returns) * 100.0 if returns else None
-            ),
-            "mean_net_return_pct": (
-                sum(returns) / len(returns) if returns else None
-            ),
-            "median_net_return_pct": (
-                statistics.median(returns) if returns else None
-            ),
-        }
+        result[horizon] = _performance_summary(
+            rows,
+            horizon,
+            independent=independent,
+        )
     return result
 
 
-def _signal_aggregates(rows):
+def _signal_aggregates(rows, independent_rows=None, no_signal_rows=None):
+    """Separate repeated descriptive samples from the first-mint cohort."""
+    independent_rows = (
+        independent_rows if isinstance(independent_rows, list) else []
+    )
+    no_signal_rows = (
+        no_signal_rows if isinstance(no_signal_rows, list) else []
+    )
     by_signal = {}
     signal_types = sorted({
         feature["type"]
         for row in rows
         for feature in row.get("signals", [])
+        if isinstance(feature, dict) and isinstance(feature.get("type"), str)
     })
     for signal_type in signal_types:
         matching = [
             (row, feature)
             for row in rows
             for feature in row.get("signals", [])
-            if feature.get("type") == signal_type
+            if isinstance(feature, dict) and feature.get("type") == signal_type
+        ]
+        independent_matching = [
+            row for row in independent_rows
+            if any(
+                isinstance(feature, dict)
+                and feature.get("type") == signal_type
+                for feature in row.get("signals", [])
+            )
         ]
         direction = SIGNAL_DIRECTIONS.get(signal_type, "NON_DIRECTIONAL")
         horizons = {}
+        repeated_sample_horizons = {}
         for horizon in HORIZONS_MINUTES:
-            outcomes = [
-                row["outcomes"][horizon]
-                for row, _ in matching
-                if row.get("outcomes", {}).get(horizon, {}).get("status")
-                == "SIMULATED"
-            ]
-            returns = [
-                item["net_return_pct"] for item in outcomes
-                if _finite_number(item.get("net_return_pct")) is not None
-            ]
-            favorable = sum(value > 0 for value in returns)
-            false_positives = (
-                sum(value <= 0 for value in returns)
-                if direction == "BULLISH_CANDIDATE"
-                else None
+            signal_summary = _performance_summary(
+                independent_matching,
+                horizon,
+                direction=direction,
+                independent=True,
             )
-            horizons[horizon] = {
-                "evaluated": len(returns),
-                "favorable_after_costs": favorable,
-                "unfavorable_or_flat_after_costs": (
-                    len(returns) - favorable
-                ),
-                "favorable_rate_pct": (
-                    favorable / len(returns) * 100.0 if returns else None
-                ),
-                "false_positives": false_positives,
-                "false_positive_rate_pct": (
-                    false_positives / len(returns) * 100.0
-                    if returns and false_positives is not None
+            baseline_summary = _performance_summary(
+                no_signal_rows,
+                horizon,
+                independent=True,
+            )
+            signal_rate = signal_summary["favorable_rate_pct"]
+            baseline_rate = baseline_summary["favorable_rate_pct"]
+            signal_mean = signal_summary["mean_net_return_pct"]
+            baseline_mean = baseline_summary["mean_net_return_pct"]
+            signal_summary["comparison_vs_no_signal_first_sample"] = {
+                "baseline_evaluated": baseline_summary["evaluated"],
+                "favorable_rate_delta_percentage_points": (
+                    signal_rate - baseline_rate
+                    if signal_rate is not None and baseline_rate is not None
                     else None
                 ),
-                "mean_net_return_pct": (
-                    sum(returns) / len(returns) if returns else None
-                ),
-                "median_net_return_pct": (
-                    statistics.median(returns) if returns else None
+                "mean_net_return_delta_pct": (
+                    signal_mean - baseline_mean
+                    if signal_mean is not None and baseline_mean is not None
+                    else None
                 ),
             }
+            horizons[horizon] = signal_summary
+            repeated_sample_horizons[horizon] = _performance_summary(
+                [row for row, _ in matching],
+                horizon,
+                direction=direction,
+                independent=False,
+            )
         by_signal[signal_type] = {
             "direction": direction,
             "evaluation_samples_with_signal": len(matching),
             "unique_mints_with_signal": len({
                 row["mint"] for row, _ in matching
+                if isinstance(row.get("mint"), str)
+            }),
+            "independent_first_sample_mints_with_signal": len({
+                row["mint"] for row in independent_matching
             }),
             "horizons": horizons,
+            "descriptive_repeated_sample_horizons": repeated_sample_horizons,
         }
     return by_signal
-
 
 def _atomic_write(path, report):
     output = Path(path)
