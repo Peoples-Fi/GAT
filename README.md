@@ -32,7 +32,7 @@ Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidenci
 
 GAT incluye un paquete local de prompts en [agents/llm/prompts](agents/llm/prompts/README.md), adaptado al contexto Solana a partir de los materiales públicos de [GrokBots.trade](https://grokbots.trade/) y [AI Trading Desk](https://github.com/blsssdsavip/ai-trading-desk).
 
-Incluye instrucciones para descubrimiento de memecoins, wallet intelligence, seguridad multicapa, análisis de mercado, control de riesgo, laboratorio de estrategias, revisión PAPER/BI y rutinas de informes. Grok Scout y Grok Director ya consumen los módulos correspondientes. Los informes de mañana, post-mortem y revisión semanal son plantillas; no son tareas programadas.
+Incluye instrucciones para descubrimiento de memecoins, inteligencia social/narrativas, métricas de launchpads y pools, historial forense de creadores, wallet intelligence, seguridad multicapa, análisis de mercado, control de riesgo, laboratorio de estrategias, revisión PAPER/BI y rutinas de informes. Grok Scout consume descubrimiento, señales sociales y análisis de launchpads; Grok Director consume además forense de creadores y wallet intelligence. Los módulos describen cómo analizar datos cuando existen; no implican que todos los proveedores o launchpads estén conectados. Los informes de mañana, post-mortem y revisión semanal son plantillas; no son tareas programadas.
 
 El contenido escrito original de AI Trading Desk está publicado bajo CC BY 4.0. GAT atribuye la fuente y documenta las adaptaciones en el README del paquete. Los prompts no conceden permisos, no ejecutan operaciones y no sustituyen controles deterministas.
 
