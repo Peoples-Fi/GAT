@@ -87,59 +87,16 @@ RELEASE_PATH="$RELEASE_BASE/$RELEASE_ID"
 mkdir -p "$RELEASE_BASE"
 [[ -d "$RELEASE_BASE" && -w "$RELEASE_BASE" ]] || fail "No se puede escribir en $RELEASE_BASE."
 
-printf '\n========== VALIDAR CREDENCIALES PRIVADAS ==========\n'
-python3.12 - "$ENV_SOURCE" "$EXPECTED_HELIUS_KEY_FINGERPRINT" <<'PY'
-import hashlib
-import re
-import sys
-from urllib.parse import parse_qs, urlsplit
-
-path, expected_fingerprint = sys.argv[1:]
-values = {}
-for raw_line in open(path, encoding="utf-8"):
-    line = raw_line.strip()
-    if not line or line.startswith("#"):
-        continue
-    match = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
-    if not match:
-        continue
-    name, value = match.groups()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1]
-    values.setdefault(name, []).append(value)
-
-def one(name):
-    items = values.get(name, [])
-    if len(items) != 1:
-        raise SystemExit(f"{name}: falta o está duplicada.")
-    return items[0]
-
-key = one("HELIUS_API_KEY").strip()
-rpc_url = one("SOLANA_RPC_URL").strip()
-xai_key = one("XAI_API_KEY").strip()
-fingerprint = hashlib.sha256(key.encode()).hexdigest()[:12]
-if not key or fingerprint != expected_fingerprint:
-    raise SystemExit("HELIUS_KEY_FINGERPRINT: MISMATCH")
-parsed = urlsplit(rpc_url)
-if parsed.scheme != "https" or parsed.hostname != "mainnet.global.z2.helius-rpc.com":
-    raise SystemExit("RPC_ENDPOINT: no corresponde al host HTTPS Z2 esperado.")
-if parsed.username or parsed.password or parsed.fragment:
-    raise SystemExit("RPC_ENDPOINT: URL contiene componentes no permitidos.")
-query_keys = parse_qs(parsed.query, keep_blank_values=True).get("api-key", [])
-if query_keys and (len(query_keys) != 1 or query_keys[0] != key):
-    raise SystemExit("RPC_API_KEY_MATCH: NO")
-if not xai_key:
-    raise SystemExit("XAI_API_KEY: MISSING")
-print("HELIUS_KEY_FINGERPRINT: MATCH")
-print("RPC_ENDPOINT: HTTPS Z2")
-print("RPC_API_KEY_MATCH: YES")
-print("XAI_API_KEY: PRESENT (hidden)")
-PY
-
 printf '\n========== EXTRAER RELEASE AISLADO ==========\n'
 STAGING="$(mktemp -d "$RELEASE_BASE/.staging-$RELEASE_ID.XXXXXX")"
+RELEASE_CREATED=0
 cleanup() {
-    [[ -n "${STAGING:-}" && -d "$STAGING" ]] && rm -rf -- "$STAGING"
+    if [[ -n "${STAGING:-}" && -d "$STAGING" ]]; then
+        rm -rf -- "$STAGING"
+    fi
+    if [[ "$RELEASE_CREATED" == "1" && -d "$RELEASE_PATH" ]]; then
+        rm -rf -- "$RELEASE_PATH"
+    fi
 }
 trap cleanup EXIT
 unzip -q "$ZIP_PATH" -d "$STAGING"
@@ -147,7 +104,7 @@ unzip -q "$ZIP_PATH" -d "$STAGING"
 mv -- "$STAGING/$RELEASE_ROOT" "$RELEASE_PATH"
 rmdir -- "$STAGING"
 STAGING=""
-trap - EXIT
+RELEASE_CREATED=1
 
 install -m 600 -- "$ENV_SOURCE" "$RELEASE_PATH/.env"
 mkdir -p "$RELEASE_PATH/data"
@@ -162,6 +119,51 @@ python -m pip install --upgrade pip
 python -m pip install --no-input -r requirements.txt
 python -m pip check
 python -m compileall -q agents config main.py ops
+
+printf '\n========== VALIDAR .ENV CON PYTHON-DOTENV ==========\n'
+python - <<'PY'
+import hashlib
+from urllib.parse import parse_qs, urlsplit
+
+from dotenv import dotenv_values, load_dotenv
+
+# Validate the copied file itself, not inherited shell variables.
+values = dotenv_values(".env")
+for name in ("HELIUS_API_KEY", "SOLANA_RPC_URL", "XAI_API_KEY"):
+    if not isinstance(values.get(name), str) or not values[name].strip():
+        raise SystemExit(f"{name}: MISSING_OR_EMPTY")
+
+load_dotenv(".env", override=True)
+from config import settings
+
+key = settings.HELIUS_API_KEY
+url = settings.SOLANA_RPC_URL
+if hashlib.sha256(key.encode()).hexdigest()[:12] != "39e57aa038b5":
+    raise SystemExit("HELIUS_KEY_FINGERPRINT: MISMATCH")
+
+parsed = urlsplit(url)
+if (
+    parsed.scheme != "https"
+    or parsed.hostname != "mainnet.global.z2.helius-rpc.com"
+    or parsed.username
+    or parsed.password
+    or parsed.fragment
+):
+    raise SystemExit("RPC_ENDPOINT: INVALID_Z2_HTTPS_ENDPOINT")
+
+query_keys = parse_qs(parsed.query, keep_blank_values=True).get("api-key", [])
+if query_keys != [key]:
+    raise SystemExit("RPC_API_KEY_MATCH: NO")
+
+if not settings.XAI_API_KEY:
+    raise SystemExit("XAI_API_KEY: MISSING")
+
+print("DOTENV_PARSER: python-dotenv")
+print("HELIUS_KEY_FINGERPRINT: MATCH")
+print("RPC_ENDPOINT: HTTPS Z2")
+print("RPC_API_KEY_MATCH: YES")
+print("XAI_API_KEY: PRESENT (hidden)")
+PY
 
 printf '\n========== PRUEBAS COMPLETAS EN ORACLE ==========\n'
 export LIVE_TRADING_ENABLED=false
@@ -185,6 +187,10 @@ BACKUP_FILE="$BACKUP_DIR/gat-data-before-$RELEASE_ID-$(date -u +%Y%m%dT%H%M%SZ).
 tar -czf "$BACKUP_FILE" -C "$(dirname "$DATA_SOURCE")" "$(basename "$DATA_SOURCE")"
 chmod 600 "$BACKUP_FILE"
 printf 'DATA_BACKUP: %s\n' "$BACKUP_FILE"
+RELEASE_CREATED=0
+rm -rf -- "$STAGING"
+STAGING=""
+trap - EXIT
 
 printf '\n========== COPIAR DATOS A NUEVO RELEASE ==========\n'
 cp -a "$DATA_SOURCE"/. "$RELEASE_PATH/data"/
