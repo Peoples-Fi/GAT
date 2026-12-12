@@ -19,6 +19,11 @@ BASELINE_POLICY = {
     "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
     "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
     "max_open_positions": settings.MAX_OPEN_POSITIONS,
+    "max_top_holder_pct": settings.MAX_TOP_HOLDER_PCT,
+    "max_top10_holders_pct": settings.MAX_TOP10_HOLDERS_PCT,
+    "critical_top10_pct": settings.CRITICAL_TOP10_PCT,
+    "min_lp_locked_pct": settings.MIN_LP_LOCKED_PCT,
+    "min_meaningful_pool_usd": settings.MIN_MEANINGFUL_POOL_USD,
 }
 
 
