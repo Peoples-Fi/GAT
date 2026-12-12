@@ -1,6 +1,7 @@
 """Versioned adaptive strategy policy; never executes trades."""
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -264,6 +265,58 @@ def activate_policy(path, proposal_id, validation):
     comparison_id = validation.get("comparison_id")
     if not isinstance(comparison_id, str) or not comparison_id.strip():
         raise ValueError("Falta identificador de comparación.")
+
+    # Activation requires three independently generated, hash-verified
+    # validation artifacts. A model assertion or bare passed=True is not proof.
+    required_gates = {"BACKTEST", "SHADOW", "PAPER_COMPARISON"}
+    artifacts = validation.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("Faltan artefactos verificables de validación.")
+
+    verified_gates = set()
+    root = Path(path).resolve().parent
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            raise ValueError("Referencia de artefacto inválida.")
+        gate = artifact.get("gate")
+        filename = artifact.get("file")
+        expected_hash = artifact.get("sha256")
+        if gate not in required_gates or gate in verified_gates:
+            raise ValueError("Gate de validación ausente, duplicado o no permitido.")
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or Path(filename).name != filename
+        ):
+            raise ValueError("Nombre de artefacto inválido.")
+        if (
+            not isinstance(expected_hash, str)
+            or len(expected_hash) != 64
+            or any(char not in "0123456789abcdef" for char in expected_hash)
+        ):
+            raise ValueError("SHA-256 de artefacto inválido.")
+
+        artifact_path = root / filename
+        if artifact_path.is_symlink() or not artifact_path.is_file():
+            raise ValueError("Artefacto de validación inexistente o no seguro.")
+        raw = artifact_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise ValueError("El hash del artefacto de validación no coincide.")
+        try:
+            report = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("Artefacto de validación no es JSON válido.") from None
+        if (
+            not isinstance(report, dict)
+            or report.get("gate") != gate
+            or report.get("comparison_id") != comparison_id.strip()
+            or report.get("passed") is not True
+        ):
+            raise ValueError("El contenido del artefacto no acredita el gate.")
+        verified_gates.add(gate)
+
+    if verified_gates != required_gates:
+        raise ValueError("Se requieren BACKTEST, SHADOW y PAPER_COMPARISON verificados.")
 
     new_version = document["active_version"] + 1
     document["active_version"] = new_version
