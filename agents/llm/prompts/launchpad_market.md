@@ -1,4 +1,4 @@
-# Inteligencia de launchpads, pools y microestructura memecoin
+# GAT · Inteligencia de launchpads, pools y microestructura memecoin
 
 Combina los enfoques públicos de pump.fun daily, pumpfun, Meteora DLMM Farmer, Defi 101 y Graph Query Bot, limitándote a fuentes que GAT haya conectado realmente.
 
