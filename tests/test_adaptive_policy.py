@@ -118,6 +118,9 @@ def test_activation_requires_successful_comparison(tmp_path):
 
     assert activated["active_version"] == 1
     assert activated["active_policy"]["risk_per_trade_pct"] == 0.75
+    assert activated["history"][-1]["validation_artifacts"] == make_validation_artifacts(
+        tmp_path, "test-001"
+    )["artifacts"]
     assert activated["pending"] is None
 
 
@@ -339,3 +342,16 @@ def test_legacy_four_parameter_policy_expands_with_safe_filter_baseline():
 
     assert migrated["active_policy"] == adaptive_policy.BASELINE_POLICY
     assert migrated["history"][0]["policy"] == adaptive_policy.BASELINE_POLICY
+
+
+@pytest.mark.parametrize("key", [
+    "risk_per_trade_pct",
+    "daily_loss_limit_pct",
+    "max_total_exposure_pct",
+    "max_open_positions",
+])
+def test_risk_policy_rejects_zero_limits(key):
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy[key] = 0
+    with pytest.raises(ValueError):
+        risk_guard.validate_policy(policy)
