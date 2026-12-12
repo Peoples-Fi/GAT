@@ -869,14 +869,18 @@ def generate_wallet_signal_report(
     ]
     results = [*history_records, *unkeyed_results]
 
+    first_sample_rows = _first_sample_per_mint(results)
+    no_signal_rows = [
+        row for row in first_sample_rows if not row.get("signals")
+    ]
     baseline_rows = [
-        row for row in results
+        row for row in first_sample_rows
         if any(
-            outcome.get("status") == "SIMULATED"
+            isinstance(outcome, dict)
+            and outcome.get("status") == "SIMULATED"
             for outcome in row.get("outcomes", {}).values()
         )
     ]
-    no_signal_rows = [row for row in results if not row.get("signals")]
     report = {
         "schema_version": 1,
         "generated_at": generated_at,
@@ -906,24 +910,51 @@ def generate_wallet_signal_report(
                 "Bullish-candidate signal followed by net return <= 0 after "
                 "both-side commission and slippage."
             ),
+            "independent_sample_unit": (
+                "earliest wallet collection per unique mint; repeated "
+                "collections are reported separately as correlated samples"
+            ),
+            "favorable_rate_confidence_interval": "95% Wilson score interval",
+            "minimum_independent_mints_for_exploratory": (
+                MIN_INDEPENDENT_MINTS_EXPLORATORY
+            ),
+            "minimum_independent_mints_for_manual_review": (
+                MIN_INDEPENDENT_MINTS_MANUAL_REVIEW
+            ),
+            "sample_thresholds_are_advisory": True,
         },
         "summary": {
-            "tokens_total": len(results),
-            "unique_mints": len({row["mint"] for row in results}),
+            "evaluation_samples_total": len(results),
+            "independent_first_sample_mints": len(first_sample_rows),
+            "unique_mints_across_all_samples": len({
+                row["mint"] for row in results
+            }),
             "latest_wallet_report_tokens": len(current_results),
-            "tokens_with_signals": sum(bool(row["signals"]) for row in results),
-            "tokens_without_signals": len(no_signal_rows),
-            "tokens_with_market_anchor": sum(
-                row.get("market_anchor", {}).get("status") == "AVAILABLE"
-                for row in results
+            "first_sample_mints_with_signals": sum(
+                bool(row.get("signals")) for row in first_sample_rows
             ),
-            "tokens_with_any_evaluated_horizon": len(baseline_rows),
-            "baseline_all_tokens": _aggregate_outcomes(results),
+            "first_sample_mints_without_signals": len(no_signal_rows),
+            "first_sample_mints_with_market_anchor": sum(
+                row.get("market_anchor", {}).get("status") == "AVAILABLE"
+                for row in first_sample_rows
+            ),
+            "first_sample_mints_with_any_evaluated_horizon": len(baseline_rows),
+            "baseline_all_tokens": _aggregate_outcomes(first_sample_rows),
             "no_signal_baseline": _aggregate_outcomes(no_signal_rows),
+            "descriptive_repeated_sample_outcomes": _aggregate_outcomes(
+                results,
+                independent=False,
+            ),
         },
-        "by_signal": _signal_aggregates(results),
+        "by_signal": _signal_aggregates(
+            results,
+            first_sample_rows,
+            no_signal_rows,
+        ),
         "limitations": [
-            "Signal evaluations are persisted as one record per mint and wallet collection timestamp; repeated observations for one mint are correlated samples, not independent tokens.",
+            "Signal evaluations are persisted as one record per mint and wallet collection timestamp. Statistical cohort metrics use only the earliest sample per mint; later samples are descriptive and correlated.",
+            "A 30-mint exploratory threshold and 100-mint manual-review threshold are internal triage heuristics, not proof of predictive validity or authorization to trade.",
+            "Wilson intervals quantify uncertainty in observed favorable rates; they do not correct selection bias, overlapping market regimes, or signal confounding.",
             "Signal history is capped at 10,000 records; oldest records are dropped when the cap is reached.",
             "Signal availability is the wallet collection timestamp. Earlier on-chain block times are evidence attributes, not information-availability timestamps.",
             "Positive token-balance deltas can be transfers, not DEX buys.",
