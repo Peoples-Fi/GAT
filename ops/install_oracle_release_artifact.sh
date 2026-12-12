@@ -40,8 +40,12 @@ try:
             if not isinstance(raw, str) or "\\" in raw:
                 raise ValueError("ruta de archivo inválida")
             normalized = raw.removeprefix("./")
+            if normalized in ("", "."):
+                if member.isdir():
+                    continue
+                raise ValueError("entrada raíz no válida en el archivo")
             path = PurePosixPath(normalized)
-            if path.is_absolute() or not normalized or ".." in path.parts:
+            if path.is_absolute() or ".." in path.parts:
                 raise ValueError("ruta insegura en el archivo")
             if normalized in seen:
                 raise ValueError("ruta duplicada en el archivo")
