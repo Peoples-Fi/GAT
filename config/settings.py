@@ -2,6 +2,7 @@ import math
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from urllib.parse import urlencode
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,7 +15,26 @@ load_dotenv(ROOT / ".env")
 # SOLANA RPC
 # ============================================================
 
-SOLANA_RPC_URL = os.getenv("SOLANA_RPC_URL", "").strip()
+def _build_solana_rpc_url(helius_api_key, fallback_url):
+    """Prefer the Helius API key without exposing it in tracked source."""
+    api_key = (
+        helius_api_key.strip()
+        if isinstance(helius_api_key, str)
+        else ""
+    )
+    if api_key:
+        return (
+            "https://mainnet.helius-rpc.com/?"
+            + urlencode({"api-key": api_key})
+        )
+    return fallback_url.strip() if isinstance(fallback_url, str) else ""
+
+
+HELIUS_API_KEY = os.getenv("HELIUS_API_KEY", "").strip()
+SOLANA_RPC_URL = _build_solana_rpc_url(
+    HELIUS_API_KEY,
+    os.getenv("SOLANA_RPC_URL", ""),
+)
 SOLANA_WS_URL = os.getenv("SOLANA_WS_URL", "").strip()
 
 
