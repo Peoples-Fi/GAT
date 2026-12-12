@@ -792,6 +792,10 @@ def test_run_service_wallet_worker_is_non_blocking(monkeypatch):
     monkeypatch.setattr(main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid")
     monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
     monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", True)
+    monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED", True)
+    monkeypatch.setattr(main, "build_preflight_report", lambda: {
+        "activation_allowed": True, "activation_blocker": None,
+    })
     monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", False)
     monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(main.wallet_intelligence, "collect_pending_wallet_intelligence", collect)
@@ -825,4 +829,35 @@ def test_run_service_does_not_start_wallet_worker_when_disabled(monkeypatch):
     monkeypatch.setattr(main, "main", lambda listener_tokens=None: None)
 
     assert asyncio.run(main.run_service(cycle_interval_seconds=0.001, max_cycles=2)) == 2
+    assert calls == []
+
+
+
+def test_run_service_blocks_wallet_worker_when_quota_is_not_confirmed(
+    monkeypatch,
+):
+    import asyncio
+
+    calls = []
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", False)
+    monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", True)
+    monkeypatch.setattr(
+        main.settings, "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED", False
+    )
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", False)
+    monkeypatch.setattr(main, "build_preflight_report", lambda: {
+        "activation_allowed": False,
+        "activation_blocker": "HELIUS_QUOTA_NOT_CONFIRMED",
+    })
+    monkeypatch.setattr(
+        main.wallet_intelligence, "collect_pending_wallet_intelligence",
+        lambda: calls.append(True),
+    )
+    monkeypatch.setattr(main, "main", lambda listener_tokens=None: None)
+
+    result = asyncio.run(
+        main.run_service(cycle_interval_seconds=0.001, max_cycles=2)
+    )
+
+    assert result == 2
     assert calls == []
