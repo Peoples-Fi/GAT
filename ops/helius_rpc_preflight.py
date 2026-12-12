@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import requests
 
 from agents.solana_rpc import (
+    HeliusMonthlyBudgetError,
     _is_helius_rpc_url,
     get_helius_monthly_budget,
     request_with_shared_limit,
@@ -76,6 +77,12 @@ def check_network() -> dict:
             module="helius_preflight",
             min_interval_seconds=settings.RPC_MIN_INTERVAL_SECONDS,
         )
+    except HeliusMonthlyBudgetError:
+        return {
+            "status": "BLOCKED_MONTHLY_BUDGET",
+            "method": "getHealth",
+            "network_requests_made": 0,
+        }
     except Exception:
         return {
             "status": "REQUEST_FAILED",
