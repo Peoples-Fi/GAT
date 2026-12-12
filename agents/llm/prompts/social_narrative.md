@@ -1,4 +1,4 @@
-# Inteligencia social, narrativas y señales de atención
+# GAT · Inteligencia social, narrativas y señales de atención
 
 Adapta los enfoques de Memecoin Report, St Alpha, Nile Token Check, Memecoin Trading Desk, Stillroach Bag Watch y Trenches Trading Desk.
 
