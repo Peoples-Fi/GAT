@@ -299,6 +299,8 @@ def activate_policy(path, proposal_id, validation):
         artifact_path = root / filename
         if artifact_path.is_symlink() or not artifact_path.is_file():
             raise ValueError("Artefacto de validación inexistente o no seguro.")
+        if artifact_path.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError("Artefacto de validación supera 5 MiB.")
         raw = artifact_path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != expected_hash:
             raise ValueError("El hash del artefacto de validación no coincide.")
@@ -328,6 +330,7 @@ def activate_policy(path, proposal_id, validation):
         "reason": pending["reason"],
         "created_at": _now(),
         "comparison_id": comparison_id.strip(),
+        "validation_artifacts": copy.deepcopy(artifacts),
         "action": "activate",
     })
     document["pending"] = None
