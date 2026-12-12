@@ -408,3 +408,127 @@ def test_wallet_signal_bi_rejects_invalid_wallet_report_schema(tmp_path):
     paths[0].write_text(json.dumps({"schema_version": 2, "tokens": []}))
     with pytest.raises(ValueError, match="schema is invalid"):
         _generate(paths)
+
+
+def _sample(mint, collected_at, return_pct, signal=True):
+    return {
+        "mint": mint,
+        "wallet_collection_at": collected_at,
+        "signals": (
+            [{"type": "EARLY_TOKEN_BALANCE_INCREASE"}]
+            if signal else []
+        ),
+        "outcomes": {
+            "5m": {
+                "status": "SIMULATED",
+                "net_return_pct": return_pct,
+            },
+        },
+    }
+
+
+def test_first_sample_per_mint_excludes_correlated_repeated_collections():
+    rows = [
+        _sample("MINT_A", _stamp(20), -2.0),
+        _sample("MINT_B", _stamp(5), 1.0, signal=False),
+        _sample("MINT_A", _stamp(5), 3.0),
+    ]
+
+    selected = bi_wallet_intelligence._first_sample_per_mint(rows)
+
+    assert len(selected) == 2
+    assert {
+        item["mint"]: item["outcomes"]["5m"]["net_return_pct"]
+        for item in selected
+    } == {
+        "MINT_A": 3.0,
+        "MINT_B": 1.0,
+    }
+
+
+def test_wilson_interval_and_independent_sample_thresholds():
+    interval = bi_wallet_intelligence._wilson_interval_pct(50, 100)
+    assert interval[0] == pytest.approx(40.4, abs=0.1)
+    assert interval[1] == pytest.approx(59.6, abs=0.1)
+
+    for count, expected in (
+        (29, "INSUFFICIENT_INDEPENDENT_MINTS"),
+        (30, "EXPLORATORY_ONLY"),
+        (100, "MINIMUM_COUNT_FOR_MANUAL_REVIEW_REACHED"),
+    ):
+        rows = [
+            _sample(f"MINT_{index}", _stamp(index), 1.0)
+            for index in range(count)
+        ]
+        summary = bi_wallet_intelligence._performance_summary(
+            rows, "5m", direction="BULLISH_CANDIDATE"
+        )
+        assert summary["evaluated"] == count
+        assert summary["unique_mints_evaluated"] == count
+        assert summary["sample_status"] == expected
+        assert summary["favorable_rate_wilson_95_ci_pct"] is not None
+        assert summary["false_positive_wilson_95_ci_pct"] is not None
+
+
+def test_signal_metrics_use_first_mint_sample_and_compare_no_signal_baseline():
+    rows = [
+        _sample("MINT_A", _stamp(5), 2.0),
+        _sample("MINT_A", _stamp(20), -3.0),
+        _sample("MINT_B", _stamp(5), -1.0, signal=False),
+    ]
+    first_samples = bi_wallet_intelligence._first_sample_per_mint(rows)
+    no_signal = [
+        item for item in first_samples if not item["signals"]
+    ]
+
+    result = bi_wallet_intelligence._signal_aggregates(
+        rows,
+        first_samples,
+        no_signal,
+    )
+    signal = result["EARLY_TOKEN_BALANCE_INCREASE"]
+
+    assert signal["evaluation_samples_with_signal"] == 2
+    assert signal["unique_mints_with_signal"] == 1
+    assert signal["independent_first_sample_mints_with_signal"] == 1
+
+    independent = signal["horizons"]["5m"]
+    assert independent["evaluated"] == 1
+    assert independent["favorable_after_costs"] == 1
+    assert independent["false_positives"] == 0
+    assert independent["comparison_vs_no_signal_first_sample"][
+        "baseline_evaluated"
+    ] == 1
+    assert independent["comparison_vs_no_signal_first_sample"][
+        "favorable_rate_delta_percentage_points"
+    ] == 100.0
+
+    repeated = signal["descriptive_repeated_sample_horizons"]["5m"]
+    assert repeated["evaluated"] == 2
+    assert repeated["unique_mints_evaluated"] == 1
+    assert repeated["sample_status"] == (
+        "DESCRIPTIVE_ONLY_NOT_INDEPENDENT"
+    )
+    assert "favorable_rate_wilson_95_ci_pct" not in repeated
+
+
+def test_report_exposes_independent_cohort_and_repeated_sample_counts(tmp_path):
+    paths = _write_inputs(tmp_path)
+    report = _generate(paths)
+
+    summary = report["summary"]
+    assert summary["evaluation_samples_total"] == 1
+    assert summary["independent_first_sample_mints"] == 1
+    assert summary["first_sample_mints_with_signals"] == 1
+    assert summary["baseline_all_tokens"]["5m"]["sample_unit"] == (
+        "UNIQUE_MINT_FIRST_WALLET_COLLECTION"
+    )
+    assert summary["descriptive_repeated_sample_outcomes"]["5m"][
+        "sample_unit"
+    ] == "REPEATED_COLLECTION_SAMPLES_CORRELATED"
+
+    signal = report["by_signal"]["EARLY_TOKEN_BALANCE_INCREASE"]
+    assert signal["independent_first_sample_mints_with_signal"] == 1
+    assert signal["horizons"]["5m"]["sample_status"] == (
+        "INSUFFICIENT_INDEPENDENT_MINTS"
+    )
