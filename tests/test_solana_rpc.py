@@ -85,6 +85,14 @@ def test_solana_rpc_is_empty_without_key_or_fallback():
     assert settings._build_solana_rpc_url("", "") == ""
 
 
+def test_wallet_intelligence_requires_separate_explicit_rpc_endpoint():
+    assert settings._wallet_intelligence_rpc_url("") == ""
+    assert settings._wallet_intelligence_rpc_url(None) == ""
+    assert settings._wallet_intelligence_rpc_url(
+        " https://mainnet.helius-rpc.com/?api-key=paid-plan-key "
+    ) == "https://mainnet.helius-rpc.com/?api-key=paid-plan-key"
+
+
 def test_lp_verifier_sanitizes_transport_exceptions_containing_api_key(
     fresh_state, monkeypatch
 ):
