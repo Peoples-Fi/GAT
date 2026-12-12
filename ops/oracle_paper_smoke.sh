@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+fail() {
+    printf 'ORACLE SMOKE REJECTED | %s\n' "$1" >&2
+    exit 1
+}
+
+case "$ROOT" in
+    /opt/gat/releases/*) ;;
+    *) fail "Ejecutar únicamente desde /opt/gat/releases/<release>; no tocar /opt/gat/app." ;;
+esac
+
+[[ "$(uname -m)" == "aarch64" ]] || fail "La arquitectura Oracle debe ser aarch64."
+[[ -f .env && ! -L .env ]] || fail "Falta .env regular en el release aislado."
+[[ "$(stat -c '%a' .env)" == "600" ]] || fail ".env debe tener permisos 600."
+[[ "$(stat -c '%U' .env)" == "$(id -un)" ]] || fail ".env debe pertenecer al usuario que ejecuta el servicio."
+
+PYTHON_BIN="${PYTHON_BIN:-python3.12}"
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || fail "No se encontró $PYTHON_BIN."
+
+"$PYTHON_BIN" - <<'PY'
+import sys
+if sys.version_info[:2] != (3, 12):
+    raise SystemExit(
+        f"Se requiere Python 3.12; encontrado: {sys.version.split()[0]}"
+    )
+print(f"PYTHON: {sys.version.split()[0]}")
+PY
+
+VENV="$ROOT/.venv"
+if [[ ! -x "$VENV/bin/python" ]]; then
+    "$PYTHON_BIN" -m venv "$VENV"
+fi
+PY="$VENV/bin/python"
+
+# Smoke aislado: PAPER sí; LIVE, Listener, Grok, BI remoto y wallet research no.
+export LIVE_TRADING_ENABLED=false
+export GAT_LIVE_TRADING_ENABLED=false
+export GAT_PAPER_TRADING_ENABLED=true
+export GAT_LISTENER_ENABLED=false
+export GAT_LLM_ENABLED=false
+export GAT_GROK_SCOUT_ENABLED=false
+export GAT_WALLET_INTELLIGENCE_ENABLED=false
+export GAT_BI_MARKET_DATA_ENABLED=false
+export GAT_BI_GMGN_ENABLED=false
+
+"$PY" -m pip install --upgrade pip
+"$PY" -m pip install -r requirements.txt
+"$PY" -m compileall -q agents config main.py ops
+"$PY" -m pytest -q
+
+"$PY" - <<'PY'
+import asyncio
+from config import settings
+from agents import executor
+from main import run_service
+
+if settings.PAPER_TRADING_ENABLED is not True:
+    raise SystemExit("PAPER_TRADING_ENABLED no quedó activo.")
+if settings.LIVE_TRADING_ENABLED is not False:
+    raise SystemExit("LIVE_TRADING_ENABLED no está desactivado.")
+if executor.LIVE_TRADING_ENABLED is not False:
+    raise SystemExit("EXECUTOR no mantiene LIVE desactivado.")
+if not settings.SOLANA_RPC_URL.startswith("https://"):
+    raise SystemExit("SOLANA_RPC_URL HTTPS no está configurado.")
+
+completed = asyncio.run(run_service(max_cycles=1))
+if completed != 1:
+    raise SystemExit(f"Se esperaba un ciclo PAPER; completados: {completed}")
+
+print("ORACLE PAPER SMOKE: PASSED")
+print("PIPELINE_CYCLES: 1")
+print("LIVE: DISABLED")
+print("PAPER: ENABLED")
+PY
