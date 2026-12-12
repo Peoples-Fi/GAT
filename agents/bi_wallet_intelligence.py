@@ -936,6 +936,7 @@ def generate_wallet_signal_report(
             "tokens_with_any_evaluated_horizon": len(baseline_rows),
             "evaluation_samples_total": len(results),
             "independent_first_sample_mints": len(first_sample_rows),
+            "unique_mints": len({row["mint"] for row in results}),
             "unique_mints_across_all_samples": len({
                 row["mint"] for row in results
             }),
