@@ -26,7 +26,7 @@ Pipeline principal:
 - **PAPER_TRADER:** motor de posiciones y fills simulados, con comisiones, slippage, stops, objetivos y registro persistente.
 - **LOGGER / BI:** conserva decisiones por ciclo y resultados para auditoría y aprendizaje.
 
-Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidencia y puede producir propuestas pendientes, pero no activa políticas ni estrategias.
+Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidencia y puede registrar propuestas pendientes de política RISK/FILTER o challengers de estrategia; no los activa. La política versionada incluye cuatro límites RISK y cinco umbrales FILTER (concentración top-1/top-10, concentración crítica, LP bloqueada y liquidez mínima). FILTER carga la versión activa en cada ciclo; RISK y PAPER utilizan la misma versión para calcular el presupuesto y los límites de simulación. Los parámetros FILTER solo pueden variar dentro de rangos locales explícitos y la concentración crítica siempre debe superar el umbral de advertencia. Una política corrupta bloquea FILTER/RISK: nunca se sustituye silenciosamente por valores por defecto.
 
 ## Prompt pack GrokBots
 
@@ -110,6 +110,6 @@ El informe Helius conserva únicamente la última observación por mint, pero BI
 
 ## Seguridad
 
-Los límites de riesgo configurados y los techos independientes de RISK prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
+Los límites duros y rangos permitidos de RISK/FILTER prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Grok puede proponer ajustes dentro de esos límites, pero una propuesta permanece PENDING hasta superar BACKTEST, SHADOW y PAPER_COMPARISON; la activación no se infiere de la confianza del modelo ni de una recomendación. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
 
 GAT es software experimental. Los backtests y la simulación no demuestran rentabilidad futura ni protección completa frente a pérdidas.
