@@ -16,6 +16,7 @@ from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
 from config import settings
+from ops.wallet_intelligence_preflight import build_preflight_report
 
 
 def main(listener_tokens=None):
@@ -375,6 +376,7 @@ async def run_service(
 
     bi_worker_task = None
     wallet_intelligence_worker_task = None
+    wallet_worker_activation_checked = False
     completed_cycles = 0
 
     async def run_wallet_intelligence_worker():
@@ -535,23 +537,44 @@ async def run_service(
                     f"interval={bi_market_data_interval_seconds:g}s"
                 )
 
-            # Wallet research is independent and cannot alter pipeline decisions.
+            # Wallet research is opt-in and fail-closed behind a local preflight.
             if (
-                wallet_intelligence_worker_task is None
+                not wallet_worker_activation_checked
                 and settings.GAT_WALLET_INTELLIGENCE_ENABLED
                 and (
                     max_cycles is None
                     or completed_cycles < max_cycles
                 )
             ):
-                wallet_intelligence_worker_task = asyncio.create_task(
-                    run_wallet_intelligence_worker(),
-                    name="gat-wallet-intelligence-worker",
-                )
-                print(
-                    "[WALLET] Background worker started: "
-                    f"interval={wallet_intelligence_interval_seconds:g}s"
-                )
+                wallet_worker_activation_checked = True
+                try:
+                    wallet_preflight = build_preflight_report()
+                except Exception as exc:
+                    wallet_preflight = {
+                        "activation_allowed": False,
+                        "activation_blocker": (
+                            f"PREFLIGHT_ERROR_{type(exc).__name__}"
+                        ),
+                    }
+
+                if wallet_preflight.get("activation_allowed") is True:
+                    wallet_intelligence_worker_task = asyncio.create_task(
+                        run_wallet_intelligence_worker(),
+                        name="gat-wallet-intelligence-worker",
+                    )
+                    print(
+                        "[WALLET] Background worker started: "
+                        f"interval={wallet_intelligence_interval_seconds:g}s"
+                    )
+                else:
+                    blocker = (
+                        wallet_preflight.get("activation_blocker")
+                        or "CONFIGURATION_INVALID"
+                    )
+                    print(
+                        "[WALLET] Background worker blocked: "
+                        f"activation_blocker={blocker}"
+                    )
 
             if (
                 max_cycles is not None
