@@ -14,7 +14,12 @@ from pathlib import Path
 from ops import paper_session
 
 
-LOG_FILE = Path("/var/log/gat/paper-7day.log")
+LOG_FILE = Path(
+    os.getenv(
+        "GAT_PAPER_SERVICE_LOG_FILE",
+        "/var/log/gat/paper-7day.log",
+    )
+)
 DURATION_SECONDS = paper_session.DURATION_SECONDS
 CHECKPOINT_INTERVAL_SECONDS = 15.0
 SHUTDOWN_TIMEOUT_SECONDS = 25 * 60
