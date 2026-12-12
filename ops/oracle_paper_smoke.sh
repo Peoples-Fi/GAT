@@ -79,8 +79,21 @@ completed = asyncio.run(run_service(max_cycles=1))
 if completed != 1:
     raise SystemExit(f"Se esperaba un ciclo PAPER; completados: {completed}")
 
+from pathlib import Path
+from ops import paper_session
+
+progress_path = Path(paper_session.PROGRESS_FILE)
+if progress_path.exists():
+    paper_session.load_progress(progress_path)
+else:
+    paper_session.save_progress(
+        paper_session.create_progress(), progress_path
+    )
+
 print("ORACLE PAPER SMOKE: PASSED")
 print("PIPELINE_CYCLES: 1")
+print("PAPER_SESSION: READY_FOR_168H")
 print("LIVE: DISABLED")
 print("PAPER: ENABLED")
 PY
+"$PY" -m ops.paper_preflight
