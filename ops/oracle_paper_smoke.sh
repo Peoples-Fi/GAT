@@ -37,7 +37,6 @@ if [[ ! -x "$VENV/bin/python" ]]; then
     "$PYTHON_BIN" -m venv "$VENV"
 fi
 PY="$VENV/bin/python"
-[[ ! -L "$PY" ]] || fail "El intérprete del entorno virtual no puede ser enlace simbólico."
 
 # Smoke aislado: PAPER sí; LIVE, Listener, Grok, BI remoto y wallet research no.
 export LIVE_TRADING_ENABLED=false
