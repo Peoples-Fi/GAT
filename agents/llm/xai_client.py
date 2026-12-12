@@ -654,8 +654,22 @@ class XAIResponsesClient:
             raise XAIAPIError("xAI informó un error en la respuesta.")
 
         if data.get("status") != "completed":
+            incomplete_details = data.get("incomplete_details")
+            incomplete_reason = (
+                incomplete_details.get("reason")
+                if isinstance(incomplete_details, dict)
+                else "NOT_PROVIDED"
+            )
+            usage = data.get("usage")
+            output_tokens = (
+                usage.get("output_tokens")
+                if isinstance(usage, dict)
+                else None
+            )
             raise XAIResponseError(
-                f"Respuesta xAI no completada: {data.get('status')!r}."
+                f"Respuesta xAI no completada: {data.get('status')!r}; "
+                f"motivo={incomplete_reason!r}; "
+                f"output_tokens={output_tokens!r}."
             )
 
         response_id = data.get("id")
