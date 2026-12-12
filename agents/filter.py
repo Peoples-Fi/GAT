@@ -8079,6 +8079,17 @@ def main():
             settings.ADAPTIVE_POLICY_FILE
         )
         active_policy = policy_document["active_policy"]
+        active_policy_version = policy_document["active_version"]
+        filter_policy_snapshot = {
+            key: active_policy[key]
+            for key in (
+                "max_top_holder_pct",
+                "max_top10_holders_pct",
+                "critical_top10_pct",
+                "min_lp_locked_pct",
+                "min_meaningful_pool_usd",
+            )
+        }
         global MAX_TOP_HOLDER_PCT
         global MAX_TOP10_HOLDERS_PCT
         global CRITICAL_TOP10_PCT
@@ -8208,6 +8219,8 @@ def main():
             result,
             candidate,
         )
+        result["filter_policy_version"] = active_policy_version
+        result["filter_policy_snapshot"] = dict(filter_policy_snapshot)
         results.append(result)
 
         print(f"Status: {result['status']}")
