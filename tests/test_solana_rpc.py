@@ -8,6 +8,7 @@ import pytest
 
 from agents import solana_rpc
 from agents import lp_verifier
+from agents import filter as filter_agent
 from config import settings
 
 
@@ -276,6 +277,45 @@ def test_helius_monthly_budget_serializes_processes(tmp_path):
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["credits_reserved"] == 30
     assert stored["requests_reserved"] == 3
+
+
+def test_filter_fails_closed_when_helius_monthly_budget_is_exhausted(
+    monkeypatch, tmp_path
+):
+    budget_path = tmp_path / "helius_budget.json"
+    now = datetime.now(timezone.utc)
+    period_start = solana_rpc._current_helius_period_start(now).isoformat()
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 1)
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE", budget_path)
+    monkeypatch.setattr(
+        filter_agent,
+        "SOLANA_RPC",
+        "https://mainnet.helius-rpc.com/?api-key=redacted",
+    )
+    monkeypatch.setattr(filter_agent, "_rpc_http_requests", 0)
+    monkeypatch.setattr(filter_agent, "_rpc_budget_exhausted", False)
+    monkeypatch.setattr(filter_agent, "_last_rpc_errors", {})
+
+    budget_path.write_text(json.dumps({
+        "schema_version": 1,
+        "period_start": period_start,
+        "credits_reserved": 1,
+        "requests_reserved": 1,
+        "credits_by_method": {"getAccountInfo": 1},
+        "requests_by_module": {"filter": 1},
+    }), encoding="utf-8")
+
+    def forbidden_request(*args, **kwargs):
+        raise AssertionError("no HTTP request should be sent after budget exhaustion")
+
+    monkeypatch.setattr(filter_agent.requests, "request", forbidden_request)
+
+    result = filter_agent.rpc_call("getAccountInfo", ["address"])
+
+    assert result is None
+    assert "Helius monthly credit budget blocked" in (
+        filter_agent._last_rpc_errors["getAccountInfo"]
+    )
 
 
 def test_helius_preflight_reports_safe_configuration_without_network(
