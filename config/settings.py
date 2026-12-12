@@ -2,7 +2,7 @@ import math
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,18 +16,74 @@ load_dotenv(ROOT / ".env")
 # ============================================================
 
 def _build_solana_rpc_url(helius_api_key, fallback_url):
-    """Prefer the Helius API key without exposing it in tracked source."""
+    """Build a Helius URL, preserving an explicitly configured Helius host."""
     api_key = (
         helius_api_key.strip()
         if isinstance(helius_api_key, str)
         else ""
     )
+    configured_url = (
+        fallback_url.strip()
+        if isinstance(fallback_url, str)
+        else ""
+    )
+
     if api_key:
+        if configured_url:
+            try:
+                parsed = urlsplit(configured_url)
+                hostname = (parsed.hostname or "").lower()
+                is_helius_host = (
+                    hostname == "helius-rpc.com"
+                    or hostname.endswith(".helius-rpc.com")
+                )
+                has_unsafe_authority = (
+                    parsed.username is not None
+                    or parsed.password is not None
+                    or parsed.port is not None
+                    or bool(parsed.fragment)
+                )
+            except ValueError:
+                raise ValueError(
+                    "SOLANA_RPC_URL de Helius contiene una URL inválida."
+                ) from None
+
+            if is_helius_host:
+                if parsed.scheme != "https" or has_unsafe_authority:
+                    raise ValueError(
+                        "SOLANA_RPC_URL de Helius debe usar HTTPS "
+                        "sin credenciales, puerto ni fragmento."
+                    )
+
+                query = parse_qsl(parsed.query, keep_blank_values=True)
+                configured_keys = [
+                    value for key, value in query if key == "api-key"
+                ]
+                if len(configured_keys) > 1:
+                    raise ValueError(
+                        "SOLANA_RPC_URL contiene parámetros api-key duplicados."
+                    )
+                if configured_keys and configured_keys[0] != api_key:
+                    raise ValueError(
+                        "HELIUS_API_KEY no coincide con la clave de SOLANA_RPC_URL."
+                    )
+                if not configured_keys:
+                    query.append(("api-key", api_key))
+
+                return urlunsplit((
+                    "https",
+                    parsed.netloc,
+                    parsed.path or "/",
+                    urlencode(query),
+                    "",
+                ))
+
         return (
             "https://mainnet.helius-rpc.com/?"
             + urlencode({"api-key": api_key})
         )
-    return fallback_url.strip() if isinstance(fallback_url, str) else ""
+
+    return configured_url
 
 
 HELIUS_API_KEY = os.getenv("HELIUS_API_KEY", "").strip()
