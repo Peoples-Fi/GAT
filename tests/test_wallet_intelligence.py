@@ -135,6 +135,70 @@ def test_collection_is_blocked_without_manual_quota_confirmation(
     assert not (tmp_path / "budget.json").exists()
 
 
+@pytest.mark.parametrize(
+    "stored_date",
+    ["2026-12-12", "not-a-date", "20261211"],
+)
+def test_reserve_rejects_future_or_noncanonical_budget_dates_without_reset(
+    tmp_path, stored_date
+):
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    path = tmp_path / "budget.json"
+    original = {
+        "schema_version": 1,
+        "utc_date": stored_date,
+        "credits_used": 100,
+        "requests_used": 4,
+    }
+    path.write_text(json.dumps(original), encoding="utf-8")
+    cycle = {"requests_used": 0, "credits_estimated": 0}
+
+    with pytest.raises(wallet.WalletIntelligenceError):
+        wallet._reserve(path, now, 10, cycle)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+    assert cycle == {"requests_used": 0, "credits_estimated": 0}
+
+
+def test_reserve_rejects_boolean_schema_version_without_reset(tmp_path):
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    path = tmp_path / "budget.json"
+    original = {
+        "schema_version": True,
+        "utc_date": "2026-12-11",
+        "credits_used": 0,
+        "requests_used": 0,
+    }
+    path.write_text(json.dumps(original), encoding="utf-8")
+    cycle = {"requests_used": 0, "credits_estimated": 0}
+
+    with pytest.raises(wallet.WalletIntelligenceError):
+        wallet._reserve(path, now, 10, cycle)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+    assert cycle == {"requests_used": 0, "credits_estimated": 0}
+
+
+def test_reserve_rolls_only_a_valid_previous_utc_date(tmp_path):
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    path = tmp_path / "budget.json"
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "utc_date": "2026-12-10",
+        "credits_used": 150,
+        "requests_used": 9,
+    }), encoding="utf-8")
+    cycle = {"requests_used": 0, "credits_estimated": 0}
+
+    wallet._reserve(path, now, 10, cycle)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["utc_date"] == "2026-12-11"
+    assert saved["credits_used"] == 10
+    assert saved["requests_used"] == 1
+    assert cycle == {"requests_used": 1, "credits_estimated": 10}
+
+
 def test_invalid_budget_state_fails_closed(tmp_path):
     path = tmp_path / "budget.json"
     path.write_text("{invalid", encoding="utf-8")
