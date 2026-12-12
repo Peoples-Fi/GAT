@@ -278,6 +278,102 @@ def test_helius_monthly_budget_serializes_processes(tmp_path):
     assert stored["requests_reserved"] == 3
 
 
+def test_helius_preflight_reports_safe_configuration_without_network(
+    monkeypatch, tmp_path
+):
+    from ops import helius_rpc_preflight
+
+    secret = "preflight-secret"
+    monkeypatch.setattr(settings, "HELIUS_API_KEY", secret)
+    monkeypatch.setattr(
+        settings, "SOLANA_RPC_URL",
+        f"https://mainnet.helius-rpc.com/?api-key={secret}",
+    )
+    monkeypatch.setattr(
+        settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE",
+        tmp_path / "helius_budget.json",
+    )
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 900_000)
+    monkeypatch.setattr(settings, "HELIUS_RPC_CREDIT_CYCLE_START_DAY", 1)
+
+    report = helius_rpc_preflight.build_preflight_report(
+        now=datetime(2026, 12, 12, tzinfo=timezone.utc)
+    )
+    serialized = json.dumps(report)
+
+    assert report["api_key_configured"] is True
+    assert report["endpoint_is_helius"] is True
+    assert report["endpoint_host"] == "mainnet.helius-rpc.com"
+    assert report["monthly_budget"]["credits_remaining"] == 900_000
+    assert report["network_requests_made"] == 0
+    assert report["credentials_printed"] is False
+    assert secret not in serialized
+
+
+def test_helius_preflight_network_check_uses_one_health_request(
+    monkeypatch, tmp_path
+):
+    from ops import helius_rpc_preflight
+
+    secret = "network-probe-secret"
+    monkeypatch.setattr(settings, "HELIUS_API_KEY", secret)
+    monkeypatch.setattr(
+        settings, "SOLANA_RPC_URL",
+        f"https://mainnet.helius-rpc.com/?api-key={secret}",
+    )
+    monkeypatch.setattr(
+        settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE",
+        tmp_path / "helius_budget.json",
+    )
+    captured = {}
+
+    def fake_request(callable_, url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return FakeResponse(payload={"jsonrpc": "2.0", "id": 1, "result": "ok"})
+
+    monkeypatch.setattr(
+        helius_rpc_preflight,
+        "request_with_shared_limit",
+        fake_request,
+    )
+
+    result = helius_rpc_preflight.check_network()
+
+    assert result["status"] == "OK"
+    assert result["method"] == "getHealth"
+    assert result["network_requests_made"] == 1
+    assert captured["json"]["method"] == "getHealth"
+    assert captured["module"] == "helius_preflight"
+    assert secret not in captured["url"]  # report/log output remains separate
+
+
+def test_helius_preflight_network_check_blocks_without_key(
+    monkeypatch, tmp_path
+):
+    from ops import helius_rpc_preflight
+
+    monkeypatch.setattr(settings, "HELIUS_API_KEY", "")
+    monkeypatch.setattr(settings, "SOLANA_RPC_URL", "")
+    monkeypatch.setattr(
+        settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE",
+        tmp_path / "helius_budget.json",
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("must not call the provider without a key")
+
+    monkeypatch.setattr(
+        helius_rpc_preflight,
+        "request_with_shared_limit",
+        forbidden,
+    )
+
+    result = helius_rpc_preflight.check_network()
+    assert result["status"] == "BLOCKED_CONFIGURATION"
+    assert result["network_requests_made"] == 0
+
+
 def test_helius_api_key_builds_mainnet_rpc_url_and_overrides_fallback():
     endpoint = settings._build_solana_rpc_url(
         "fresh-key",
@@ -325,8 +421,12 @@ def test_wallet_intelligence_requires_separate_explicit_rpc_endpoint():
 
 
 def test_lp_verifier_sanitizes_transport_exceptions_containing_api_key(
-    fresh_state, monkeypatch
+    fresh_state, monkeypatch, tmp_path
 ):
+    monkeypatch.setattr(
+        settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE",
+        tmp_path / "helius_budget.json",
+    )
     import requests
 
     secret = "do-not-log-this-key"
@@ -350,8 +450,12 @@ def test_lp_verifier_sanitizes_transport_exceptions_containing_api_key(
 
 
 def test_lp_verifier_sanitizes_http_error_status_without_echoing_url(
-    fresh_state, monkeypatch
+    fresh_state, monkeypatch, tmp_path
 ):
+    monkeypatch.setattr(
+        settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE",
+        tmp_path / "helius_budget.json",
+    )
     secret = "do-not-log-this-key"
     monkeypatch.setattr(
         lp_verifier,
