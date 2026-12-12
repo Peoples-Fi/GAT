@@ -113,7 +113,7 @@ def test_activation_requires_successful_comparison(tmp_path):
     activated = adaptive_policy.activate_policy(
         path,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "test-001"},
+        make_validation_artifacts(tmp_path, "test-001"),
     )
 
     assert activated["active_version"] == 1
