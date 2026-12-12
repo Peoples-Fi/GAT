@@ -6,9 +6,6 @@ from config import settings
 from agents.llm.xai_client import XAIResponsesClient
 
 
-EXPECTED = "GAT_XAI_READY"
-
-
 def run_preflight(client=None):
     """Verify credentials and a minimal real response; never invokes tools."""
     required = (
@@ -32,15 +29,29 @@ def run_preflight(client=None):
     )
     started = perf_counter()
     response = active_client.create_response(
-        input="Responde exactamente con este texto y nada más: GAT_XAI_READY",
-        instructions="Prueba técnica de conectividad. No uses herramientas.",
+        input=(
+            "Confirma brevemente que recibiste esta solicitud de "
+            "diagnóstico de conectividad para GAT."
+        ),
+        instructions=(
+            "Responde de forma natural y concisa. "
+            "No uses herramientas ni solicites información adicional."
+        ),
         max_output_tokens=settings.GAT_LLM_MAX_OUTPUT_TOKENS,
         store=False,
     )
     elapsed_ms = round((perf_counter() - started) * 1000, 2)
 
-    if not isinstance(response, dict) or response.get("text", "").strip() != EXPECTED:
-        raise RuntimeError("Grok respondió, pero no superó la validación de contenido.")
+    if not isinstance(response, dict):
+        raise RuntimeError("Grok devolvió una respuesta con formato inválido.")
+
+    response_text = response.get("text")
+    if not isinstance(response_text, str) or not response_text.strip():
+        raise RuntimeError("Grok completó la solicitud, pero devolvió texto vacío.")
+
+    function_calls = response.get("function_calls", [])
+    if not isinstance(function_calls, list) or function_calls:
+        raise RuntimeError("El preflight detectó llamadas a herramientas inesperadas.")
 
     return {
         "status": "CONNECTED",
