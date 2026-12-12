@@ -82,6 +82,11 @@ print("GROK_XAI_PREFLIGHT: PASSED")
 print(f"GROK_MODEL: {grok['model']}")
 print(f"GROK_LATENCY_MS: {grok['latency_ms']}")
 
+# The one live xAI preflight above is sufficient for this smoke.
+# Prevent a second external search during the PAPER pipeline cycle.
+settings.GAT_GROK_SCOUT_ENABLED = False
+print("GROK_SCOUT_DURING_PAPER_SMOKE: DISABLED")
+
 completed = asyncio.run(run_service(max_cycles=1))
 if completed != 1:
     raise SystemExit(f"Se esperaba un ciclo PAPER; completados: {completed}")
