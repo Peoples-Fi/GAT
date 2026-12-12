@@ -142,9 +142,10 @@ def evaluate_candidate(candidate):
         reasons.append("Trading must remain disabled in this version")
 
     try:
-        active_policy = adaptive_policy.load_policy(
+        policy_document = adaptive_policy.load_policy(
             settings.ADAPTIVE_POLICY_FILE
-        )["active_policy"]
+        )
+        active_policy = policy_document["active_policy"]
     except (OSError, ValueError, TypeError):
         active_policy = None
         reasons.append("Active adaptive policy is unavailable or invalid")
@@ -189,7 +190,7 @@ def evaluate_candidate(candidate):
             INITIAL_CAPITAL * effective_risk_per_trade_pct / 100, 2
         ),
         "active_policy_version": (
-            adaptive_policy.load_policy(settings.ADAPTIVE_POLICY_FILE)["active_version"]
+            policy_document["active_version"]
             if active_policy is not None else None
         ),
         "reasons": reasons,
