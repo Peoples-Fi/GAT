@@ -188,8 +188,6 @@ tar -czf "$BACKUP_FILE" -C "$(dirname "$DATA_SOURCE")" "$(basename "$DATA_SOURCE
 chmod 600 "$BACKUP_FILE"
 printf 'DATA_BACKUP: %s\n' "$BACKUP_FILE"
 RELEASE_CREATED=0
-rm -rf -- "$STAGING"
-STAGING=""
 trap - EXIT
 
 printf '\n========== COPIAR DATOS A NUEVO RELEASE ==========\n'
