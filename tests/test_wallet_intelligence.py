@@ -99,6 +99,7 @@ def test_helius_url_guard_accepts_https_rpc():
 
 def test_collection_is_disabled_without_network_or_files(monkeypatch, tmp_path):
     monkeypatch.setattr(wallet.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", False)
+    monkeypatch.setattr(wallet.settings, "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED", False)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("network must remain disabled")
@@ -109,6 +110,29 @@ def test_collection_is_disabled_without_network_or_files(monkeypatch, tmp_path):
     )
     assert result["status"] == "DISABLED"
     assert result["requests_used"] == 0
+
+
+def test_collection_is_blocked_without_manual_quota_confirmation(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(wallet.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", True)
+    monkeypatch.setattr(wallet.settings, "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED", False)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("network must remain blocked before quota confirmation")
+
+    result = wallet.collect_pending_wallet_intelligence(
+        rankings_path=tmp_path / "rankings.json",
+        report_path=tmp_path / "report.json",
+        budget_path=tmp_path / "budget.json",
+        request_callable=forbidden,
+    )
+
+    assert result["status"] == "BLOCKED_QUOTA_NOT_CONFIRMED"
+    assert result["requests_used"] == 0
+    assert result["credits_estimated"] == 0
+    assert not (tmp_path / "report.json").exists()
+    assert not (tmp_path / "budget.json").exists()
 
 
 def test_invalid_budget_state_fails_closed(tmp_path):
@@ -131,6 +155,7 @@ def test_collection_is_cost_capped_cached_and_records_shared_funding(
     }]), encoding="utf-8")
 
     monkeypatch.setattr(wallet.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", True)
+    monkeypatch.setattr(wallet.settings, "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED", True)
     monkeypatch.setattr(
         wallet.settings, "WALLET_INTELLIGENCE_RPC_URL",
         "https://mainnet.helius-rpc.com/?api-key=redacted",
