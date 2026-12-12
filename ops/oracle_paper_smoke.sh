@@ -52,6 +52,8 @@ export GAT_GROK_SCOUT_ENABLED=false
 export GAT_WALLET_INTELLIGENCE_ENABLED=false
 export GAT_BI_MARKET_DATA_ENABLED=false
 export GAT_BI_GMGN_ENABLED=false
+export GAT_CYCLE_INTERVAL_SECONDS=300
+export GAT_RPC_MAX_HTTP_REQUESTS=500
 
 "$PY" -m pip install --upgrade pip
 "$PY" -m pip install -r requirements.txt
