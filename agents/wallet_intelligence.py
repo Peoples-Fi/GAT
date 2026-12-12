@@ -5,7 +5,7 @@ import os
 import tempfile
 import threading
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
@@ -729,19 +729,40 @@ def _reserve(path, now, credits, cycle):
         "credits_used": 0, "requests_used": 0,
     }
     budget = _read_object(path, default)
-    if budget.get("schema_version") != 1:
-        raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
-    date, used, calls = (
-        budget.get("utc_date"), budget.get("credits_used"),
-        budget.get("requests_used"),
-    )
+    schema_version = budget.get("schema_version")
     if (
-        not isinstance(date, str)
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+    ):
+        raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
+
+    raw_date = budget.get("utc_date")
+    try:
+        budget_date = (
+            date.fromisoformat(raw_date)
+            if isinstance(raw_date, str)
+            else None
+        )
+    except ValueError:
+        budget_date = None
+
+    used = budget.get("credits_used")
+    calls = budget.get("requests_used")
+    if (
+        budget_date is None
+        or budget_date.isoformat() != raw_date
         or isinstance(used, bool) or not isinstance(used, int) or used < 0
+        or used > settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY
         or isinstance(calls, bool) or not isinstance(calls, int) or calls < 0
     ):
         raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
-    if date != now.date().isoformat():
+
+    today = now.date()
+    if budget_date > today:
+        raise WalletIntelligenceError("BUDGET_DATE_IN_FUTURE")
+    if budget_date < today:
+        # Only a valid, strictly earlier UTC date may roll the daily budget.
         budget = dict(default)
     if budget["credits_used"] + credits > settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY:
         raise WalletBudgetExhausted("DAILY_CREDIT_BUDGET_EXHAUSTED")
