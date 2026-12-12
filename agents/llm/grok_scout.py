@@ -461,6 +461,8 @@ def _search_prompt(source, utc_day):
 
     return "\n\n".join((
         load_prompt("memecoin_discovery"),
+        load_prompt("social_narrative"),
+        load_prompt("launchpad_market"),
         (
             "Fecha UTC de referencia: "
             f"{date_text}. "
