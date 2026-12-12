@@ -7,7 +7,7 @@ import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from agents import executor, listener, paper_trader
+from agents import adaptive_policy, executor, listener, paper_trader
 from config import settings
 from ops import paper_session
 
@@ -151,6 +151,26 @@ def run_preflight(root=None, check_cwd=True):
     data_dir = Path(settings.DATA_DIR).resolve()
     require(data_dir.is_dir(), "Directorio data/ presente")
     require(os.access(data_dir, os.W_OK), "Directorio data/ escribible")
+
+    try:
+        policy_document = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )
+    except Exception as exc:
+        raise PreflightError(
+            "La política adaptativa RISK/FILTER no es válida: "
+            f"{type(exc).__name__}"
+        ) from None
+
+    require(
+        policy_document["active_version"] >= 0,
+        "Política adaptativa RISK/FILTER válida",
+    )
+    print(
+        "[POLICY] "
+        f"active_version={policy_document['active_version']}; "
+        f"pending={'YES' if policy_document['pending'] else 'NO'}"
+    )
 
     state_file = Path(paper_trader.STATE_FILE)
     output_file = Path(paper_trader.OUTPUT_FILE)
