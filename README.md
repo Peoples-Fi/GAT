@@ -110,7 +110,7 @@ El informe Helius conserva únicamente la última observación por mint, pero BI
 
 ## Prueba aislada en Oracle ARM64
 
-El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad del usuario de servicio y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Desactiva LIVE, Listener, Grok/xAI, BI remoto y wallet research. No crea ni inicia servicios systemd y rechaza ejecutarse desde `/opt/gat/app`, para preservar la instalación y los datos anteriores.
+El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad del usuario de servicio y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Mantiene LIVE, Listener y wallet research desactivados. Requiere Grok/xAI configurado en `.env`, ejecuta una prueba real de conectividad de una sola respuesta y habilita Grok Scout para el ciclo PAPER; las respuestas xAI no se almacenan y el preflight no usa herramientas. No crea ni inicia servicios systemd y rechaza ejecutarse desde `/opt/gat/app`, para preservar la instalación y los datos anteriores.
 
 Para crear el release aislado desde Oracle, ejecutar como usuario `ubuntu` desde el clon existente `/opt/gat/app`:
 
@@ -137,7 +137,7 @@ sudo systemctl enable --now "gat-paper-release@$RELEASE_ID.service"
 
 La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad. Solo valida compatibilidad, arranque y un ciclo controlado. También deja preparado el progreso de 168 horas y ejecuta `ops.paper_preflight` al finalizar.
 
-Para iniciar después la observación prolongada, instala `ops/gat-paper-release@.service` como `/etc/systemd/system/gat-paper-release@.service`, systemd crea `/var/log/gat` para el usuario `ubuntu` mediante `LogsDirectory`; ejecuta `systemctl daemon-reload` y habilita únicamente `gat-paper-release@<release-id>.service`. La unidad tiene su propio directorio de datos y log, ejecuta preflight antes del servicio y mantiene LIVE, Listener, Grok y wallet research desactivados; BI de solo lectura queda habilitado. No reemplaza ni reinicia el servicio anterior.
+Para iniciar después la observación prolongada, instala `ops/gat-paper-release@.service` como `/etc/systemd/system/gat-paper-release@.service`, systemd crea `/var/log/gat` para el usuario `ubuntu` mediante `LogsDirectory`; ejecuta `systemctl daemon-reload` y habilita únicamente `gat-paper-release@<release-id>.service`. La unidad tiene su propio directorio de datos y log, ejecuta preflight antes del servicio y mantiene LIVE, Listener y wallet research desactivados; Grok Scout queda habilitado mediante xAI con su límite local de una solicitud de búsqueda por día UTC; BI de solo lectura queda habilitado. El Grok Director continúa siendo invocable explícitamente y no forma parte del ciclo automático. No reemplaza ni reinicia el servicio anterior.
 
 ## Seguridad
 
