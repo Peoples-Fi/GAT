@@ -52,6 +52,14 @@ cp .env.example .env
 
 Configura solo las variables necesarias en `.env`. No compartas el archivo, API keys, credenciales ni claves privadas. Nunca se necesitan seed phrases ni claves privadas para el análisis.
 
+### RPC principal de Helius
+
+Define `HELIUS_API_KEY` como secreto de entorno en Codespaces y en el `.env` privado de Oracle. Cuando está presente, GAT construye automáticamente `https://mainnet.helius-rpc.com/?api-key=...` y lo utiliza como endpoint principal para FILTER, LP Verifier y las demás consultas HTTP Solana; también permite derivar el endpoint WSS estándar si el Listener se habilita más adelante y `SOLANA_WS_URL` queda vacío. La clave Helius tiene prioridad sobre `SOLANA_RPC_URL`; esta última se conserva como fallback para otros proveedores cuando no se configura `HELIUS_API_KEY`. No guardes la clave en archivos versionados, prompts, logs ni mensajes.
+
+El plan Free publica actualmente 1 millón de créditos mensuales y un máximo de 10 solicitudes RPC por segundo. La cadencia compartida local de GAT es de 0.5 segundos entre solicitudes dentro de cada proceso; algunos métodos consumen más de un crédito (por ejemplo, `getProgramAccounts` consume 10). El límite `GAT_RPC_MAX_HTTP_REQUESTS` es un techo de solicitudes por ejecución de FILTER, no un contador mensual de créditos Helius. Revisa el uso mensual en el panel de Helius antes de dejar GAT ejecutándose continuamente.
+
+La nueva clave no activa el Listener, Wallet Intelligence, PAPER ni trading real. Wallet Intelligence permanece desactivado por defecto: `getTransfersByAddress` requiere Developer o superior; no habilites ese módulo con una clave Free. La tabla de precios de Helius indica que Parsed Events cuesta 10 créditos por solicitud y está disponible en todos los planes.
+
 ## Ejecución
 
 Desde la raíz del repositorio:
