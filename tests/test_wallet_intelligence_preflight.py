@@ -203,6 +203,34 @@ def test_preflight_rejects_interval_shorter_than_one_day(monkeypatch, tmp_path):
     assert report["configuration_ok"] is False
 
 
+@pytest.mark.parametrize(
+    "stored_schema,stored_date",
+    [
+        (True, "2026-12-11"),
+        (1, "20261211"),
+        (1, "not-a-date"),
+    ],
+)
+def test_preflight_rejects_noncanonical_budget_schema_and_date(
+    monkeypatch, tmp_path, stored_schema, stored_date
+):
+    budget_path = tmp_path / "wallet_intelligence_budget.json"
+    configure_valid(monkeypatch, budget_path)
+    budget_path.write_text(json.dumps({
+        "schema_version": stored_schema,
+        "utc_date": stored_date,
+        "credits_used": 0,
+        "requests_used": 0,
+    }), encoding="utf-8")
+
+    report = preflight.build_preflight_report(
+        datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    )
+
+    assert report["budget"]["status"] == "INVALID"
+    assert report["configuration_ok"] is False
+
+
 def test_preflight_rejects_future_utc_budget_date(monkeypatch, tmp_path):
     budget_path = tmp_path / "wallet_intelligence_budget.json"
     configure_valid(monkeypatch, budget_path)
