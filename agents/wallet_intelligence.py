@@ -498,6 +498,11 @@ def _parsed_scan_request(
     return payload
 
 
+def _nonnegative_integer(value):
+    """Accept only finite, non-negative integer metadata from the provider."""
+    return value if type(value) is int and value >= 0 else None
+
+
 def _scan_coverage(result):
     scan = result.get("scan") if isinstance(result, dict) else {}
     scan = scan if isinstance(scan, dict) else {}
@@ -508,23 +513,16 @@ def _scan_coverage(result):
         "stopped_on": (
             stopped[:40] if isinstance(stopped, str) else "UNKNOWN"
         ),
-        "scanned_transactions": (
+        "scanned_transactions": _nonnegative_integer(
             scan.get("scannedTransactions")
-            if isinstance(scan.get("scannedTransactions"), int) else None
         ),
-        "matched_transactions": (
+        "matched_transactions": _nonnegative_integer(
             scan.get("matchedTransactions")
-            if isinstance(scan.get("matchedTransactions"), int) else None
         ),
         "scanned_through": scan.get("scannedThrough")
         if isinstance(scan.get("scannedThrough"), dict) else None,
         "pagination_pending": pagination_pending,
-        "credits_charged": (
-            scan.get("creditsCharged")
-            if isinstance(scan.get("creditsCharged"), (int, float))
-            and not isinstance(scan.get("creditsCharged"), bool)
-            else None
-        ),
+        "credits_charged": _nonnegative_integer(scan.get("creditsCharged")),
         "complete_for_scanned_scope": complete,
     }
 
