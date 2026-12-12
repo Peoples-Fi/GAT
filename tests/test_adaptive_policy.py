@@ -321,3 +321,20 @@ def test_activation_rejects_missing_or_tampered_validation_artifacts(tmp_path):
         adaptive_policy.activate_policy(
             path, proposal["proposal_id"], validation
         )
+
+
+def test_legacy_four_parameter_policy_expands_with_safe_filter_baseline():
+    document = adaptive_policy.default_document()
+    legacy = {
+        "risk_per_trade_pct": 1.0,
+        "daily_loss_limit_pct": 3.0,
+        "max_total_exposure_pct": 20.0,
+        "max_open_positions": 3,
+    }
+    document["active_policy"] = dict(legacy)
+    document["history"][0]["policy"] = dict(legacy)
+
+    migrated = adaptive_policy._validate_document(document)
+
+    assert migrated["active_policy"] == adaptive_policy.BASELINE_POLICY
+    assert migrated["history"][0]["policy"] == adaptive_policy.BASELINE_POLICY
