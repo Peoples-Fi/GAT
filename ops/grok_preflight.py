@@ -34,7 +34,7 @@ def run_preflight(client=None):
     response = active_client.create_response(
         input="Responde exactamente con este texto y nada más: GAT_XAI_READY",
         instructions="Prueba técnica de conectividad. No uses herramientas.",
-        max_output_tokens=32,
+        max_output_tokens=settings.GAT_LLM_MAX_OUTPUT_TOKENS,
         store=False,
     )
     elapsed_ms = round((perf_counter() - started) * 1000, 2)
