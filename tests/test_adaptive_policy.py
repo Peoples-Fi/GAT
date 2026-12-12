@@ -1,8 +1,32 @@
+import hashlib
 import json
 
 import pytest
 
 from agents import adaptive_policy, risk_guard
+
+
+def make_validation_artifacts(tmp_path, comparison_id):
+    artifacts = []
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        payload = {
+            "gate": gate,
+            "comparison_id": comparison_id,
+            "passed": True,
+        }
+        raw = json.dumps(payload, sort_keys=True).encode("utf-8")
+        (tmp_path / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {
+        "passed": True,
+        "comparison_id": comparison_id,
+        "artifacts": artifacts,
+    }
 
 
 def test_baseline_preserves_current_configuration():
@@ -107,7 +131,7 @@ def test_rollback_restores_previous_policy(tmp_path):
     adaptive_policy.activate_policy(
         path,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "test-002"},
+        make_validation_artifacts(tmp_path, "test-002"),
     )
 
     rolled_back = adaptive_policy.rollback_policy(
@@ -271,3 +295,29 @@ def test_filter_policy_can_tune_thresholds_inside_hard_envelope(tmp_path):
     assert proposal["policy"]["max_top_holder_pct"] == 18.0
     assert document["active_policy"] == adaptive_policy.BASELINE_POLICY
     assert document["pending"]["proposal_id"] == proposal["proposal_id"]
+
+
+def test_activation_rejects_missing_or_tampered_validation_artifacts(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 0.75},
+        "Propuesta para prueba de integridad.",
+    )
+    validation = make_validation_artifacts(tmp_path, "tamper-001")
+
+    with pytest.raises(ValueError, match="Faltan artefactos"):
+        adaptive_policy.activate_policy(
+            path,
+            proposal["proposal_id"],
+            {"passed": True, "comparison_id": "tamper-001"},
+        )
+
+    (tmp_path / validation["artifacts"][0]["file"]).write_text(
+        '{"gate":"BACKTEST","comparison_id":"tamper-001","passed":true}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="hash"):
+        adaptive_policy.activate_policy(
+            path, proposal["proposal_id"], validation
+        )
