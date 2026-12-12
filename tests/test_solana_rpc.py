@@ -1,5 +1,8 @@
+import json
+import multiprocessing
 import threading
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -45,6 +48,225 @@ def use_fake_clock(monkeypatch):
     monkeypatch.setattr(solana_rpc.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(solana_rpc.time, "sleep", clock.sleep)
     return clock
+
+
+def _helius_budget_process_worker(path, barrier, results, credit_limit):
+    solana_rpc.settings.HELIUS_RPC_MONTHLY_CREDIT_LIMIT = credit_limit
+    barrier.wait(timeout=15)
+    try:
+        solana_rpc._reserve_helius_credits(
+            "getProgramAccounts",
+            "filter",
+            10,
+            now=datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc),
+            budget_path=path,
+        )
+        results.put("RESERVED")
+    except RuntimeError as exc:
+        results.put(str(exc))
+
+
+def test_helius_cost_estimator_prices_common_and_expensive_methods():
+    assert solana_rpc._estimate_helius_credits(
+        "getAccountInfo", {"json": {"method": "getAccountInfo"}}
+    ) == 1
+    assert solana_rpc._estimate_helius_credits(
+        "getProgramAccounts", {"json": {"method": "getProgramAccounts"}}
+    ) == 10
+    assert solana_rpc._estimate_helius_credits(
+        "unknownMethod", {"json": {"method": "unknownMethod"}}
+    ) == 10
+    assert solana_rpc._estimate_helius_credits(
+        "getTransactionsForAddress",
+        {"json": {"params": ["address", {"limit": 250}]}},
+    ) == 30
+
+
+def test_helius_monthly_budget_reserves_and_reports_credits(tmp_path, monkeypatch):
+    path = tmp_path / "helius_budget.json"
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
+
+    first = solana_rpc._reserve_helius_credits(
+        "getAccountInfo", "filter", 1,
+        now=datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc),
+        budget_path=path,
+    )
+    second = solana_rpc._reserve_helius_credits(
+        "getProgramAccounts", "filter", 10,
+        now=datetime(2026, 12, 12, 12, 1, tzinfo=timezone.utc),
+        budget_path=path,
+    )
+
+    assert first["credits_reserved"] == 1
+    assert first["credits_remaining"] == 99
+    assert second["credits_reserved"] == 11
+    assert second["credits_remaining"] == 89
+
+    report = solana_rpc.get_helius_monthly_budget(
+        now=datetime(2026, 12, 12, 12, 2, tzinfo=timezone.utc),
+        budget_path=path,
+    )
+    assert report["status"] == "CURRENT_UTC_MONTH"
+    assert report["credits_by_method"] == {
+        "getAccountInfo": 1,
+        "getProgramAccounts": 10,
+    }
+    assert report["requests_by_module"] == {"filter": 2}
+
+
+def test_helius_monthly_budget_blocks_before_network_request(tmp_path, monkeypatch):
+    path = tmp_path / "helius_budget.json"
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 10)
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE", path)
+    now = datetime.now(timezone.utc)
+    solana_rpc._reserve_helius_credits(
+        "getProgramAccounts", "filter", 10, now=now, budget_path=path
+    )
+    calls = []
+
+    with pytest.raises(RuntimeError, match="HELIUS_MONTHLY_CREDIT_BUDGET_EXHAUSTED"):
+        solana_rpc.request_with_shared_limit(
+            lambda url, **kwargs: calls.append(url) or FakeResponse(),
+            "https://mainnet.helius-rpc.com/?api-key=redacted",
+            json={"method": "getAccountInfo"},
+            module="filter",
+            min_interval_seconds=0,
+        )
+
+    assert calls == []
+
+
+def test_helius_monthly_budget_ignores_non_helius_and_paid_wallet_endpoint(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "helius_budget.json"
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_BUDGET_FILE", path)
+
+    solana_rpc.request_with_shared_limit(
+        lambda url, **kwargs: FakeResponse(),
+        "https://rpc.example.test/",
+        json={"method": "getAccountInfo"},
+        module="filter",
+        min_interval_seconds=0,
+    )
+    solana_rpc.request_with_shared_limit(
+        lambda url, **kwargs: FakeResponse(),
+        "https://mainnet.helius-rpc.com/?api-key=paid-plan-key",
+        json={"method": "getTransfersByAddress"},
+        module="wallet_intelligence",
+        min_interval_seconds=0,
+    )
+
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("month", ["2026-13", "202612", "bad"])
+def test_helius_monthly_budget_rejects_noncanonical_month(
+    tmp_path, monkeypatch, month
+):
+    path = tmp_path / "helius_budget.json"
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "utc_month": month,
+        "credits_reserved": 0,
+        "requests_reserved": 0,
+        "credits_by_method": {},
+        "requests_by_module": {},
+    }), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="HELIUS_MONTHLY_BUDGET_INVALID"):
+        solana_rpc._reserve_helius_credits(
+            "getAccountInfo", "filter", 1,
+            now=datetime(2026, 12, 12, tzinfo=timezone.utc),
+            budget_path=path,
+        )
+
+
+def test_helius_monthly_budget_resets_only_from_valid_previous_month(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "helius_budget.json"
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "utc_month": "2026-11",
+        "credits_reserved": 90,
+        "requests_reserved": 9,
+        "credits_by_method": {"getProgramAccounts": 90},
+        "requests_by_module": {"filter": 9},
+    }), encoding="utf-8")
+
+    result = solana_rpc._reserve_helius_credits(
+        "getAccountInfo", "listener", 1,
+        now=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        budget_path=path,
+    )
+    assert result["credits_reserved"] == 1
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["utc_month"] == "2026-12"
+    assert stored["credits_by_method"] == {"getAccountInfo": 1}
+
+
+def test_helius_monthly_budget_rejects_future_month(tmp_path, monkeypatch):
+    path = tmp_path / "helius_budget.json"
+    monkeypatch.setattr(settings, "HELIUS_RPC_MONTHLY_CREDIT_LIMIT", 100)
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "utc_month": "2027-01",
+        "credits_reserved": 1,
+        "requests_reserved": 1,
+        "credits_by_method": {"getAccountInfo": 1},
+        "requests_by_module": {"filter": 1},
+    }), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="HELIUS_MONTHLY_BUDGET_FROM_FUTURE"):
+        solana_rpc._reserve_helius_credits(
+            "getAccountInfo", "filter", 1,
+            now=datetime(2026, 12, 12, tzinfo=timezone.utc),
+            budget_path=path,
+        )
+
+
+def test_helius_monthly_budget_serializes_processes(tmp_path):
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("cross-process flock test requires POSIX fork")
+
+    context = multiprocessing.get_context("fork")
+    workers = 6
+    path = tmp_path / "helius_budget.json"
+    barrier = context.Barrier(workers + 1)
+    results = context.Queue()
+    processes = [
+        context.Process(
+            target=_helius_budget_process_worker,
+            args=(str(path), barrier, results, 30),
+        )
+        for _ in range(workers)
+    ]
+
+    try:
+        for process in processes:
+            process.start()
+        barrier.wait(timeout=15)
+        for process in processes:
+            process.join(timeout=15)
+        assert all(not process.is_alive() for process in processes)
+        assert all(process.exitcode == 0 for process in processes)
+        outcomes = [results.get(timeout=3) for _ in processes]
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        results.close()
+
+    assert outcomes.count("RESERVED") == 3
+    assert outcomes.count("HELIUS_MONTHLY_CREDIT_BUDGET_EXHAUSTED") == 3
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["credits_reserved"] == 30
+    assert stored["requests_reserved"] == 3
 
 
 def test_helius_api_key_builds_mainnet_rpc_url_and_overrides_fallback():
