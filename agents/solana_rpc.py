@@ -263,8 +263,8 @@ def _estimate_helius_credits(method, kwargs):
         if type(limit) is not int or limit < 1:
             limit = 1000
         return max(10, ((limit + 99) // 100) * 10)
-    # Unknown methods reserve the higher known common RPC tier.
-    return 1 if method in _STANDARD_ONE_CREDIT_METHODS else 10
+    # Unknown methods can belong to higher-priced APIs (up to 100 credits).
+    return 1 if method in _STANDARD_ONE_CREDIT_METHODS else 100
 
 
 def _reserve_helius_credits(
