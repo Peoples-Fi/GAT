@@ -1,4 +1,5 @@
 import json
+import multiprocessing
 from datetime import datetime, timezone
 
 import pytest
@@ -28,6 +29,30 @@ def tx(signature, block_time, owner):
             "postTokenBalances": [balance(owner, 10)],
         },
     }
+
+
+def _reserve_budget_worker(path, barrier, results, daily_cap, credits):
+    import time
+
+    wallet.settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY = daily_cap
+    original_read_object = wallet._read_object
+
+    def delayed_read_object(*args, **kwargs):
+        value = original_read_object(*args, **kwargs)
+        time.sleep(0.05)
+        return value
+
+    wallet._read_object = delayed_read_object
+    barrier.wait(timeout=15)
+    cycle = {"requests_used": 0, "credits_estimated": 0}
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    try:
+        wallet._reserve(path, now, credits, cycle)
+        results.put("RESERVED")
+    except wallet.WalletBudgetExhausted:
+        results.put("EXHAUSTED")
+    except Exception as exc:
+        results.put(f"ERROR:{type(exc).__name__}:{exc}")
 
 
 class FakeResponse:
@@ -197,6 +222,65 @@ def test_reserve_rolls_only_a_valid_previous_utc_date(tmp_path):
     assert saved["credits_used"] == 10
     assert saved["requests_used"] == 1
     assert cycle == {"requests_used": 1, "credits_estimated": 10}
+
+
+def test_reserve_serializes_daily_budget_across_processes(tmp_path):
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("cross-process flock test requires POSIX fork")
+
+    context = multiprocessing.get_context("fork")
+    workers = 6
+    path = tmp_path / "budget.json"
+    barrier = context.Barrier(workers + 1)
+    results = context.Queue()
+    processes = [
+        context.Process(
+            target=_reserve_budget_worker,
+            args=(str(path), barrier, results, 30, 10),
+        )
+        for _ in range(workers)
+    ]
+
+    try:
+        for process in processes:
+            process.start()
+        barrier.wait(timeout=15)
+
+        for process in processes:
+            process.join(timeout=15)
+        assert all(not process.is_alive() for process in processes)
+        assert all(process.exitcode == 0 for process in processes)
+        outcomes = [results.get(timeout=3) for _ in processes]
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        results.close()
+
+    assert outcomes.count("RESERVED") == 3
+    assert outcomes.count("EXHAUSTED") == 3
+    assert not any(item.startswith("ERROR:") for item in outcomes)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["credits_used"] == 30
+    assert saved["requests_used"] == 3
+    assert (tmp_path / "budget.json.lock").exists()
+
+
+@pytest.mark.parametrize("credits", [0, -1, True, 1.5])
+def test_reserve_rejects_invalid_credit_amounts(tmp_path, credits):
+    cycle = {"requests_used": 0, "credits_estimated": 0}
+    with pytest.raises(wallet.WalletIntelligenceError, match="BUDGET_RESERVATION_INVALID"):
+        wallet._reserve(
+            tmp_path / "budget.json",
+            datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc),
+            credits,
+            cycle,
+        )
+
+    assert not (tmp_path / "budget.json").exists()
+    assert cycle == {"requests_used": 0, "credits_estimated": 0}
 
 
 def test_invalid_budget_state_fails_closed(tmp_path):
