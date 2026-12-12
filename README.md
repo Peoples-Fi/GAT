@@ -108,6 +108,18 @@ Para no inflar la evidencia, la evaluación estadística principal utiliza solo 
 
 El informe Helius conserva únicamente la última observación por mint, pero BI persiste cada evaluación en `data/bi_wallet_signal_history.jsonl`, con una muestra por mint y `completed_at`. Las evaluaciones posteriores actualizan los horizontes pendientes de esa muestra sin duplicarla ni degradar resultados ya simulados; el historial conserva hasta 10,000 muestras. El informe agregado incluye muestras y mints únicos. Repetir el mismo mint produce observaciones correlacionadas, no muestras independientes. Tampoco constituye evidencia causal ni prueba de rentabilidad futura. Para evitar look-ahead, una vela OHLCV recuperada después de `completed_at` no puede usarse como precio de entrada, aunque sí puede aportar a la medición retrospectiva de precios posteriores. Ningún resultado de este módulo modifica FILTER, Opportunity Ranker, RISK, EXECUTOR o PAPER.
 
+## Prueba aislada en Oracle ARM64
+
+El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad del usuario de servicio y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Desactiva LIVE, Listener, Grok/xAI, BI remoto y wallet research. No crea ni inicia servicios systemd y rechaza ejecutarse desde `/opt/gat/app`, para preservar la instalación y los datos anteriores.
+
+Ejecutar desde el release aislado como usuario del servicio:
+
+```bash
+bash ops/oracle_paper_smoke.sh
+```
+
+La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad. Solo valida compatibilidad, arranque y un ciclo controlado.
+
 ## Seguridad
 
 Los límites duros y rangos permitidos de RISK/FILTER prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Grok puede proponer ajustes dentro de esos límites, pero una propuesta permanece PENDING hasta superar BACKTEST, SHADOW y PAPER_COMPARISON; la activación no se infiere de la confianza del modelo ni de una recomendación. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
