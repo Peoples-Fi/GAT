@@ -880,6 +880,49 @@ def test_listener_reconnect_uses_exponential_backoff(monkeypatch):
     assert delays == [1, 2, 2]
 
 
+def test_listener_reconnect_backoff_saturates_after_thousands_of_failures(
+    monkeypatch,
+):
+    import asyncio
+    import math
+    from agents.listener import iter_reconnecting_log_notifications
+
+    calls = []
+    delays = []
+    failures_before_recovery = 2048
+
+    async def fake_notifications(**kwargs):
+        calls.append(1)
+        if len(calls) <= failures_before_recovery:
+            raise OSError("HTTP 429: rate limited")
+        yield make_listener_event("RECOVERED_AFTER_RATE_LIMIT")
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(
+        "agents.listener.iter_log_notifications",
+        fake_notifications,
+    )
+
+    async def collect():
+        async for event in iter_reconnecting_log_notifications(
+            initial_delay=1.0,
+            max_delay=30.0,
+            sleep_func=fake_sleep,
+        ):
+            return event
+
+    event = asyncio.run(collect())
+
+    assert event["signature"] == "RECOVERED_AFTER_RATE_LIMIT"
+    assert len(calls) == failures_before_recovery + 1
+    assert len(delays) == failures_before_recovery
+    assert all(math.isfinite(delay) for delay in delays)
+    assert all(0 < delay <= 30.0 for delay in delays)
+    assert delays[-5:] == [30.0] * 5
+
+
 def test_listener_reconnect_respects_max_attempts(monkeypatch):
     import asyncio
     from agents.listener import iter_reconnecting_log_notifications
