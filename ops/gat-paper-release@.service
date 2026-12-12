@@ -13,8 +13,9 @@ Environment=LIVE_TRADING_ENABLED=false
 Environment=GAT_LIVE_TRADING_ENABLED=false
 Environment=GAT_PAPER_TRADING_ENABLED=true
 Environment=GAT_LISTENER_ENABLED=false
-Environment=GAT_LLM_ENABLED=false
-Environment=GAT_GROK_SCOUT_ENABLED=false
+Environment=GAT_LLM_ENABLED=true
+Environment=GAT_GROK_SCOUT_ENABLED=true
+Environment=GAT_LLM_TOOLS_ENABLED=true
 Environment=GAT_WALLET_INTELLIGENCE_ENABLED=false
 Environment=GAT_BI_MARKET_DATA_ENABLED=true
 Environment=GAT_CYCLE_INTERVAL_SECONDS=300

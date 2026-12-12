@@ -110,21 +110,42 @@ El informe Helius conserva únicamente la última observación por mint, pero BI
 
 ## Prueba aislada en Oracle ARM64
 
-El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad del usuario de servicio y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Desactiva LIVE, Listener, Grok/xAI, BI remoto y wallet research. No crea ni inicia servicios systemd y rechaza ejecutarse desde `/opt/gat/app`, para preservar la instalación y los datos anteriores.
+El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad de ubuntu y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Mantiene LIVE, Listener y wallet research desactivados. Requiere Grok/xAI configurado en `.env`, ejecuta una prueba real de conectividad de una sola respuesta y habilita Grok Scout para el ciclo PAPER; las respuestas xAI no se almacenan y el preflight no usa herramientas.
 
-Para crear el release aislado desde Oracle, ejecutar como usuario `ubuntu` desde el clon existente `/opt/gat/app`:
+La instalación Oracle existente en `/opt/gat/app` puede ser una copia de archivos sin metadatos Git. Por ello, el despliegue recomendado utiliza el paquete de release generado por CI, sin requerir un clon GitHub ni credenciales GitHub en Oracle.
 
-```bash
-git fetch --no-tags origin pull/2/merge
-git show FETCH_HEAD:ops/deploy_oracle_release.sh > /tmp/gat-deploy-oracle-release.sh
-chmod 700 /tmp/gat-deploy-oracle-release.sh
-sudo install -d -o ubuntu -g ubuntu -m 755 /opt/gat/releases
-/tmp/gat-deploy-oracle-release.sh
+### Obtener el paquete probado
+
+1. Esperar que CI termine en verde para Python 3.12 y 3.14.
+2. Abrir la ejecución de GitHub Actions correspondiente al PR y descargar el artefacto `gat-oracle-release-<sha>`.
+3. El ZIP contiene `gat-oracle-release.tar.gz` y `install_oracle_release_artifact.sh`. El archivo comprimido contiene el commit SHA probado y no incluye `.env`, datos locales ni el entorno virtual.
+
+Transferir el ZIP a Oracle por SCP desde PowerShell:
+
+```powershell
+scp -i "$env:USERPROFILE\Downloads\ssh-key-2026-12-03.key" `
+  "$env:USERPROFILE\Downloads\gat-oracle-release-<sha>.zip" `
+  ubuntu@<IP_PUBLICA>:/home/ubuntu/
 ```
 
-El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout ni altera el árbol de trabajo o `data/` de `/opt/gat/app`; solo actualiza metadatos dentro de `.git` para descargar el merge ref. No copia la cuenta PAPER antigua ni inicia systemd.
+### Instalar y probar en Oracle
 
-Tras obtener `ORACLE_RELEASE_ID` y un smoke aprobado, la observación prolongada se inicia explícitamente:
+Ejecutar como usuario `ubuntu`:
+
+```bash
+mkdir -p "$HOME/gat-oracle-artifact"
+python3.12 -m zipfile -e "$HOME/gat-oracle-release-<sha>.zip" "$HOME/gat-oracle-artifact"
+chmod 700 "$HOME/gat-oracle-artifact/install_oracle_release_artifact.sh"
+bash "$HOME/gat-oracle-artifact/install_oracle_release_artifact.sh"
+```
+
+El instalador valida el SHA, rutas y tipos de archivos del paquete, limita su tamaño, comprueba la arquitectura ARM64 y los permisos de `.env`, crea un directorio nuevo en `/opt/gat/releases/<sha12>` y copia allí el `.env` con modo `600`. Después ejecuta el smoke test. No necesita Git, no hace checkout y no modifica `/opt/gat/app/data` ni los servicios anteriores. Si el destino ya existe, aborta sin sobrescribirlo.
+
+El smoke test incluye autenticación real con xAI, la suite completa de pruebas en Oracle y exactamente un ciclo PAPER. Si termina correctamente, deja preparada la sesión de observación de 168 horas, pero no inicia systemd.
+
+### Iniciar la observación PAPER prolongada
+
+Solo después de un smoke aprobado, y como acción separada:
 
 ```bash
 RELEASE_ID="REEMPLAZAR_CON_ORACLE_RELEASE_ID"
@@ -135,9 +156,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now "gat-paper-release@$RELEASE_ID.service"
 ```
 
-La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad. Solo valida compatibilidad, arranque y un ciclo controlado. También deja preparado el progreso de 168 horas y ejecuta `ops.paper_preflight` al finalizar.
+La unidad utiliza un directorio de datos y un log independientes. Mantiene LIVE, Listener y wallet research desactivados; Grok Scout queda habilitado mediante xAI con un límite local de una búsqueda por día UTC; BI de solo lectura queda habilitado. El Grok Director sigue siendo invocable explícitamente y no forma parte del ciclo automático. No reemplaza ni reinicia el servicio anterior.
 
-Para iniciar después la observación prolongada, instala `ops/gat-paper-release@.service` como `/etc/systemd/system/gat-paper-release@.service`, systemd crea `/var/log/gat` para el usuario `ubuntu` mediante `LogsDirectory`; ejecuta `systemctl daemon-reload` y habilita únicamente `gat-paper-release@<release-id>.service`. La unidad tiene su propio directorio de datos y log, ejecuta preflight antes del servicio y mantiene LIVE, Listener, Grok y wallet research desactivados; BI de solo lectura queda habilitado. No reemplaza ni reinicia el servicio anterior.
+La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad futura.
 
 ## Seguridad
 

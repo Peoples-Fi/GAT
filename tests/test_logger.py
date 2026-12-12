@@ -42,9 +42,13 @@ def test_inspect_non_list_json(tmp_path):
     assert result["status"] == "INVALID"
 
 
-def test_create_log_entry_has_seven_agents_including_paper():
+def test_create_log_entry_has_seven_agents_including_paper(monkeypatch):
+    # This test verifies the disabled-PAPER case regardless of the
+    # environment used by the Oracle smoke test.
+    monkeypatch.setattr(logger.settings, "PAPER_TRADING_ENABLED", False)
     result = logger.create_log_entry()
 
+    assert result["paper_trading_enabled"] is False
     assert len(result["agents"]) == 7
     assert [
         item["agent"] for item in result["agents"]

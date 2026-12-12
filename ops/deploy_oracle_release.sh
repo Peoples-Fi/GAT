@@ -17,9 +17,9 @@ SOURCE_ROOT="$(cd "$SOURCE_ROOT" && pwd -P)"
 RELEASES="/opt/gat/releases"
 [[ -d "$RELEASES" && ! -L "$RELEASES" && -w "$RELEASES" ]] || fail "Crear /opt/gat/releases con propiedad del usuario del servicio."
 
-git -C "$SOURCE_ROOT" fetch --no-tags origin pull/2/merge
+git -C "$SOURCE_ROOT" fetch --no-tags origin pull/3/merge
 MERGE_SHA="$(git -C "$SOURCE_ROOT" rev-parse --verify 'FETCH_HEAD^{commit}')"
-[[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "No se obtuvo un merge commit válido del PR #2."
+[[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "No se obtuvo un merge commit válido del PR #3."
 
 RELEASE_ID="${MERGE_SHA:0:12}"
 DEST="$RELEASES/$RELEASE_ID"
