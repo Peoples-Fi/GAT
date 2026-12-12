@@ -59,6 +59,35 @@ def _validate_document(document):
     if set(document) != required:
         raise ValueError("Estructura del documento de política inválida.")
 
+    # Backward-compatible expansion of v1 documents created before FILTER
+    # thresholds joined the policy. Only the exact legacy four-key shape is
+    # migrated; partial or unknown policy shapes remain invalid.
+    legacy_keys = {
+        "risk_per_trade_pct", "daily_loss_limit_pct",
+        "max_total_exposure_pct", "max_open_positions",
+    }
+    filter_defaults = {
+        key: BASELINE_POLICY[key]
+        for key in (
+            "max_top_holder_pct", "max_top10_holders_pct",
+            "critical_top10_pct", "min_lp_locked_pct",
+            "min_meaningful_pool_usd",
+        )
+    }
+
+    def expand_legacy(policy):
+        if isinstance(policy, dict) and set(policy) == legacy_keys:
+            policy.update(copy.deepcopy(filter_defaults))
+        return policy
+
+    expand_legacy(document.get("active_policy"))
+    for record in document.get("history", []):
+        if isinstance(record, dict):
+            expand_legacy(record.get("policy"))
+    pending_record = document.get("pending")
+    if isinstance(pending_record, dict):
+        expand_legacy(pending_record.get("policy"))
+
     schema = document["schema_version"]
     if isinstance(schema, bool) or schema != SCHEMA_VERSION:
         raise ValueError("Versión de política no compatible.")
