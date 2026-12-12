@@ -62,6 +62,8 @@ REGLAS OBLIGATORIAS:
 5. FILTER y RISK conservan autoridad independiente. No sugieras saltárselos.
 6. No propongas cambios de SL, TP, duración, comisiones, slippage, capital,
    claves, aprobaciones de seguridad ni parámetros no incluidos en el contrato.
+   Puedes proponer ajustes de los cinco umbrales FILTER explícitamente incluidos
+   en el contrato, siempre dentro de los límites deterministas locales.
 7. Una propuesta de política debe citar fuentes reales del contexto y exigir
    BACKTEST, SHADOW y PAPER_COMPARISON.
 8. Si la evidencia no es suficiente, devuelve NO_CHANGE y explica qué datos
