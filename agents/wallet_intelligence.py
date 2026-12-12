@@ -854,6 +854,11 @@ def collect_pending_wallet_intelligence(
             "status": "DISABLED", "tokens_checked": 0,
             "requests_used": 0, "credits_estimated": 0,
         }
+    if not settings.GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED:
+        return {
+            "status": "BLOCKED_QUOTA_NOT_CONFIRMED", "tokens_checked": 0,
+            "requests_used": 0, "credits_estimated": 0,
+        }
     with _RUN_LOCK:
         if not _helius_url_allowed(settings.WALLET_INTELLIGENCE_RPC_URL):
             return {
