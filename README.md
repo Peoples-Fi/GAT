@@ -127,7 +127,7 @@ El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e in
 Tras obtener `ORACLE_RELEASE_ID` y un smoke aprobado, la observación prolongada se inicia explícitamente:
 
 ```bash
-RELEASE_ID=<release-id>
+RELEASE_ID="REEMPLAZAR_CON_ORACLE_RELEASE_ID"
 sudo install -o root -g root -m 644 \
   "/opt/gat/releases/$RELEASE_ID/ops/gat-paper-release@.service" \
   /etc/systemd/system/gat-paper-release@.service
