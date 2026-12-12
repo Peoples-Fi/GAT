@@ -1,4 +1,5 @@
 
+import hashlib
 import json
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,23 @@ def configure_engine(monkeypatch, tmp_path):
     monkeypatch.setattr(paper_trader, "REENTRY_COOLDOWN_SECONDS", 3600)
     monkeypatch.setattr(paper_trader, "MIN_POSITION_USD", 1.0)
     monkeypatch.setattr(paper_trader, "POLICY_FILE", tmp_path / "adaptive_policy.json")
+
+
+def _policy_validation_artifacts(comparison_id):
+    artifacts = []
+    root = paper_trader.POLICY_FILE.parent
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        raw = json.dumps({
+            "gate": gate, "comparison_id": comparison_id, "passed": True,
+        }, sort_keys=True).encode("utf-8")
+        (root / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {"passed": True, "comparison_id": comparison_id, "artifacts": artifacts}
 
 
 def candidate(mint="MintA", price=1.0, now=NOW, approved=True):
@@ -567,7 +585,7 @@ def test_active_policy_controls_risk_and_is_snapshotted():
     adaptive_policy.activate_policy(
         paper_trader.POLICY_FILE,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "paper-policy-test-001"},
+        _policy_validation_artifacts("paper-policy-test-001"),
     )
 
     state, summary = paper_trader.process_cycle([candidate()], now=NOW)
@@ -591,7 +609,7 @@ def test_existing_position_keeps_original_policy_snapshot_after_change():
     adaptive_policy.activate_policy(
         paper_trader.POLICY_FILE,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "paper-policy-test-002"},
+        _policy_validation_artifacts("paper-policy-test-002"),
     )
 
     next_time = NOW + timedelta(minutes=1)
@@ -622,7 +640,7 @@ def test_policy_controls_exposure_and_position_count():
     adaptive_policy.activate_policy(
         paper_trader.POLICY_FILE,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "paper-policy-test-003"},
+        _policy_validation_artifacts("paper-policy-test-003"),
     )
 
     candidates = [candidate(f"Mint{i}") for i in range(5)]

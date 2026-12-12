@@ -11,6 +11,9 @@ PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 
 PROMPT_FILES = {
     "memecoin_discovery": "memecoin_discovery.md",
+    "developer_forensics": "developer_forensics.md",
+    "launchpad_market": "launchpad_market.md",
+    "social_narrative": "social_narrative.md",
     "wallet_intelligence": "wallet_intelligence.md",
     "token_safety": "token_safety.md",
     "market_analyst": "market_analyst.md",

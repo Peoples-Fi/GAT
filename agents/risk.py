@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 from config import settings
+from agents import adaptive_policy
 
 INPUT = settings.RISK_INPUT
 OUTPUT = settings.RISK_OUTPUT
@@ -140,9 +141,20 @@ def evaluate_candidate(candidate):
     if candidate.get("trading_allowed") is not False:
         reasons.append("Trading must remain disabled in this version")
 
+    try:
+        policy_document = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )
+        active_policy = policy_document["active_policy"]
+    except (OSError, ValueError, TypeError):
+        active_policy = None
+        reasons.append("Active adaptive policy is unavailable or invalid")
+
     risk_multiplier = 0.5 if conditional_security else 1.0
     effective_risk_per_trade_pct = (
-        MAX_RISK_PER_TRADE_PCT * risk_multiplier
+        active_policy["risk_per_trade_pct"] * risk_multiplier
+        if active_policy is not None
+        else 0.0
     )
     eligible = len(reasons) == 0
 
@@ -176,6 +188,10 @@ def evaluate_candidate(candidate):
         "position_size_usd": 0.0,
         "risk_budget_usd": round(
             INITIAL_CAPITAL * effective_risk_per_trade_pct / 100, 2
+        ),
+        "active_policy_version": (
+            policy_document["active_version"]
+            if active_policy is not None else None
         ),
         "reasons": reasons,
     }

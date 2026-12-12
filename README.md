@@ -26,13 +26,13 @@ Pipeline principal:
 - **PAPER_TRADER:** motor de posiciones y fills simulados, con comisiones, slippage, stops, objetivos y registro persistente.
 - **LOGGER / BI:** conserva decisiones por ciclo y resultados para auditoría y aprendizaje.
 
-Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidencia y puede producir propuestas pendientes, pero no activa políticas ni estrategias.
+Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidencia y puede registrar propuestas pendientes de política RISK/FILTER o challengers de estrategia; no los activa. La política versionada incluye cuatro límites RISK y cinco umbrales FILTER (concentración top-1/top-10, concentración crítica, LP bloqueada y liquidez mínima). FILTER carga la versión activa en cada ciclo; RISK y PAPER utilizan la misma versión para calcular el presupuesto y los límites de simulación. Los parámetros FILTER solo pueden variar dentro de rangos locales explícitos y la concentración crítica siempre debe superar el umbral de advertencia. Una política corrupta bloquea FILTER/RISK: nunca se sustituye silenciosamente por valores por defecto.
 
 ## Prompt pack GrokBots
 
 GAT incluye un paquete local de prompts en [agents/llm/prompts](agents/llm/prompts/README.md), adaptado al contexto Solana a partir de los materiales públicos de [GrokBots.trade](https://grokbots.trade/) y [AI Trading Desk](https://github.com/blsssdsavip/ai-trading-desk).
 
-Incluye instrucciones para descubrimiento de memecoins, wallet intelligence, seguridad multicapa, análisis de mercado, control de riesgo, laboratorio de estrategias, revisión PAPER/BI y rutinas de informes. Grok Scout y Grok Director ya consumen los módulos correspondientes. Los informes de mañana, post-mortem y revisión semanal son plantillas; no son tareas programadas.
+Incluye instrucciones para descubrimiento de memecoins, inteligencia social/narrativas, métricas de launchpads y pools, historial forense de creadores, wallet intelligence, seguridad multicapa, análisis de mercado, control de riesgo, laboratorio de estrategias, revisión PAPER/BI y rutinas de informes. Grok Scout consume descubrimiento, señales sociales y análisis de launchpads; Grok Director consume además forense de creadores y wallet intelligence. Los módulos describen cómo analizar datos cuando existen; no implican que todos los proveedores o launchpads estén conectados. Los informes de mañana, post-mortem y revisión semanal son plantillas; no son tareas programadas.
 
 El contenido escrito original de AI Trading Desk está publicado bajo CC BY 4.0. GAT atribuye la fuente y documenta las adaptaciones en el README del paquete. Los prompts no conceden permisos, no ejecutan operaciones y no sustituyen controles deterministas.
 
@@ -104,7 +104,7 @@ GAT incluye investigación on-chain de solo lectura con Helius. Está **desactiv
 
 La primera versión analiza como máximo un candidato por recolección, hasta 100 transacciones, cinco receptores tempranos, 50 transferencias entrantes por wallet y nueve solicitudes. El límite por consulta Parsed Events Scan es 1,000 transacciones históricas escaneadas y 50 resultados. Helius publica actualmente 10 créditos por llamada Parsed Events; GAT reserva 11 por llamada como margen conservador (33 en las tres consultas de máximo) y 10 créditos por cada 100 transacciones completas devueltas, redondeado hacia arriba y con mínimo 10, y 10 créditos por `getTransfersByAddress`. Con los topes actuales, el peor caso reservado por GAT es 93 créditos por recolección, dentro del techo interno de 150/día. Si se alcanza cualquier límite/página, el informe marca cobertura parcial. Los intentos se contabilizan antes de la llamada y el estado se conserva en disco; si el presupuesto guardado está corrupto, la recolección falla de forma segura. `getTransfersByAddress` requiere un plan de pago Developer o superior; Parsed Events está publicado actualmente como disponible en todos los planes. No se solicita ni activa ningún upgrade.
 
-Un aumento positivo de saldo es un **receptor temprano candidato**, no prueba una compra DEX. El nuevo clasificador cuenta BUY/SELL solo cuando Parsed Events identifica `summary.type=swap` y los mints de entrada/salida prueban dirección; las transferencias no se cuentan como compras. El creador se identifica solo si una instrucción Pump.fun `create`/`create_v2` decodificada contiene el argumento `creator` y la cuenta `mint` exacta. Su historial escanea las instrucciones `create`/`create_v2` del programa Pump.fun (máximo 1,000 transacciones escaneadas y 20 resultados) y filtra el argumento `creator` exacto. Si el escaneo llega al límite, se declara parcial; no se confunde con historial completo. No cubre otros launchpads ni contiene resultados de market cap o PnL. El fee payer no se considera automáticamente el trader ni el creador. Grok Director puede citar el informe mediante `SMART_MONEY`; no puede cambiar FILTER, Opportunity Ranker, RISK ni la autorización de ejecución. No habilites el proveedor mientras la cuota de Helius esté agotada.
+Un aumento positivo de saldo es un **receptor temprano candidato**, no prueba una compra DEX. El nuevo clasificador cuenta BUY/SELL solo cuando Parsed Events identifica `summary.type=swap` y los mints de entrada/salida prueban dirección; las transferencias no se cuentan como compras. El creador se identifica solo si una instrucción Pump.fun `create`/`create_v2` decodificada contiene el argumento `creator` y la cuenta `mint` exacta. Su historial escanea las instrucciones `create`/`create_v2` del programa Pump.fun (máximo 1,000 transacciones escaneadas y 20 resultados) y filtra el argumento `creator` exacto. Si el escaneo llega al límite, se declara parcial; no se confunde con historial completo. No cubre otros launchpads ni contiene resultados de market cap o PnL. El fee payer no se considera automáticamente el trader ni el creador. Grok Director puede citar el informe mediante `SMART_MONEY`; no puede conceder aprobación FILTER, cambiar Opportunity Ranker ni alterar la autorización de ejecución. Puede proponer ajustes versionados de umbrales FILTER/RISK, que permanecen pendientes hasta superar validaciones independientes. No habilites el proveedor mientras la cuota de Helius esté agotada.
 
 ### BI: validación de señales de wallets
 
@@ -118,8 +118,39 @@ Para no inflar la evidencia, la evaluación estadística principal utiliza solo 
 
 El informe Helius conserva únicamente la última observación por mint, pero BI persiste cada evaluación en `data/bi_wallet_signal_history.jsonl`, con una muestra por mint y `completed_at`. Las evaluaciones posteriores actualizan los horizontes pendientes de esa muestra sin duplicarla ni degradar resultados ya simulados; el historial conserva hasta 10,000 muestras. El informe agregado incluye muestras y mints únicos. Repetir el mismo mint produce observaciones correlacionadas, no muestras independientes. Tampoco constituye evidencia causal ni prueba de rentabilidad futura. Para evitar look-ahead, una vela OHLCV recuperada después de `completed_at` no puede usarse como precio de entrada, aunque sí puede aportar a la medición retrospectiva de precios posteriores. Ningún resultado de este módulo modifica FILTER, Opportunity Ranker, RISK, EXECUTOR o PAPER.
 
+## Prueba aislada en Oracle ARM64
+
+El script `ops/oracle_paper_smoke.sh` valida una instalación aislada en `/opt/gat/releases/<release>` con Python 3.12 y arquitectura `aarch64`. Requiere un `.env` copiado manualmente, propiedad del usuario de servicio y con permisos `600`. Instala dependencias, compila, ejecuta la suite completa y realiza exactamente un ciclo PAPER. Desactiva LIVE, Listener, Grok/xAI, BI remoto y wallet research. No crea ni inicia servicios systemd y rechaza ejecutarse desde `/opt/gat/app`, para preservar la instalación y los datos anteriores.
+
+Para crear el release aislado desde Oracle, ejecutar como usuario `ubuntu` desde el clon existente `/opt/gat/app`:
+
+```bash
+git fetch --no-tags origin pull/2/merge
+git show FETCH_HEAD:ops/deploy_oracle_release.sh > /tmp/gat-deploy-oracle-release.sh
+chmod 700 /tmp/gat-deploy-oracle-release.sh
+sudo install -d -o ubuntu -g ubuntu -m 755 /opt/gat/releases
+/tmp/gat-deploy-oracle-release.sh
+```
+
+El script vuelve a obtener el merge ref del PR #2, crea un directorio nuevo e inmutable por SHA, copia `.env` con modo `600` y ejecuta el smoke test. No hace checkout ni altera el árbol de trabajo o `data/` de `/opt/gat/app`; solo actualiza metadatos dentro de `.git` para descargar el merge ref. No copia la cuenta PAPER antigua ni inicia systemd.
+
+Tras obtener `ORACLE_RELEASE_ID` y un smoke aprobado, la observación prolongada se inicia explícitamente:
+
+```bash
+RELEASE_ID="REEMPLAZAR_CON_ORACLE_RELEASE_ID"
+sudo install -o root -g root -m 644 \
+  "/opt/gat/releases/$RELEASE_ID/ops/gat-paper-release@.service" \
+  /etc/systemd/system/gat-paper-release@.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now "gat-paper-release@$RELEASE_ID.service"
+```
+
+La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad. Solo valida compatibilidad, arranque y un ciclo controlado. También deja preparado el progreso de 168 horas y ejecuta `ops.paper_preflight` al finalizar.
+
+Para iniciar después la observación prolongada, instala `ops/gat-paper-release@.service` como `/etc/systemd/system/gat-paper-release@.service`, systemd crea `/var/log/gat` para el usuario `ubuntu` mediante `LogsDirectory`; ejecuta `systemctl daemon-reload` y habilita únicamente `gat-paper-release@<release-id>.service`. La unidad tiene su propio directorio de datos y log, ejecuta preflight antes del servicio y mantiene LIVE, Listener, Grok y wallet research desactivados; BI de solo lectura queda habilitado. No reemplaza ni reinicia el servicio anterior.
+
 ## Seguridad
 
-Los límites de riesgo configurados y los techos independientes de RISK prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
+Los límites duros y rangos permitidos de RISK/FILTER prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Grok puede proponer ajustes dentro de esos límites, pero una propuesta permanece PENDING hasta superar BACKTEST, SHADOW y PAPER_COMPARISON; la activación no se infiere de la confianza del modelo ni de una recomendación. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
 
 GAT es software experimental. Los backtests y la simulación no demuestran rentabilidad futura ni protección completa frente a pérdidas.
