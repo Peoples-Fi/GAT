@@ -1,3 +1,8 @@
+import hashlib
+import json
+
+import pytest
+
 from agents import risk
 
 
@@ -171,10 +176,6 @@ def test_main_removes_stale_output_when_input_loading_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(risk, "load_analyst_results", fail_loading)
 
-    import hashlib
-import json
-
-import pytest
     with pytest.raises(FileNotFoundError):
         risk.main()
 
