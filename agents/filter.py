@@ -175,7 +175,10 @@ def request_json(method, url, payload=None):
         _rpc_http_requests += 1
 
         try:
-            from agents.solana_rpc import request_with_shared_limit
+            from agents.solana_rpc import (
+                HeliusMonthlyBudgetError,
+                request_with_shared_limit,
+            )
 
             response = request_with_shared_limit(
                 requests.request,
@@ -187,6 +190,11 @@ def request_json(method, url, payload=None):
                 module="filter",
                 min_interval_seconds=RPC_MIN_INTERVAL_SECONDS,
             )
+        except HeliusMonthlyBudgetError:
+            raise SolanaRPCRequestError(
+                "Helius monthly credit budget blocked the request",
+                retryable=False,
+            ) from None
         except requests.RequestException as exc:
             # No incluir exc: puede contener la URL y credenciales.
             raise SolanaRPCRequestError(
