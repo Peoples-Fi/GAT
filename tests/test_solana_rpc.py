@@ -76,7 +76,7 @@ def test_helius_cost_estimator_prices_common_and_expensive_methods():
     ) == 10
     assert solana_rpc._estimate_helius_credits(
         "unknownMethod", {"json": {"method": "unknownMethod"}}
-    ) == 10
+    ) == 100
     assert solana_rpc._estimate_helius_credits(
         "getTransactionsForAddress",
         {"json": {"params": ["address", {"limit": 250}]}},
