@@ -419,12 +419,14 @@ def test_incomplete_response_fails_closed():
         response=FakeResponse({
             "id": "resp_incomplete",
             "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "usage": {"output_tokens": 32},
             "output": [],
         })
     )
     client = make_client(session=session)
 
-    with pytest.raises(XAIResponseError, match="no completada"):
+    with pytest.raises(XAIResponseError, match="no completada.*max_output_tokens"):
         client.create_response("Consulta.")
 
 
