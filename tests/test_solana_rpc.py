@@ -345,7 +345,7 @@ def test_helius_preflight_network_check_uses_one_health_request(
     assert result["network_requests_made"] == 1
     assert captured["json"]["method"] == "getHealth"
     assert captured["module"] == "helius_preflight"
-    assert secret not in captured["url"]  # report/log output remains separate
+    assert secret not in json.dumps(result)
 
 
 def test_helius_preflight_network_check_blocks_without_key(
