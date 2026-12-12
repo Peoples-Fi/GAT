@@ -165,6 +165,10 @@ def build_preflight_report(now: datetime | None = None) -> dict:
     )
     live_disabled = settings.LIVE_TRADING_ENABLED is False
     key_present = provider["api_key_present_in_query"]
+    quota_confirmed = (
+        settings.GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED is True
+    )
+    wallet_enabled = settings.GAT_WALLET_INTELLIGENCE_ENABLED is True
 
     configuration_ok = all((
         provider["provider_url_valid"],
@@ -175,13 +179,24 @@ def build_preflight_report(now: datetime | None = None) -> dict:
         live_disabled,
     ))
 
+    activation_allowed = (
+        configuration_ok and quota_confirmed and wallet_enabled
+    )
+    if not configuration_ok:
+        activation_blocker = "CONFIGURATION_INVALID"
+    elif not quota_confirmed:
+        activation_blocker = "HELIUS_QUOTA_NOT_CONFIRMED"
+    elif not wallet_enabled:
+        activation_blocker = "WALLET_INTELLIGENCE_DISABLED"
+    else:
+        activation_blocker = None
+
     return {
         "configuration_ok": configuration_ok,
-        "activation_allowed": False,
-        "activation_blocker": "HELIUS_QUOTA_NOT_VERIFIED",
-        "wallet_intelligence_enabled": bool(
-            settings.GAT_WALLET_INTELLIGENCE_ENABLED
-        ),
+        "activation_allowed": activation_allowed,
+        "activation_blocker": activation_blocker,
+        "wallet_intelligence_enabled": wallet_enabled,
+        "helius_quota_manually_confirmed": quota_confirmed,
         "live_trading_enabled": bool(settings.LIVE_TRADING_ENABLED),
         "paper_trading_enabled": bool(settings.PAPER_TRADING_ENABLED),
         **provider,
@@ -197,14 +212,19 @@ def build_preflight_report(now: datetime | None = None) -> dict:
             ),
         },
         "budget": budget,
-        "helius_account_quota": "NOT_CHECKED_MANUAL_DASHBOARD_CONFIRMATION_REQUIRED",
+        "helius_account_quota": (
+            "MANUALLY_CONFIRMED_BY_OPERATOR"
+            if quota_confirmed
+            else "NOT_CONFIRMED_MANUAL_DASHBOARD_CHECK_REQUIRED"
+        ),
         "network_requests_made": 0,
         "credentials_printed": False,
         "notes": [
             "This preflight is local and read-only; it does not contact Helius.",
-            "Confirm at least 93 usable Helius credits before starting a collection.",
+            "Confirm at least 93 usable Helius credits in the Helius dashboard before enabling collection.",
+            "Set GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED=true only after that manual check; this is an operator attestation, not an automatic provider check.",
+            "Both GAT_WALLET_INTELLIGENCE_ENABLED and GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED must be true, and this preflight must approve activation.",
             "Keep data/wallet_intelligence_budget.json; never delete it to reset the cap.",
-            "The service starts the wallet worker after its first pipeline cycle when enabled.",
         ],
     }
 
@@ -212,7 +232,7 @@ def build_preflight_report(now: datetime | None = None) -> dict:
 def main() -> int:
     report = build_preflight_report()
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["configuration_ok"] else 2
+    return 0 if report["activation_allowed"] else 2
 
 
 if __name__ == "__main__":
