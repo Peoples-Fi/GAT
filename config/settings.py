@@ -429,9 +429,13 @@ WALLET_INTELLIGENCE_CACHE_SECONDS = _positive_float_env(
     "GAT_WALLET_INTELLIGENCE_CACHE_SECONDS",
     86400.0,
 )
-WALLET_INTELLIGENCE_RPC_URL = (
-    os.getenv("GAT_WALLET_INTELLIGENCE_RPC_URL", "").strip()
-    or SOLANA_RPC_URL
+def _wallet_intelligence_rpc_url(explicit_url):
+    """Require a separate explicit endpoint for plan-gated wallet research."""
+    return explicit_url.strip() if isinstance(explicit_url, str) else ""
+
+
+WALLET_INTELLIGENCE_RPC_URL = _wallet_intelligence_rpc_url(
+    os.getenv("GAT_WALLET_INTELLIGENCE_RPC_URL", "")
 )
 
 
