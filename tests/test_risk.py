@@ -1,6 +1,22 @@
 from agents import risk
 
 
+def _policy_validation_artifacts(tmp_path, comparison_id):
+    artifacts = []
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        raw = json.dumps({
+            "gate": gate, "comparison_id": comparison_id, "passed": True,
+        }, sort_keys=True).encode("utf-8")
+        (tmp_path / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {"passed": True, "comparison_id": comparison_id, "artifacts": artifacts}
+
+
 def make_candidate(**overrides):
     candidate = {
         "mint": "11111111111111111111111111111111",
@@ -155,7 +171,10 @@ def test_main_removes_stale_output_when_input_loading_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(risk, "load_analyst_results", fail_loading)
 
-    import pytest
+    import hashlib
+import json
+
+import pytest
     with pytest.raises(FileNotFoundError):
         risk.main()
 
@@ -282,7 +301,7 @@ def test_risk_uses_active_adaptive_policy_for_simulation_budget(tmp_path, monkey
     adaptive_policy.activate_policy(
         policy_path,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "risk-test-001"},
+        _policy_validation_artifacts(tmp_path, "risk-test-001"),
     )
     monkeypatch.setattr(
         risk.settings, "ADAPTIVE_POLICY_FILE", policy_path
