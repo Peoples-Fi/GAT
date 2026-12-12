@@ -177,6 +177,8 @@ def build_preflight_report(now: datetime | None = None) -> dict:
 
     return {
         "configuration_ok": configuration_ok,
+        "activation_allowed": False,
+        "activation_blocker": "HELIUS_QUOTA_NOT_VERIFIED",
         "wallet_intelligence_enabled": bool(
             settings.GAT_WALLET_INTELLIGENCE_ENABLED
         ),
