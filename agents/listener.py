@@ -753,10 +753,17 @@ async def iter_reconnecting_log_notifications(
             ):
                 raise
 
-            delay = min(
-                initial_delay * (2 ** (consecutive_failures - 1)),
-                max_delay,
+            # Cap the exponent before evaluating it. Applying min() after
+            # exponentiation is unsafe: repeated 429s can overflow first.
+            exponent = consecutive_failures - 1
+            max_exponent = math.ceil(
+                math.log2(max_delay) - math.log2(initial_delay)
             )
+            if exponent >= max_exponent:
+                delay = max_delay
+            else:
+                delay = initial_delay * (2 ** exponent)
+
             await sleep_func(delay)
 
 
