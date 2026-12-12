@@ -261,7 +261,14 @@ def validate_state(state):
             raise ValueError("Snapshot de política de posición inválido.")
 
         snapshot_keys = set(snapshot)
-        if snapshot_keys in (legacy_snapshot_keys, expanded_snapshot_keys):
+        pre_filter_snapshot_keys = legacy_snapshot_keys | {
+            "risk_multiplier", "effective_risk_per_trade_pct",
+        }
+        if snapshot_keys in (
+            legacy_snapshot_keys,
+            expanded_snapshot_keys,
+            pre_filter_snapshot_keys,
+        ):
             # Compatibilidad con posiciones abiertas antes de los umbrales FILTER
             # y/o antes del multiplicador de riesgo.
             for key, value in adaptive_policy.BASELINE_POLICY.items():
