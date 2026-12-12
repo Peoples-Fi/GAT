@@ -10,7 +10,7 @@ def test_oracle_release_script_uses_pr_merge_without_touching_old_worktree():
     )
 
     assert '[[ "$SOURCE_ROOT" == "/opt/gat/app" ]]' in script
-    assert 'fetch --no-tags origin pull/2/merge' in script
+    assert 'fetch --no-tags origin pull/3/merge' in script
     assert 'git -C "$SOURCE_ROOT" archive "$MERGE_SHA"' in script
     assert 'cp -- "$SOURCE_ROOT/.env" "$TMP/.env"' in script
     assert 'chmod 600 "$TMP/.env"' in script
