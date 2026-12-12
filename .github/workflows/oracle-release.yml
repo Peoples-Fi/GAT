@@ -85,7 +85,7 @@ jobs:
             echo "Forbidden content found in archive."
             exit 1
           fi
-          sha256sum "$ZIP" | tee SHA256SUMS
+          sha256sum "$ZIP" install_oracle_release.sh | tee SHA256SUMS
           printf 'COMMIT=%s\nARCHIVE=%s\n' "$GITHUB_SHA" "$ZIP" > RELEASE_MANIFEST.txt
           cat RELEASE_MANIFEST.txt
 
