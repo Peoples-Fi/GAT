@@ -120,12 +120,7 @@ def _validate_configuration():
 
     # Los valores históricos v2 se validan para que la migración
     # pueda comprobar exactamente la configuración de origen.
-    adaptive_policy.validate_policy({
-        "risk_per_trade_pct": RISK_PER_TRADE_PCT,
-        "daily_loss_limit_pct": DAILY_LOSS_LIMIT_PCT,
-        "max_total_exposure_pct": MAX_TOTAL_EXPOSURE_PCT,
-        "max_open_positions": MAX_OPEN_POSITIONS,
-    })
+    adaptive_policy.validate_policy(adaptive_policy.BASELINE_POLICY)
 
 
 def _configuration_snapshot():
@@ -238,10 +233,17 @@ def validate_state(state):
     ):
         raise ValueError("last_policy_version inválido.")
 
-    legacy_snapshot_keys = set(adaptive_policy.BASELINE_POLICY) | {
+    legacy_policy_keys = {
+        "risk_per_trade_pct", "daily_loss_limit_pct",
+        "max_total_exposure_pct", "max_open_positions",
+    }
+    legacy_snapshot_keys = legacy_policy_keys | {
         "stop_loss_pct", "take_profit_pct", "max_hold_hours",
     }
-    expected_snapshot_keys = legacy_snapshot_keys | {
+    expanded_snapshot_keys = set(adaptive_policy.BASELINE_POLICY) | {
+        "stop_loss_pct", "take_profit_pct", "max_hold_hours",
+    }
+    expected_snapshot_keys = expanded_snapshot_keys | {
         "risk_multiplier",
         "effective_risk_per_trade_pct",
     }
@@ -259,12 +261,16 @@ def validate_state(state):
             raise ValueError("Snapshot de política de posición inválido.")
 
         snapshot_keys = set(snapshot)
-        if snapshot_keys == legacy_snapshot_keys:
-            # Compatibilidad con posiciones abiertas antes del multiplicador.
-            snapshot["risk_multiplier"] = 1.0
-            snapshot["effective_risk_per_trade_pct"] = snapshot[
-                "risk_per_trade_pct"
-            ]
+        if snapshot_keys in (legacy_snapshot_keys, expanded_snapshot_keys):
+            # Compatibilidad con posiciones abiertas antes de los umbrales FILTER
+            # y/o antes del multiplicador de riesgo.
+            for key, value in adaptive_policy.BASELINE_POLICY.items():
+                snapshot.setdefault(key, value)
+            snapshot.setdefault("risk_multiplier", 1.0)
+            snapshot.setdefault(
+                "effective_risk_per_trade_pct",
+                snapshot["risk_per_trade_pct"],
+            )
             position.setdefault("risk_multiplier", 1.0)
             snapshot_keys = set(snapshot)
 
