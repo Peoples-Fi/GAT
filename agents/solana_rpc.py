@@ -60,6 +60,10 @@ _STANDARD_ONE_CREDIT_METHODS = {
     "getTransactionCount", "getVersion", "isBlockhashValid",
     "requestAirdrop", "sendTransaction", "simulateTransaction",
 }
+class HeliusMonthlyBudgetError(RuntimeError):
+    """Helius RPC request blocked by the local monthly credit guard."""
+
+
 _TEN_CREDIT_METHODS = {
     "getProgramAccounts", "getTransfersByAddress",
     "getAsset", "getAssetBatch", "getAssetsByOwner", "getAssetsByGroup",
@@ -75,7 +79,7 @@ def _monthly_budget_file_lock(path):
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     except OSError:
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_LOCK_FAILED") from None
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_LOCK_FAILED") from None
 
     backend = None
     try:
@@ -99,7 +103,7 @@ def _monthly_budget_file_lock(path):
             os.close(fd)
         except OSError:
             pass
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_LOCK_FAILED") from None
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_LOCK_FAILED") from None
 
     try:
         yield
@@ -144,15 +148,15 @@ def _read_monthly_budget(path):
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID") from None
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID") from None
 
     if not isinstance(value, dict):
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID")
     if (
         type(value.get("schema_version")) is not int
         or value["schema_version"] != HELIUS_MONTHLY_BUDGET_SCHEMA_VERSION
     ):
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID")
 
     raw_period_start = value.get("period_start")
     try:
@@ -167,12 +171,12 @@ def _read_monthly_budget(path):
         parsed_period_start is None
         or parsed_period_start.isoformat() != raw_period_start
     ):
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID")
 
     for field in ("credits_reserved", "requests_reserved"):
         number = value.get(field)
         if type(number) is not int or number < 0:
-            raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+            raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID")
 
     for field in ("credits_by_method", "requests_by_module"):
         counts = value.get(field)
@@ -180,17 +184,17 @@ def _read_monthly_budget(path):
             not isinstance(key, str) or type(number) is not int or number < 0
             for key, number in counts.items()
         ):
-            raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+            raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID")
 
     if value["credits_reserved"] > HELIUS_FREE_MONTHLY_CREDITS:
-        raise RuntimeError("HELIUS_MONTHLY_BUDGET_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_INVALID")
     return value
 
 
 def _current_helius_period_start(now):
     start_day = settings.HELIUS_RPC_CREDIT_CYCLE_START_DAY
     if type(start_day) is not int or not 1 <= start_day <= 31:
-        raise RuntimeError("HELIUS_CREDIT_CYCLE_START_DAY_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_CREDIT_CYCLE_START_DAY_INVALID")
 
     current_day = min(start_day, monthrange(now.year, now.month)[1])
     candidate = date(now.year, now.month, current_day)
@@ -273,11 +277,11 @@ def _reserve_helius_credits(
     now = now.astimezone(timezone.utc)
 
     if type(credits) is not int or credits <= 0:
-        raise RuntimeError("HELIUS_MONTHLY_CREDIT_RESERVATION_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_CREDIT_RESERVATION_INVALID")
 
     limit = settings.HELIUS_RPC_MONTHLY_CREDIT_LIMIT
     if type(limit) is not int or not 1 <= limit <= HELIUS_FREE_MONTHLY_CREDITS:
-        raise RuntimeError("HELIUS_MONTHLY_CREDIT_LIMIT_INVALID")
+        raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_CREDIT_LIMIT_INVALID")
 
     path = Path(budget_path or settings.HELIUS_RPC_MONTHLY_BUDGET_FILE)
     with _monthly_budget_file_lock(path):
@@ -286,12 +290,12 @@ def _reserve_helius_credits(
         if budget is None:
             budget = _month_budget_default(now)
         elif budget["period_start"] > current_period_start:
-            raise RuntimeError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
+            raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
         elif budget["period_start"] < current_period_start:
             budget = _month_budget_default(now)
 
         if budget["credits_reserved"] + credits > limit:
-            raise RuntimeError("HELIUS_MONTHLY_CREDIT_BUDGET_EXHAUSTED")
+            raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_CREDIT_BUDGET_EXHAUSTED")
 
         budget["credits_reserved"] += credits
         budget["requests_reserved"] += 1
@@ -302,7 +306,12 @@ def _reserve_helius_credits(
             budget["requests_by_module"].get(module, 0) + 1
         )
         budget["updated_at"] = now.isoformat()
-        _atomic_write_json(path, budget)
+        try:
+            _atomic_write_json(path, budget)
+        except OSError:
+            raise HeliusMonthlyBudgetError(
+                "HELIUS_MONTHLY_BUDGET_WRITE_FAILED"
+            ) from None
 
     return {
         "period_start": budget["period_start"],
@@ -337,7 +346,7 @@ def get_helius_monthly_budget(*, now=None, budget_path=None):
                 "requests_by_module": {},
             }
         if budget["period_start"] > current_period_start:
-            raise RuntimeError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
+            raise HeliusMonthlyBudgetError("HELIUS_MONTHLY_BUDGET_FROM_FUTURE")
         return {
             "status": "CURRENT_BILLING_PERIOD",
             "period_start": current_period_start,
