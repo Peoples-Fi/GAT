@@ -44,6 +44,6 @@ TMP=""
 printf 'ORACLE_RELEASE_ID=%s\n' "$RELEASE_ID"
 printf 'ORACLE_MERGE_COMMIT=%s\n' "$MERGE_SHA"
 printf 'ORACLE_RELEASE_PATH=%s\n' "$DEST"
-printf 'PREVIOUS_INSTALLATION=/opt/gat/app (sin modificar)\n'
+printf 'PREVIOUS_WORKTREE_AND_DATA=/opt/gat/app (sin alterar; fetch solo actualiza .git)\n'
 
 bash "$DEST/ops/oracle_paper_smoke.sh"
