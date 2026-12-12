@@ -121,7 +121,7 @@ def test_x_search_returns_only_cited_valid_mints(tmp_path, config):
 
     call = client.calls[0]
     assert "narrativas emergentes" in call["input"].lower()
-    assert "fuentes independientes" in call["input"].lower()
+    assert "diversidad de autores/fuentes" in call["input"].lower()
     assert "launchpads" in call["input"].lower()
     assert "mint" in call["input"].lower()
     assert "Fecha UTC de referencia: 2026-12-10" in call["input"]
