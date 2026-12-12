@@ -20,6 +20,8 @@ Environment=GAT_BI_MARKET_DATA_ENABLED=true
 Environment=GAT_CYCLE_INTERVAL_SECONDS=300
 Environment=GAT_RPC_MAX_HTTP_REQUESTS=500
 Environment=GAT_PAPER_SERVICE_LOG_FILE=/var/log/gat/paper-%i.log
+LogsDirectory=gat
+LogsDirectoryMode=0750
 ExecStartPre=/opt/gat/releases/%i/.venv/bin/python -m ops.paper_preflight
 ExecStart=/opt/gat/releases/%i/.venv/bin/python -m ops.paper_service
 Restart=on-failure
