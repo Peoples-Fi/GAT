@@ -120,7 +120,7 @@ bash ops/oracle_paper_smoke.sh
 
 La prueba no sustituye la observación PAPER prolongada ni demuestra rentabilidad. Solo valida compatibilidad, arranque y un ciclo controlado. También deja preparado el progreso de 168 horas y ejecuta `ops.paper_preflight` al finalizar.
 
-Para iniciar después la observación prolongada, instala `ops/gat-paper-release@.service` como `/etc/systemd/system/gat-paper-release@.service`, crea `/var/log/gat` para el usuario `ubuntu`, ejecuta `systemctl daemon-reload` y habilita únicamente `gat-paper-release@<release-id>.service`. La unidad tiene su propio directorio de datos y log, ejecuta preflight antes del servicio y mantiene LIVE, Listener, Grok y wallet research desactivados; BI de solo lectura queda habilitado. No reemplaza ni reinicia el servicio anterior.
+Para iniciar después la observación prolongada, instala `ops/gat-paper-release@.service` como `/etc/systemd/system/gat-paper-release@.service`, systemd crea `/var/log/gat` para el usuario `ubuntu` mediante `LogsDirectory`; ejecuta `systemctl daemon-reload` y habilita únicamente `gat-paper-release@<release-id>.service`. La unidad tiene su propio directorio de datos y log, ejecuta preflight antes del servicio y mantiene LIVE, Listener, Grok y wallet research desactivados; BI de solo lectura queda habilitado. No reemplaza ni reinicia el servicio anterior.
 
 ## Seguridad
 
