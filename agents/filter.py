@@ -8075,9 +8075,10 @@ def main():
     try:
         from agents import adaptive_policy
 
-        active_policy = adaptive_policy.load_policy(
+        policy_document = adaptive_policy.load_policy(
             settings.ADAPTIVE_POLICY_FILE
-        )["active_policy"]
+        )
+        active_policy = policy_document["active_policy"]
         global MAX_TOP_HOLDER_PCT
         global MAX_TOP10_HOLDERS_PCT
         global CRITICAL_TOP10_PCT
@@ -8091,7 +8092,7 @@ def main():
         MIN_MEANINGFUL_POOL_USD = active_policy["min_meaningful_pool_usd"]
         print(
             "[FILTER POLICY] "
-            f"version={active_policy.get('version', 'active')}; "
+            f"version={policy_document['active_version']}; "
             f"top1={MAX_TOP_HOLDER_PCT:g}%; "
             f"top10={MAX_TOP10_HOLDERS_PCT:g}%; "
             f"critical={CRITICAL_TOP10_PCT:g}%; "
