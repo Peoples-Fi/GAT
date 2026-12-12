@@ -89,6 +89,9 @@ def build_system_instructions():
     """Combine the GAT contract with local, attributed research prompts."""
     return SYSTEM_INSTRUCTIONS + "\n\n" + compose_prompts(
         "market_analyst",
+        "social_narrative",
+        "launchpad_market",
+        "developer_forensics",
         "token_safety",
         "wallet_intelligence",
         "risk_controller",
