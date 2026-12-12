@@ -924,6 +924,16 @@ def generate_wallet_signal_report(
             "sample_thresholds_are_advisory": True,
         },
         "summary": {
+            "tokens_total": len(results),
+            "tokens_with_market_anchor": sum(
+                row.get("market_anchor", {}).get("status") == "AVAILABLE"
+                for row in first_sample_rows
+            ),
+            "tokens_with_signals": sum(
+                bool(row.get("signals")) for row in first_sample_rows
+            ),
+            "tokens_without_signals": len(no_signal_rows),
+            "tokens_with_any_evaluated_horizon": len(baseline_rows),
             "evaluation_samples_total": len(results),
             "independent_first_sample_mints": len(first_sample_rows),
             "unique_mints_across_all_samples": len({
