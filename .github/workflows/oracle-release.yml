@@ -56,6 +56,9 @@ jobs:
               "agents/listener.py",
               "ops/paper_preflight.py",
               "ops/paper_service.py",
+              "ops/helius_rpc_preflight.py",
+              "ops/grok_preflight.py",
+              "ops/install_oracle_release.sh",
           ]
           missing = [path for path in required if path not in paths]
 
@@ -67,6 +70,7 @@ jobs:
                   print(f"FORBIDDEN: {path}")
               sys.exit("Release content audit failed.")
           PY
+          bash -n ops/install_oracle_release.sh
 
       - name: Build source ZIP and checksum
         shell: bash
@@ -75,6 +79,7 @@ jobs:
           SHORT_SHA="${GITHUB_SHA:0:12}"
           ZIP="gat-oracle-source-${SHORT_SHA}.zip"
           git archive --format=zip --prefix="gat-${SHORT_SHA}/" --output="$ZIP" "$GITHUB_SHA"
+          cp ops/install_oracle_release.sh ./install_oracle_release.sh
           unzip -t "$ZIP"
           if unzip -Z1 "$ZIP" | grep -E '(^|/)(\.env$|\.venv[^/]*|data/[^/]+\.(json|jsonl)|[^/]+\.(pem|key|p12|pfx|sqlite|db)$)' ; then
             echo "Forbidden content found in archive."
@@ -92,5 +97,6 @@ jobs:
             gat-oracle-source-*.zip
             SHA256SUMS
             RELEASE_MANIFEST.txt
+            install_oracle_release.sh
           if-no-files-found: error
           retention-days: 30
