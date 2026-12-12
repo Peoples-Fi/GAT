@@ -62,8 +62,8 @@ REGLAS OBLIGATORIAS:
 5. FILTER y RISK conservan autoridad independiente. No sugieras saltárselos.
 6. No propongas cambios de SL, TP, duración, comisiones, slippage, capital,
    claves, aprobaciones de seguridad ni parámetros no incluidos en el contrato.
-   Puedes proponer ajustes de los cinco umbrales FILTER explícitamente incluidos
-   en el contrato, siempre dentro de los límites deterministas locales.
+   Puedes proponer ajustes de los cuatro límites RISK y cinco umbrales FILTER
+   explícitamente incluidos en el contrato, siempre dentro de los límites locales.
 7. Una propuesta de política debe citar fuentes reales del contexto y exigir
    BACKTEST, SHADOW y PAPER_COMPARISON.
 8. Si la evidencia no es suficiente, devuelve NO_CHANGE y explica qué datos
@@ -80,8 +80,8 @@ propuesta.
    catálogo strategy_parameter_catalog recibido en el contexto.
 8. En strategy_changes utiliza rutas exactas del catálogo y valores numéricos.
    Nunca inventes rutas ni incluyas parámetros de riesgo.
-9. PROPOSE_POLICY es exclusivamente para los cuatro parámetros de riesgo
-   autorizados por el contrato.
+9. PROPOSE_POLICY es exclusivamente para los cuatro parámetros RISK y los
+   cinco umbrales FILTER autorizados por el contrato.
 10. Una propuesta estratégica es un challenger pendiente. No afirmes que está
     activa ni que fue validada si no existen resultados verificables.
 """.strip()
@@ -529,6 +529,15 @@ class GrokDirector:
             ) from None
 
         decision = validated["decision"]
+        if (
+            decision.action == "PROPOSE_POLICY"
+            and policy_document.get("pending") is not None
+        ):
+            raise DirectorEvidenceError(
+                "Ya existe una propuesta de política pendiente; debe validarse "
+                "o descartarse antes de registrar otra."
+            )
+
         evidence_status = _validate_evidence_provenance(
             context,
             decision,
@@ -571,9 +580,8 @@ class GrokDirector:
             "orders_submitted": 0,
         }
 
-        # El diario registra decisiones aceptadas, no activa ni registra
-        # propuestas de política. Si la persistencia falla, no se devuelve
-        # una decisión como si el proceso hubiera concluido correctamente.
+        # Las propuestas RISK/FILTER quedan persistidas como PENDING. Nunca
+        # se activan desde Grok Director: requieren una comparación validada.
         try:
             journal_entry = append_decision(
                 self.journal_path,
@@ -591,6 +599,33 @@ class GrokDirector:
             "sequence": journal_entry["sequence"],
             "record_hash": journal_entry["record_hash"],
         }
+
+        # PROPOSE_POLICY registra una propuesta versionada PENDING.
+        if decision.action == "PROPOSE_POLICY":
+            changes = {
+                item.parameter: item.proposed_value
+                for item in decision.policy_changes
+            }
+            try:
+                proposal = adaptive_policy.propose_policy(
+                    self.policy_path,
+                    changes,
+                    reason=(decision.summary + " | " + decision.rationale[:1600]),
+                    source="grok-director",
+                )
+            except (ValueError, OSError) as exc:
+                raise DirectorEvidenceError(
+                    "La decisión quedó auditada, pero no pudo registrarse "
+                    f"la propuesta de política: {str(exc)[:240]}"
+                ) from None
+
+            result["policy_proposal_recorded"] = True
+            result["policy_proposal"] = {
+                "proposal_id": proposal["proposal_id"],
+                "base_version": proposal["base_version"],
+                "status": "PENDING",
+                "changed_parameters": sorted(changes),
+            }
 
         # PROPOSE_STRATEGY crea un challenger PENDING. Nunca lo activa.
         if decision.action == "PROPOSE_STRATEGY":
