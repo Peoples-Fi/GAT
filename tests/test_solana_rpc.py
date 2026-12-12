@@ -4,6 +4,8 @@ import time
 import pytest
 
 from agents import solana_rpc
+from agents import lp_verifier
+from config import settings
 
 
 class FakeResponse:
@@ -43,6 +45,96 @@ def use_fake_clock(monkeypatch):
     monkeypatch.setattr(solana_rpc.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(solana_rpc.time, "sleep", clock.sleep)
     return clock
+
+
+def test_helius_api_key_builds_mainnet_rpc_url_and_overrides_fallback():
+    endpoint = settings._build_solana_rpc_url(
+        "fresh-key",
+        "https://old-provider.example/rpc",
+    )
+
+    assert endpoint == (
+        "https://mainnet.helius-rpc.com/?api-key=fresh-key"
+    )
+
+
+def test_helius_api_key_is_url_encoded():
+    endpoint = settings._build_solana_rpc_url(
+        "key+with&reserved=chars",
+        "",
+    )
+
+    from urllib.parse import parse_qs, urlsplit
+
+    parsed = urlsplit(endpoint)
+    assert parsed.scheme == "https"
+    assert parsed.netloc == "mainnet.helius-rpc.com"
+    assert parse_qs(parsed.query) == {
+        "api-key": ["key+with&reserved=chars"]
+    }
+
+
+def test_solana_rpc_uses_fallback_when_helius_key_is_empty():
+    assert settings._build_solana_rpc_url(
+        "  ",
+        "https://custom-rpc.example/rpc",
+    ) == "https://custom-rpc.example/rpc"
+
+
+def test_solana_rpc_is_empty_without_key_or_fallback():
+    assert settings._build_solana_rpc_url("", "") == ""
+
+
+def test_lp_verifier_sanitizes_transport_exceptions_containing_api_key(
+    fresh_state, monkeypatch
+):
+    import requests
+
+    secret = "do-not-log-this-key"
+    monkeypatch.setattr(
+        lp_verifier,
+        "SOLANA_RPC",
+        f"https://mainnet.helius-rpc.com/?api-key={secret}",
+    )
+
+    def failed_post(url, **kwargs):
+        raise requests.ConnectionError(
+            f"failed request to {url} with credential {secret}"
+        )
+
+    monkeypatch.setattr(lp_verifier.requests, "post", failed_post)
+
+    with pytest.raises(RuntimeError, match="Solana RPC transport failure") as exc:
+        lp_verifier.rpc_call("getAccountInfo", ["address"])
+
+    assert secret not in str(exc.value)
+
+
+def test_lp_verifier_sanitizes_http_error_status_without_echoing_url(
+    fresh_state, monkeypatch
+):
+    secret = "do-not-log-this-key"
+    monkeypatch.setattr(
+        lp_verifier,
+        "SOLANA_RPC",
+        f"https://mainnet.helius-rpc.com/?api-key={secret}",
+    )
+
+    class FailedResponse:
+        status_code = 429
+
+    monkeypatch.setattr(
+        lp_verifier,
+        "requests",
+        type("Requests", (), {
+            "post": staticmethod(lambda *args, **kwargs: FailedResponse())
+        })(),
+    )
+
+    with pytest.raises(RuntimeError, match="HTTP status 429") as exc:
+        lp_verifier.rpc_call("getAccountInfo", ["address"])
+
+    assert secret not in str(exc.value)
 
 
 def test_shared_interval_is_applied_between_modules(
