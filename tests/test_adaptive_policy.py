@@ -13,6 +13,11 @@ def test_baseline_preserves_current_configuration():
         "daily_loss_limit_pct": 3.0,
         "max_total_exposure_pct": 20.0,
         "max_open_positions": 3,
+        "max_top_holder_pct": 20.0,
+        "max_top10_holders_pct": 50.0,
+        "critical_top10_pct": 70.0,
+        "min_lp_locked_pct": 50.0,
+        "min_meaningful_pool_usd": 1000.0,
     }
     assert document["active_version"] == 0
 
@@ -206,6 +211,11 @@ def test_hard_limits_match_gat_risk_configuration():
         "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
         "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
         "max_open_positions": settings.MAX_OPEN_POSITIONS,
+        "max_top_holder_pct": 25.0,
+        "max_top10_holders_pct": 60.0,
+        "critical_top10_pct": 80.0,
+        "min_lp_locked_pct": 80.0,
+        "min_meaningful_pool_usd": 5000.0,
     }
 
 
@@ -216,3 +226,48 @@ def test_adaptive_policy_cannot_increase_baseline_risk_caps(tmp_path):
             {"risk_per_trade_pct": 1.01},
             "Propuesta fuera del límite de GAT",
         )
+
+
+@pytest.mark.parametrize("key,value", [
+    ("max_top_holder_pct", 25.01),
+    ("max_top_holder_pct", 4.99),
+    ("max_top10_holders_pct", 60.01),
+    ("max_top10_holders_pct", 29.99),
+    ("critical_top10_pct", 80.01),
+    ("critical_top10_pct", 59.99),
+    ("min_lp_locked_pct", 24.99),
+    ("min_lp_locked_pct", 80.01),
+    ("min_meaningful_pool_usd", 499.99),
+    ("min_meaningful_pool_usd", 5000.01),
+])
+def test_filter_policy_rejects_values_outside_bounded_ranges(key, value):
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy[key] = value
+    with pytest.raises(ValueError):
+        risk_guard.validate_policy(policy)
+
+
+def test_filter_policy_requires_critical_holder_threshold_above_warning():
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy["critical_top10_pct"] = policy["max_top10_holders_pct"]
+    with pytest.raises(ValueError, match="debe superar"):
+        risk_guard.validate_policy(policy)
+
+
+def test_filter_policy_can_tune_thresholds_inside_hard_envelope(tmp_path):
+    path = tmp_path / "filter-policy.json"
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {
+            "max_top_holder_pct": 18.0,
+            "max_top10_holders_pct": 45.0,
+            "critical_top10_pct": 65.0,
+            "min_lp_locked_pct": 55.0,
+            "min_meaningful_pool_usd": 1500.0,
+        },
+        "Ajuste respaldado por evidencia para régimen de mercado.",
+    )
+    document = adaptive_policy.load_policy(path)
+    assert proposal["policy"]["max_top_holder_pct"] == 18.0
+    assert document["active_policy"] == adaptive_policy.BASELINE_POLICY
+    assert document["pending"]["proposal_id"] == proposal["proposal_id"]
