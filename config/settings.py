@@ -372,6 +372,11 @@ GAT_WALLET_INTELLIGENCE_ENABLED = _bool_env(
     "GAT_WALLET_INTELLIGENCE_ENABLED",
     False,
 )
+# Operator attestation only; no automatic Helius account-quota API is called.
+GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED = _bool_env(
+    "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED",
+    False,
+)
 GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS = _positive_float_env(
     "GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS",
     86400.0,
