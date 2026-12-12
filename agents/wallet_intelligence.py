@@ -4,6 +4,7 @@ import math
 import os
 import tempfile
 import threading
+from contextlib import contextmanager
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -721,58 +722,118 @@ def summarize_creator_history(creator, launches, scan_result, now):
     }
 
 
+@contextmanager
+def _budget_file_lock(path):
+    """Serialize budget read/modify/write operations across OS processes."""
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_name(f"{path.name}.lock")
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        raise WalletIntelligenceError("BUDGET_LOCK_FAILED") from None
+
+    backend = None
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(fd).st_size == 0:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, b"\\0")
+                os.fsync(fd)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            backend = ("windows", msvcrt)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            backend = ("posix", fcntl)
+    except (ImportError, OSError):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise WalletIntelligenceError("BUDGET_LOCK_FAILED") from None
+
+    try:
+        yield
+    finally:
+        try:
+            if backend and backend[0] == "windows":
+                backend[1].locking(fd, backend[1].LK_UNLCK, 1)
+            elif backend:
+                backend[1].flock(fd, backend[1].LOCK_UN)
+        except OSError:
+            # Closing the descriptor also releases the OS-level lock.
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _reserve(path, now, credits, cycle):
+    if isinstance(credits, bool) or not isinstance(credits, int) or credits <= 0:
+        raise WalletIntelligenceError("BUDGET_RESERVATION_INVALID")
     if cycle["requests_used"] >= settings.WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE:
         raise WalletBudgetExhausted("CYCLE_REQUEST_BUDGET_EXHAUSTED")
-    default = {
-        "schema_version": 1, "utc_date": now.date().isoformat(),
-        "credits_used": 0, "requests_used": 0,
-    }
-    budget = _read_object(path, default)
-    schema_version = budget.get("schema_version")
-    if (
-        isinstance(schema_version, bool)
-        or not isinstance(schema_version, int)
-        or schema_version != 1
-    ):
-        raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
 
-    raw_date = budget.get("utc_date")
-    try:
-        budget_date = (
-            date.fromisoformat(raw_date)
-            if isinstance(raw_date, str)
-            else None
-        )
-    except ValueError:
-        budget_date = None
+    # The in-process _RUN_LOCK is not sufficient when multiple GAT processes
+    # share the same budget file. Keep the complete read/validate/update/write
+    # transaction under an OS-level lock.
+    with _budget_file_lock(path):
+        default = {
+            "schema_version": 1, "utc_date": now.date().isoformat(),
+            "credits_used": 0, "requests_used": 0,
+        }
+        budget = _read_object(path, default)
+        schema_version = budget.get("schema_version")
+        if (
+            isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != 1
+        ):
+            raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
 
-    used = budget.get("credits_used")
-    calls = budget.get("requests_used")
-    if (
-        budget_date is None
-        or budget_date.isoformat() != raw_date
-        or isinstance(used, bool) or not isinstance(used, int) or used < 0
-        or used > settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY
-        or isinstance(calls, bool) or not isinstance(calls, int) or calls < 0
-    ):
-        raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
+        raw_date = budget.get("utc_date")
+        try:
+            budget_date = (
+                date.fromisoformat(raw_date)
+                if isinstance(raw_date, str)
+                else None
+            )
+        except ValueError:
+            budget_date = None
 
-    today = now.date()
-    if budget_date > today:
-        raise WalletIntelligenceError("BUDGET_DATE_IN_FUTURE")
-    if budget_date < today:
-        # Only a valid, strictly earlier UTC date may roll the daily budget.
-        budget = dict(default)
-    if budget["credits_used"] + credits > settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY:
-        raise WalletBudgetExhausted("DAILY_CREDIT_BUDGET_EXHAUSTED")
-    budget["credits_used"] += credits
-    budget["requests_used"] += 1
-    budget["last_reserved_at"] = now.isoformat()
-    _atomic_json(path, budget)
+        used = budget.get("credits_used")
+        calls = budget.get("requests_used")
+        if (
+            budget_date is None
+            or budget_date.isoformat() != raw_date
+            or isinstance(used, bool) or not isinstance(used, int) or used < 0
+            or used > settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY
+            or isinstance(calls, bool) or not isinstance(calls, int) or calls < 0
+        ):
+            raise WalletIntelligenceError("BUDGET_SCHEMA_INVALID")
+
+        today = now.date()
+        if budget_date > today:
+            raise WalletIntelligenceError("BUDGET_DATE_IN_FUTURE")
+        if budget_date < today:
+            # Only a valid, strictly earlier UTC date may roll the daily budget.
+            budget = dict(default)
+        if budget["credits_used"] + credits > settings.WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY:
+            raise WalletBudgetExhausted("DAILY_CREDIT_BUDGET_EXHAUSTED")
+        budget["credits_used"] += credits
+        budget["requests_used"] += 1
+        budget["last_reserved_at"] = now.isoformat()
+        _atomic_json(path, budget)
+
     cycle["requests_used"] += 1
     cycle["credits_estimated"] += credits
-
 
 def _request(method, address, options, *, now, budget_path, cycle, credits,
              request_callable=None):
