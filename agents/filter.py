@@ -8070,6 +8070,41 @@ def main():
     with OUTPUT_FILE.open("w", encoding="utf-8") as file:
         json.dump([], file)
 
+    # Load the versioned policy once per FILTER cycle. Corrupt or invalid
+    # policy state fails closed; static defaults are never silently substituted.
+    try:
+        from agents import adaptive_policy
+
+        active_policy = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )["active_policy"]
+        global MAX_TOP_HOLDER_PCT
+        global MAX_TOP10_HOLDERS_PCT
+        global CRITICAL_TOP10_PCT
+        global MIN_LP_LOCKED_PCT
+        global MIN_MEANINGFUL_POOL_USD
+
+        MAX_TOP_HOLDER_PCT = active_policy["max_top_holder_pct"]
+        MAX_TOP10_HOLDERS_PCT = active_policy["max_top10_holders_pct"]
+        CRITICAL_TOP10_PCT = active_policy["critical_top10_pct"]
+        MIN_LP_LOCKED_PCT = active_policy["min_lp_locked_pct"]
+        MIN_MEANINGFUL_POOL_USD = active_policy["min_meaningful_pool_usd"]
+        print(
+            "[FILTER POLICY] "
+            f"version={active_policy.get('version', 'active')}; "
+            f"top1={MAX_TOP_HOLDER_PCT:g}%; "
+            f"top10={MAX_TOP10_HOLDERS_PCT:g}%; "
+            f"critical={CRITICAL_TOP10_PCT:g}%; "
+            f"lp_locked={MIN_LP_LOCKED_PCT:g}%; "
+            f"pool_usd={MIN_MEANINGFUL_POOL_USD:g}"
+        )
+    except Exception as exc:
+        print(
+            "[FILTER POLICY ERROR] Active policy unavailable; "
+            f"cycle blocked ({type(exc).__name__})."
+        )
+        return
+
     if not INPUT_FILE.exists():
 
         print("\nCandidates file not found.")
