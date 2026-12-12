@@ -229,4 +229,7 @@ __marimo__/
 # GAT generated runtime data
 data/*.json
 data/*.jsonl
+data/*.lock
+data/*.tmp
+data/.*.tmp
 !data/.gitkeep
