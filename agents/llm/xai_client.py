@@ -469,6 +469,77 @@ class XAIResponsesClient:
 
         return "\n".join(text_parts).strip(), function_calls
 
+    @staticmethod
+    def _extract_streamed_response(response):
+        """Consume xAI Responses SSE until the terminal completed event."""
+        if not callable(getattr(response, "iter_lines", None)):
+            raise XAIResponseError("La respuesta streaming xAI no admite SSE.")
+
+        completed = None
+        for raw_line in response.iter_lines(decode_unicode=True):
+            if raw_line is None:
+                continue
+            if isinstance(raw_line, bytes):
+                raw_line = raw_line.decode("utf-8", errors="replace")
+
+            line = raw_line.strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+
+            raw_data = line[5:].strip()
+            if not raw_data or raw_data == "[DONE]":
+                continue
+
+            try:
+                event = json.loads(raw_data)
+            except json.JSONDecodeError:
+                raise XAIResponseError(
+                    "xAI devolvió un evento SSE que no es JSON válido."
+                ) from None
+
+            if not isinstance(event, dict):
+                raise XAIResponseError("xAI devolvió un evento SSE inválido.")
+
+            event_type = event.get("type")
+            if event_type == "response.completed":
+                completed = event.get("response")
+                break
+
+            if event_type == "response.incomplete":
+                response_data = event.get("response")
+                status = (
+                    response_data.get("status")
+                    if isinstance(response_data, dict)
+                    else "incomplete"
+                )
+                raise XAIResponseError(
+                    f"Respuesta xAI no completada: {status!r}."
+                )
+
+            if event_type in {"response.failed", "response.error", "error"}:
+                error = event.get("error")
+                if not isinstance(error, dict):
+                    response_data = event.get("response")
+                    error = (
+                        response_data.get("error")
+                        if isinstance(response_data, dict)
+                        else None
+                    )
+                message = (
+                    error.get("message")
+                    if isinstance(error, dict)
+                    else None
+                )
+                if not isinstance(message, str) or not message.strip():
+                    message = "xAI informó un error durante el streaming."
+                raise XAIAPIError(message[:500])
+
+        if not isinstance(completed, dict):
+            raise XAIResponseError(
+                "El stream xAI terminó sin response.completed."
+            )
+        return completed
+
     def create_response(
         self,
         input,
@@ -482,6 +553,8 @@ class XAIResponsesClient:
         store=None,
         max_turns=None,
         parallel_tool_calls=None,
+        stream=False,
+        reasoning_effort=None,
     ):
         """Create one response. No retries and no automatic tool execution."""
         if not self.enabled:
@@ -489,6 +562,13 @@ class XAIResponsesClient:
 
         if not self.api_key:
             raise XAIConfigurationError("Falta XAI_API_KEY.")
+
+        if not isinstance(stream, bool):
+            raise ValueError("stream debe ser booleano.")
+        if reasoning_effort is not None and reasoning_effort not in {
+            "low", "medium", "high", "xhigh"
+        }:
+            raise ValueError("reasoning_effort no permitido.")
 
         validated_input = self._validate_input(input)
 
@@ -546,6 +626,12 @@ class XAIResponsesClient:
             "max_output_tokens": max_output_tokens,
             "store": store,
         }
+
+        if stream:
+            payload["stream"] = True
+
+        if reasoning_effort is not None:
+            payload["reasoning"] = {"effort": reasoning_effort}
 
         if max_turns is not None:
             payload["max_turns"] = max_turns
@@ -607,6 +693,7 @@ class XAIResponsesClient:
             self._serialize(response_format, "response_format")
             payload["text"] = {"format": copy.deepcopy(response_format)}
 
+        response = None
         try:
             response = self.session.post(
                 f"{self.base_url}/responses",
@@ -616,9 +703,33 @@ class XAIResponsesClient:
                 },
                 json=payload,
                 timeout=self.timeout_seconds,
+                stream=stream,
+            )
+
+            if response.status_code >= 400:
+                try:
+                    error_data = response.json()
+                except (ValueError, json.JSONDecodeError):
+                    error_data = {}
+                if not isinstance(error_data, dict):
+                    error_data = {}
+                error = error_data.get("error", error_data)
+                message = (
+                    error.get("message", "Error API xAI.")
+                    if isinstance(error, dict)
+                    else "Error API xAI."
+                )
+                if not isinstance(message, str):
+                    message = "Error API xAI."
+                raise XAIAPIError(message[:500], status_code=response.status_code)
+
+            data = (
+                self._extract_streamed_response(response)
+                if stream
+                else response.json()
             )
         except requests.Timeout:
-            # No se reintenta: el servidor pudo haber procesado la solicitud.
+            # No se reintenta: xAI pudo haber procesado la solicitud.
             raise XAIRequestError(
                 "Timeout de xAI. No se reintentó para evitar solicitudes duplicadas."
             ) from None
@@ -626,29 +737,19 @@ class XAIResponsesClient:
             raise XAIRequestError(
                 f"Error de transporte xAI: {type(exc).__name__}"
             ) from None
-
-        try:
-            data = response.json()
         except (ValueError, json.JSONDecodeError):
             raise XAIResponseError("xAI devolvió una respuesta que no es JSON.") from None
+        finally:
+            if stream and response is not None:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
 
         if not isinstance(data, dict):
             raise XAIResponseError("El cuerpo de respuesta xAI no es un objeto.")
 
-        if response.status_code >= 400:
-            error = data.get("error", data)
-            if isinstance(error, dict):
-                message = error.get("message", "Error API xAI.")
-            else:
-                message = "Error API xAI."
-
-            if not isinstance(message, str):
-                message = "Error API xAI."
-
-            raise XAIAPIError(
-                message[:500],
-                status_code=response.status_code,
-            )
+        if not isinstance(data, dict):
+            raise XAIResponseError("El cuerpo de respuesta xAI no es un objeto.")
 
         if data.get("error"):
             raise XAIAPIError("xAI informó un error en la respuesta.")
