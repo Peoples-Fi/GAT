@@ -299,7 +299,8 @@ def _build_ranked_record(
         reasons.extend(grok_decision.get("security_concerns", []))
     elif require_grok and (
         grok_choice != "APPROVE"
-        or grok_security in {"ELEVATED", "INSUFFICIENT_DATA"}
+        or grok_security == "INSUFFICIENT_DATA"
+        or (grok_security == "ELEVATED" and not conditional_security)
     ):
         decision = "WATCH"
         reasons.append("GROK DIRECTOR did not approve a fully verified opportunity.")
