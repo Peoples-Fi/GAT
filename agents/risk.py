@@ -348,16 +348,20 @@ def approve_burst_operation(
     reasons = []
     if not isinstance(candidate, dict):
         return {"approved": False, "reasons": ["Candidate is invalid"]}
-    if (
-        candidate.get("execution_status") != "SIMULATION_APPROVED"
-        or candidate.get("simulation_approved") is not True
-        or candidate.get("live_execution") is not False
-        or candidate.get("order_submitted") is not False
-    ):
-        reasons.append("Candidate lacks current PAPER simulation approval")
     if not isinstance(directive, dict):
         return {"approved": False, "reasons": ["Grok directive is invalid"]}
     action = directive.get("action")
+    if action == "BUY":
+        if (
+            candidate.get("execution_status") != "SIMULATION_APPROVED"
+            or candidate.get("simulation_approved") is not True
+        ):
+            reasons.append("BUY requires current-cycle PAPER simulation approval")
+    elif (
+        candidate.get("live_execution") is not False
+        or candidate.get("order_submitted") is not False
+    ):
+        reasons.append("Exit operations must remain PAPER-only")
     mint = candidate.get("mint")
     directive_id = directive.get("directive_id")
     if action not in {"BUY", "SELL", "CLOSE"}:

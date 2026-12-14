@@ -34,13 +34,11 @@ def run_burst_cycle(
     if (
         not isinstance(candidate, dict)
         or candidate.get("mint") != state["mint"]
-        or candidate.get("execution_status") != "SIMULATION_APPROVED"
-        or candidate.get("simulation_approved") is not True
         or candidate.get("live_execution") is not False
         or candidate.get("order_submitted") is not False
     ):
         raise BurstOrchestrationError(
-            "Candidate lacks matching current-cycle PAPER approval."
+            "Candidate and burst state must match and remain PAPER-only."
         )
     if not isinstance(cycle_id, str) or not cycle_id.strip():
         raise BurstOrchestrationError("A cycle ID is required.")

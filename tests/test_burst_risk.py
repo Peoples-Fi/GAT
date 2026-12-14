@@ -60,11 +60,11 @@ def state():
 
 def test_risk_approves_buy_only_within_per_trade_risk_budget():
     result = risk.approve_burst_operation(
-        candidate(), directive("BUY", 0.005), state(), quote(), account()
+        candidate(), directive("BUY", 0.01), state(), quote(), account()
     )
     assert result["approved"] is True
     assert result["action"] == "BUY"
-    assert result["max_amount_sol"] >= 0.005
+    assert result["max_amount_sol"] >= 0.01
     assert result["risk_source"] == "INDEPENDENT_RISK_BURST_GATE"
 
 
@@ -96,6 +96,26 @@ def test_risk_allows_sell_of_existing_inventory_during_loss_lock():
     )
     result = risk.approve_burst_operation(
         candidate(), directive("SELL", 0.000001), position, quote(),
+        account(daily_loss_locked=True),
+    )
+    assert result["approved"] is True
+
+
+def test_risk_allows_exit_even_if_candidate_is_no_longer_eligible():
+    position = state()
+    position, _ = burst_trading.apply_grok_directive(
+        position,
+        {"action": "BUY", "directive_id": "seed", "mint": MINT, "target_sol": 0.02},
+        {"token_price_sol": 0.0001, "observed_at": "2026-12-14T12:00:00+00:00"},
+        {"approved": True, "action": "BUY", "mint": MINT,
+         "directive_id": "seed", "max_amount_sol": 0.02},
+        now="2026-12-14T12:00:00+00:00",
+    )
+    no_longer_eligible = candidate()
+    no_longer_eligible["execution_status"] = "BLOCKED"
+    no_longer_eligible["simulation_approved"] = False
+    result = risk.approve_burst_operation(
+        no_longer_eligible, directive("SELL", 0.000001), position, quote(),
         account(daily_loss_locked=True),
     )
     assert result["approved"] is True
