@@ -427,3 +427,78 @@ def test_unrecognized_elevated_warning_stays_watch():
     result = _rank([item], [])[0]
     assert result["decision"] == "WATCH"
     assert result["security_conditional"] is False
+
+
+
+def test_filter_rejected_is_hard_veto_even_when_grok_says_watch():
+    item = _analyst_candidate(
+        "FilterVetoMint123",
+        filter_status="REJECTED",
+        security_approved=False,
+        security_assessment={
+            "severity": "CRITICAL",
+            "verification_complete": True,
+            "critical_findings": ["Critical authority risk"],
+        },
+        filter_reasons=["FILTER_REJECTED"],
+    )
+    grok = {
+        "status": "COMPLETED",
+        "cycle_id": "cycle-hard-veto",
+        "candidate_count": 1,
+        "portfolio_directive": {
+            "capital_posture": "BALANCED",
+            "risk_budget_multiplier": 1.0,
+            "max_open_positions": 3,
+            "max_total_exposure_pct": 20.0,
+            "max_daily_loss_pct": 3.0,
+        },
+        "candidates": [{
+            "mint": item["mint"],
+            "decision": "WATCH",
+            "security_assessment": "CLEAR",
+            "risk_multiplier": 1.0,
+            "score": 90,
+        }],
+    }
+
+    result = ranker.rank_candidates(
+        [item], [], grok_result=grok, cycle_id="cycle-hard-veto"
+    )[0]
+
+    assert result["decision"] == "REJECT"
+    assert result["filter_status"] == "REJECTED"
+    assert result["execution_authorized"] is False
+
+
+def test_ranker_rejects_grok_result_from_another_cycle():
+    item = _analyst_candidate("CycleMismatchMint123")
+    grok = _default_grok_result([item], [])
+    grok["cycle_id"] = "different-cycle"
+
+    result = ranker.rank_candidates(
+        [item], [], grok_result=grok, cycle_id="current-cycle"
+    )[0]
+
+    assert result["decision"] == "WATCH"
+    assert result["execution_authorized"] is False
+
+
+def test_missing_market_data_is_handled_before_grok_approval():
+    item = _analyst_candidate(
+        "MissingDataBeforeGrok123",
+        market_data={
+            "price_usd": None,
+            "price_observed_at": None,
+            "liquidity": 50000,
+            "volume_1h": 60000,
+            "market_cap": 150000,
+            "age_hours": 5,
+        },
+    )
+    grok = _default_grok_result([item], [])
+    result = ranker.rank_candidates([item], [], grok_result=grok)[0]
+
+    assert result["decision"] == "WATCH"
+    assert "Required market data is missing or invalid." in result["reasons"]
+    assert result["execution_authorized"] is False
