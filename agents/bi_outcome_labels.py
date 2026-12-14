@@ -80,6 +80,23 @@ def _source_map(events):
     return sources
 
 
+def _wilson_interval(successes, total, z=1.959963984540054):
+    if total <= 0:
+        return None, None
+    rate = successes / total
+    denominator = 1 + z * z / total
+    center = (rate + z * z / (2 * total)) / denominator
+    margin = (
+        z
+        * math.sqrt(
+            rate * (1 - rate) / total
+            + z * z / (4 * total * total)
+        )
+        / denominator
+    )
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
 def _label_mint(
     mint,
     observations,
@@ -306,6 +323,10 @@ def build_report(
         stats["rug_rate"] = (
             stats["rug_mints"] / denom if denom else None
         )
+        lower, upper = _wilson_interval(stats["rug_mints"], denom)
+        stats["rug_rate_ci95"] = (
+            [lower, upper] if lower is not None else None
+        )
         stats["sample_status"] = (
             "INSUFFICIENT_SAMPLE"
             if denom < settings.BI_MIN_INDEPENDENT_MINTS
@@ -313,6 +334,35 @@ def build_report(
             if denom < 100
             else "ELIGIBLE_FOR_MANUAL_REVIEW"
         )
+
+    overall_lower, overall_upper = _wilson_interval(rug_count, labeled_count)
+    overall_rug_rate = rug_count / labeled_count if labeled_count else None
+    source_reweighting = {}
+    for source, stats in sorted(source_stats.items()):
+        source_lower, source_upper = (
+            stats["rug_rate_ci95"]
+            if stats["rug_rate_ci95"] is not None
+            else (None, None)
+        )
+        recommendation = "HOLD_INSUFFICIENT_DATA"
+        if (
+            stats["mints_labeled"] >= settings.BI_MIN_INDEPENDENT_MINTS
+            and overall_lower is not None
+            and source_lower is not None
+            and source_upper is not None
+        ):
+            if source_lower > overall_upper:
+                recommendation = "REDUCE_WEIGHT_REVIEW"
+            elif source_upper < overall_lower:
+                recommendation = "INCREASE_WEIGHT_REVIEW"
+            else:
+                recommendation = "NO_CLEAR_DIFFERENCE"
+        source_reweighting[source] = {
+            "recommendation": recommendation,
+            "proposed_weight_change": None,
+            "automatically_applied": False,
+            "basis": "Wilson 95% CI vs pooled labeled-mint rug rate",
+        }
 
     return {
         "schema_version": 1,
@@ -339,6 +389,15 @@ def build_report(
         "by_discovery_source": {
             source: source_stats[source]
             for source in sorted(source_stats)
+        },
+        "source_reweighting_review": {
+            "pooled_rug_rate": overall_rug_rate,
+            "pooled_rug_rate_ci95": (
+                [overall_lower, overall_upper]
+                if overall_lower is not None else None
+            ),
+            "sources": source_reweighting,
+            "automatic_reweighting": False,
         },
         "labels": labels,
         "interpretation": (
