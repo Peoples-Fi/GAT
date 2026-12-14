@@ -8335,6 +8335,10 @@ def analyze_token(candidate):
         status = "PASSED"
 
     # 13. Final result
+    security_assessment = classify_security_findings(
+        critical,
+        warnings,
+    )
 
     return {
         "mint": mint,
@@ -8386,10 +8390,8 @@ def analyze_token(candidate):
             "token_2022_metadata_comparison": metadata_comparison,
         },
         "reasons": reasons,
-        "security_assessment": classify_security_findings(
-            critical,
-            warnings,
-        ),
+        "reason_codes": security_assessment["reason_codes"],
+        "security_assessment": security_assessment,
     }
 
 # ============================================================
@@ -8618,6 +8620,21 @@ def main():
     print(f"PASSED: {passed}")
     print(f"REVIEW: {review}")
     print(f"REJECTED: {rejected}")
+
+    severity_counts = {}
+    reason_code_counts = {}
+    for item in results:
+        assessment = item.get("security_assessment")
+        if not isinstance(assessment, dict):
+            continue
+        severity = assessment.get("severity", "UNKNOWN")
+        severity_counts[severity] = severity_counts.get(severity, 0) + 1
+        for code in assessment.get("reason_codes", []):
+            if isinstance(code, str) and code:
+                reason_code_counts[code] = reason_code_counts.get(code, 0) + 1
+
+    print(f"SEVERITY_COUNTS: {json.dumps(severity_counts, sort_keys=True)}")
+    print(f"REASON_CODE_COUNTS: {json.dumps(reason_code_counts, sort_keys=True)}")
     print(
         f"RPC HTTP requests: "
         f"{_rpc_http_requests}/{RPC_MAX_HTTP_REQUESTS}"
