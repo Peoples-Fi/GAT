@@ -134,7 +134,7 @@ class DirectorDecision(BaseModel):
     rationale: str = Field(min_length=1, max_length=2000)
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: list[Evidence] = Field(max_length=20)
-    policy_changes: list[PolicyChange] = Field(max_length=9)
+    policy_changes: list[PolicyChange] = Field(max_length=1)
     strategy_changes: list[StrategyChange] = Field(max_length=40)
     required_validation: list[ValidationGate] = Field(max_length=5)
 
@@ -158,8 +158,10 @@ class DirectorDecision(BaseModel):
             raise ValueError("Los requisitos de validación no pueden repetirse.")
 
         if self.action == "PROPOSE_POLICY":
-            if not self.policy_changes:
-                raise ValueError("PROPOSE_POLICY requiere cambios de riesgo.")
+            if len(self.policy_changes) != 1:
+                raise ValueError(
+                    "PROPOSE_POLICY debe modificar exactamente un parámetro."
+                )
 
             if self.strategy_changes:
                 raise ValueError(

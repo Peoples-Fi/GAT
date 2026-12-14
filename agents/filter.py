@@ -130,6 +130,117 @@ _rpc_budget_exhausted = False
 _last_rpc_request_time = 0.0
 _last_rpc_errors = {}
 
+def collect_verified_pool_vault_exclusions(lp_verification):
+    """Collect only independently verified pool PDAs and explicit vault accounts."""
+    pools = set()
+    vaults = set()
+    if not isinstance(lp_verification, dict):
+        return {"pool_authorities": [], "vault_accounts": []}
+
+    markets = lp_verification.get("markets")
+    if not isinstance(markets, list):
+        return {"pool_authorities": [], "vault_accounts": []}
+
+    for item in markets:
+        if not isinstance(item, dict):
+            continue
+        pool = item.get("pool")
+        verified = (
+            item.get("pool_pda_verified") is True
+            or (
+                item.get("pool_verified") is True
+                and item.get("pair_verified") is True
+            )
+        )
+        if not verified or not isinstance(pool, str) or not pool.strip():
+            continue
+        pools.add(pool.strip())
+
+        pool_data = item.get("pool_data")
+        if isinstance(pool_data, dict):
+            for key in (
+                "pool_base_token_account",
+                "pool_quote_token_account",
+                "token_a_vault",
+                "token_b_vault",
+                "token_x_vault",
+                "token_y_vault",
+            ):
+                value = pool_data.get(key)
+                if isinstance(value, str) and value.strip():
+                    vaults.add(value.strip())
+
+        for key in ("base_vault", "quote_vault"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                vaults.add(value.strip())
+            elif isinstance(value, dict):
+                for address_key in ("address", "pubkey", "account"):
+                    address = value.get(address_key)
+                    if isinstance(address, str) and address.strip():
+                        vaults.add(address.strip())
+
+    return {
+        "pool_authorities": sorted(pools),
+        "vault_accounts": sorted(vaults),
+    }
+
+
+def _holder_concentration_from_balances(
+    account_balances,
+    authority_balances,
+    eligible_supply,
+):
+    """Return concentration over circulating holders, excluding verified pool custody."""
+    if (
+        isinstance(eligible_supply, bool)
+        or not isinstance(eligible_supply, Decimal)
+        or not eligible_supply.is_finite()
+        or eligible_supply <= 0
+    ):
+        raise ValueError("Eligible holder supply is unavailable after pool/vault exclusions.")
+
+    accounts = sorted(
+        account_balances,
+        key=lambda item: item["amount"],
+        reverse=True,
+    )
+    authorities = sorted(
+        authority_balances.items(),
+        key=lambda item: item[1]["amount"],
+        reverse=True,
+    )
+    if not accounts or not authorities:
+        raise ValueError("No eligible non-pool holder accounts remain.")
+
+    top1_account_pct = accounts[0]["amount"] / eligible_supply * Decimal("100")
+    top20_accounts_pct = sum(
+        (item["amount"] for item in accounts[:20]), Decimal("0")
+    ) / eligible_supply * Decimal("100")
+    top1_authority_pct = authorities[0][1]["amount"] / eligible_supply * Decimal("100")
+    top20_authorities_pct = sum(
+        (item[1]["amount"] for item in authorities[:20]), Decimal("0")
+    ) / eligible_supply * Decimal("100")
+
+    percentages = (
+        top1_account_pct,
+        top20_accounts_pct,
+        top1_authority_pct,
+        top20_authorities_pct,
+    )
+    if any(not item.is_finite() or item < 0 or item > Decimal("100.01") for item in percentages):
+        raise ValueError("Inconsistent eligible holder concentration percentages.")
+
+    return {
+        "top1_account_pct": top1_account_pct,
+        "top20_accounts_pct": top20_accounts_pct,
+        "top1_authority_pct": top1_authority_pct,
+        "top20_authorities_pct": top20_authorities_pct,
+        "eligible_holder_supply": eligible_supply,
+        "eligible_accounts_checked": len(accounts),
+        "eligible_authorities_checked": len(authorities),
+    }
+
 # ============================================================
 # HTTP REQUEST HANDLER
 # ============================================================
@@ -5497,13 +5608,29 @@ def analyze_wallet_transaction_history(
 
     }
 
-def get_rpc_holder_data(mint):
+def get_rpc_holder_data(
+    mint,
+    *,
+    excluded_accounts=None,
+    excluded_authorities=None,
+):
 
     # --------------------------------------------------------
     # CONFIGURATION
     # --------------------------------------------------------
 
     MAX_AUTHORITY_ATTEMPTS = 3
+    excluded_account_addresses = {
+        item.strip()
+        for item in (excluded_accounts or [])
+        if isinstance(item, str) and item.strip()
+    }
+    excluded_authority_addresses = {
+        item.strip()
+        for item in (excluded_authorities or [])
+        if isinstance(item, str) and item.strip()
+    }
+    excluded_account_balances = {}
 
     # --------------------------------------------------------
     # 1. GET TOKEN SUPPLY
@@ -5599,6 +5726,7 @@ def get_rpc_holder_data(mint):
             )
 
         balances = []
+        excluded_account_balances.clear()
 
         for account in largest_accounts:
 
@@ -5630,10 +5758,14 @@ def get_rpc_holder_data(mint):
                     "Negative token account balance"
                 )
 
-            balances.append({
+            normalized = {
                 "address": address,
                 "amount": Decimal(amount),
-            })
+            }
+            if address in excluded_account_addresses:
+                excluded_account_balances[address] = Decimal(amount)
+                continue
+            balances.append(normalized)
 
         balances.sort(
             key=lambda item: item["amount"],
@@ -5693,20 +5825,22 @@ def get_rpc_holder_data(mint):
 
     def calculate_account_concentration(current_balances):
 
+        eligible_supply = (
+            total_supply
+            - sum(excluded_account_balances.values(), Decimal("0"))
+        )
+        if eligible_supply <= 0 or not current_balances:
+            raise ValueError("No eligible holder supply remains after pool/vault exclusion.")
+
         top20_amount = sum(
-            (
-                item["amount"]
-                for item in current_balances
-            ),
+            (item["amount"] for item in current_balances),
             Decimal("0"),
         )
-
         top1_pct = (
-            current_balances[0]["amount"] / total_supply
+            current_balances[0]["amount"] / eligible_supply
         ) * Decimal("100")
-
         top20_pct = (
-            top20_amount / total_supply
+            top20_amount / eligible_supply
         ) * Decimal("100")
 
         if top20_pct > Decimal("100.01"):
@@ -5756,6 +5890,12 @@ def get_rpc_holder_data(mint):
         ),
 
         "accounts_checked": len(balances),
+        "excluded_pool_vault_account_count": len(excluded_account_balances),
+        "excluded_pool_vault_accounts": sorted(excluded_account_balances),
+        "excluded_pool_vault_balance_raw": str(
+            sum(excluded_account_balances.values(), Decimal("0"))
+        ),
+        "excluded_pool_authorities": sorted(excluded_authority_addresses),
 
         "authority_analysis_available": False,
 
@@ -5820,6 +5960,9 @@ def get_rpc_holder_data(mint):
         # ----------------------------------------------------
 
         authority_balances = {}
+        eligible_account_balances = []
+        excluded_authority_balance = Decimal("0")
+        excluded_authority_accounts = 0
         ownership_errors = []
         balance_mismatch_errors = []
 
@@ -5923,6 +6066,17 @@ def get_rpc_holder_data(mint):
                     raise ValueError(
                         "Invalid token account authority"
                     )
+
+                # --------------------------------------------
+                # EXCLUDE VERIFIED POOL PDA CUSTODY
+                # --------------------------------------------
+
+                if token_account_authority in excluded_authority_addresses:
+                    excluded_authority_balance += token_account["amount"]
+                    excluded_authority_accounts += 1
+                    continue
+
+                eligible_account_balances.append(token_account)
 
                 # --------------------------------------------
                 # GROUP BALANCES BY AUTHORITY
@@ -6152,13 +6306,27 @@ def get_rpc_holder_data(mint):
         # 10. OWNERSHIP COVERAGE
         # ----------------------------------------------------
 
-        identified_accounts = sum(
-            item["accounts"]
-            for item in authority_balances.values()
+        identified_accounts = (
+            sum(item["accounts"] for item in authority_balances.values())
+            + excluded_authority_accounts
         )
 
-        result["accounts_with_owner_identified"] = (
-            identified_accounts
+        result["accounts_with_owner_identified"] = identified_accounts
+        result["excluded_pool_vault_account_count"] = (
+            len(excluded_account_balances) + excluded_authority_accounts
+        )
+        result["excluded_pool_authority_accounts"] = excluded_authority_accounts
+        explicit_excluded_amount = sum(
+            excluded_account_balances.values(), Decimal("0")
+        )
+        total_excluded_balance = (
+            explicit_excluded_amount + excluded_authority_balance
+        )
+        eligible_holder_supply = total_supply - total_excluded_balance
+        result["excluded_pool_vault_balance_raw"] = str(total_excluded_balance)
+        result["eligible_holder_supply"] = (
+            float(eligible_holder_supply / (Decimal(10) ** decimals))
+            if eligible_holder_supply > 0 else 0.0
         )
 
         result["unique_authorities_checked"] = len(
@@ -6207,13 +6375,33 @@ def get_rpc_holder_data(mint):
             Decimal("0"),
         )
 
-        top1_authority_pct = (
-            top1_authority_amount / total_supply
-        ) * Decimal("100")
+        try:
+            filtered_concentration = _holder_concentration_from_balances(
+                eligible_account_balances,
+                authority_balances,
+                eligible_holder_supply,
+            )
+        except ValueError as exc:
+            result["authority_analysis_reason"] = str(exc)
+            return result
 
-        top20_authority_pct = (
-            top20_authority_amount / total_supply
-        ) * Decimal("100")
+        top1_pct = filtered_concentration["top1_account_pct"]
+        top20_pct = filtered_concentration["top20_accounts_pct"]
+        top1_authority_pct = filtered_concentration["top1_authority_pct"]
+        top20_authority_pct = filtered_concentration["top20_authorities_pct"]
+        result.update({
+            "top1_account_pct": round(float(top1_pct), 2),
+            "top20_accounts_pct": round(float(top20_pct), 2),
+            "eligible_accounts_checked": filtered_concentration[
+                "eligible_accounts_checked"
+            ],
+            "eligible_authorities_checked": filtered_concentration[
+                "eligible_authorities_checked"
+            ],
+            "excluded_pool_vault_authority_balance_raw": str(
+                excluded_authority_balance
+            ),
+        })
 
         if top20_authority_pct > Decimal("100.01"):
 
@@ -7205,83 +7393,149 @@ def analyze_top_authority_histories(rpc_holders):
     return result
 
 
-def classify_security_findings(critical_findings, warning_findings):
-    """Separa peligros confirmados de riesgos observados y brechas de datos.
+_FILTER_WARNING_RULES = (
+    ("RugCheck moderate risk score:", "RUGCHECK_MODERATE_RISK", "ELEVATED"),
+    ("Top holder concentration:", "TOP_HOLDER_CONCENTRATION", "ELEVATED"),
+    ("Top 10 holders concentration:", "TOP10_HOLDER_CONCENTRATION", "ELEVATED"),
+    ("Insider networks detected:", "INSIDER_NETWORKS_DETECTED", "ELEVATED"),
+    ("Token metadata is mutable", "TOKEN_METADATA_MUTABLE", "ELEVATED"),
+    ("Independent RPC top account concentration:", "RPC_TOP_ACCOUNT_CONCENTRATION", "ELEVATED"),
+    ("RugCheck warnings:", "RUGCHECK_WARNING_FLAGS", "ELEVATED"),
+    ("Transfer fee configuration detected;", "TOKEN_TRANSFER_FEE_CONFIG", "ELEVATED"),
+    ("Default account state configuration detected;", "TOKEN_DEFAULT_ACCOUNT_STATE", "ELEVATED"),
+    ("Transfer hook detected;", "TOKEN_TRANSFER_HOOK", "ELEVATED"),
+    ("Pausable token configuration detected;", "TOKEN_PAUSABLE_CONFIG", "ELEVATED"),
+    ("Confidential transfer fee configuration detected", "TOKEN_CONFIDENTIAL_FEE_CONFIG", "ELEVATED"),
+    ("Interest-bearing configuration detected;", "TOKEN_INTEREST_BEARING_CONFIG", "ELEVATED"),
+    ("Scaled UI amount configuration detected;", "TOKEN_SCALED_UI_AMOUNT", "ELEVATED"),
+    ("High token concentration under one authority:", "HIGH_AUTHORITY_CONCENTRATION", "ELEVATED"),
+    ("High concentration among authorities", "HIGH_TOP20_AUTHORITY_CONCENTRATION", "ELEVATED"),
+    ("Low LP locked percentage in meaningful markets:", "LOW_LP_LOCK_PERCENTAGE", "ELEVATED"),
+    ("Locker records found, but lock validity", "LOCKER_RECORDS_UNVERIFIED", "ELEVATED"),
+    ("LP lock reported by market data,", "LP_LOCK_NOT_INDEPENDENTLY_VERIFIED", "ELEVATED"),
+    ("Token-2022 metadata discrepancy detected", "TOKEN2022_METADATA_MISMATCH", "ELEVATED"),
+    ("Creator history: suspicious prior launches", "CREATOR_PRIOR_LAUNCH_RISK", "ELEVATED"),
+    ("Creator history: RugCheck", "CREATOR_HISTORY_RISK_CONTEXT", "ELEVATED"),
+    ("Creator history: Creator history contains invalid records", "CREATOR_HISTORY_INVALID_RECORDS", "GAP"),
+    ("Creator history: Duplicate creator token records", "CREATOR_HISTORY_DUPLICATE_RECORDS", "GAP"),
+    ("Creator history: Some creator token records have missing", "CREATOR_HISTORY_MISSING_FIELDS", "GAP"),
+    ("Creator history: Creator history completeness cannot", "CREATOR_HISTORY_INCOMPLETE", "GAP"),
+    ("Creator history: No valid creator token records", "CREATOR_HISTORY_EMPTY", "GAP"),
+    ("RugCheck report unavailable", "RUGCHECK_REPORT_UNAVAILABLE", "GAP"),
+    ("Unable to verify security report", "SECURITY_REPORT_UNVERIFIED", "GAP"),
+    ("Locker information unavailable", "LOCKER_INFORMATION_UNAVAILABLE", "GAP"),
+    ("Independent LP verification unavailable", "LP_VERIFICATION_UNAVAILABLE", "GAP"),
+    ("Token-2022 extensions could not be verified", "TOKEN2022_EXTENSION_DATA_UNAVAILABLE", "GAP"),
+    ("RPC holder verification unavailable", "RPC_HOLDER_DATA_UNAVAILABLE", "GAP"),
+    ("Mint authority information unavailable", "MINT_AUTHORITY_DATA_UNAVAILABLE", "GAP"),
+    ("Freeze authority information unavailable", "FREEZE_AUTHORITY_DATA_UNAVAILABLE", "GAP"),
+    ("RugCheck normalized score unavailable", "RUGCHECK_SCORE_UNAVAILABLE", "GAP"),
+    ("RugCheck holder concentration data is invalid", "RUGCHECK_HOLDER_DATA_INVALID", "GAP"),
+    ("RugCheck holder concentration unavailable", "RUGCHECK_HOLDER_DATA_UNAVAILABLE", "GAP"),
+    ("Insider graph contains", "INSIDER_GRAPH_INVALID_OR_INCOMPLETE", "GAP"),
+    ("RugCheck insider graph analysis is incomplete", "INSIDER_GRAPH_INCOMPLETE", "GAP"),
+    ("Unknown or missing insider network type", "INSIDER_NETWORK_TYPE_UNAVAILABLE", "GAP"),
+    ("Metadata mutability information unavailable", "METADATA_MUTABILITY_UNAVAILABLE", "GAP"),
+    ("No meaningful liquidity market verified", "NO_MEANINGFUL_LIQUIDITY_MARKET", "GAP"),
+    ("LP lock information incomplete in meaningful markets", "LP_LOCK_DATA_INCOMPLETE", "GAP"),
+    ("No independent locker records or verified LP lock found", "NO_VERIFIED_LP_LOCK", "GAP"),
+    ("Unknown Token-2022 extensions detected", "UNKNOWN_TOKEN2022_EXTENSION", "GAP"),
+    ("Token-2022 metadata comparison incomplete", "TOKEN2022_METADATA_COMPARISON_INCOMPLETE", "GAP"),
+    ("Token program unavailable;", "TOKEN_PROGRAM_UNAVAILABLE", "GAP"),
+    ("Independent RPC account concentration unavailable", "RPC_ACCOUNT_CONCENTRATION_UNAVAILABLE", "GAP"),
+    ("RPC authority concentration analysis unavailable:", "RPC_AUTHORITY_CONCENTRATION_UNAVAILABLE", "GAP"),
+    ("RPC authority concentration data is invalid", "RPC_AUTHORITY_CONCENTRATION_INVALID", "GAP"),
+    ("Authority transaction history analysis is incomplete:", "AUTHORITY_HISTORY_INCOMPLETE", "GAP"),
+    ("Authority history:", "AUTHORITY_HISTORY_WARNING", "GAP"),
+    ("Creator history:", "CREATOR_HISTORY_WARNING", "GAP"),
+)
 
-    Esta clasificación es descriptiva: no cambia el status de FILTER ni
-    concede aprobación cuando la verificación está incompleta.
-    """
+
+def _structured_filter_warning(warning):
+    """Map a stable warning prefix to a code; unknowns fail closed as data gaps."""
+    text = str(warning).strip()
+    for prefix, code, category in _FILTER_WARNING_RULES:
+        if text.startswith(prefix):
+            return {
+                "code": code,
+                "category": category,
+                "message": text,
+            }
+    return {
+        "code": "FILTER_UNCLASSIFIED_WARNING",
+        "category": "GAP",
+        "message": text,
+    }
+
+
+_CONDITIONAL_FILTER_CODES = {
+    "RUGCHECK_MODERATE_RISK",
+    "TOP_HOLDER_CONCENTRATION",
+    "TOP10_HOLDER_CONCENTRATION",
+    "INSIDER_NETWORKS_DETECTED",
+    "TOKEN_METADATA_MUTABLE",
+    "RPC_TOP_ACCOUNT_CONCENTRATION",
+}
+
+
+def classify_security_findings(critical_findings, warning_findings):
+    """Classify FILTER findings using structured codes, never substring heuristics."""
     critical = [
         str(item).strip()
         for item in (critical_findings or [])
         if str(item).strip()
     ]
-    warnings = [
-        str(item).strip()
+    warning_records = [
+        _structured_filter_warning(item)
         for item in (warning_findings or [])
         if str(item).strip()
     ]
-
-    gap_markers = (
-        "unavailable",
-        "not available",
-        "incomplete",
-        "invalid",
-        "could not",
-        "unable to",
-        "missing",
-        "not found",
-        "failed",
-        "unknown",
-        "error",
+    gap_records = [
+        item for item in warning_records if item["category"] == "GAP"
+    ]
+    elevated_records = [
+        item for item in warning_records if item["category"] == "ELEVATED"
+    ]
+    critical_codes = (
+        ["FILTER_CRITICAL_FINDING"] if critical else []
     )
-    verification_gaps = []
-    elevated_findings = []
-
-    for warning in warnings:
-        normalized = warning.lower()
-        if any(marker in normalized for marker in gap_markers):
-            verification_gaps.append(warning)
-        else:
-            elevated_findings.append(warning)
+    gap_codes = [item["code"] for item in gap_records]
+    elevated_codes = [item["code"] for item in elevated_records]
 
     if critical:
         severity = "CRITICAL"
-    elif verification_gaps and elevated_findings:
+    elif gap_records and elevated_records:
         severity = "ELEVATED_AND_UNVERIFIED"
-    elif verification_gaps:
+    elif gap_records:
         severity = "UNVERIFIED"
-    elif elevated_findings:
+    elif elevated_records:
         severity = "ELEVATED"
     else:
         severity = "CLEAR"
 
-    conditional_prefixes = (
-        "rugcheck moderate risk score:",
-        "token metadata is mutable",
-        "insider networks detected:",
-        "top holder concentration:",
-        "top 10 holders concentration:",
-        "independent rpc top account concentration:",
-    )
     conditional_eligible = (
         severity == "ELEVATED"
         and not critical
-        and not verification_gaps
-        and bool(elevated_findings)
-        and all(
-            warning.lower().startswith(conditional_prefixes)
-            for warning in elevated_findings
-        )
+        and bool(elevated_codes)
+        and all(code in _CONDITIONAL_FILTER_CODES for code in elevated_codes)
     )
 
     return {
         "severity": severity,
-        "verification_complete": not verification_gaps,
+        "verification_complete": not gap_records,
         "conditional_eligible": conditional_eligible,
         "critical_findings": critical,
-        "elevated_findings": elevated_findings,
-        "verification_gaps": verification_gaps,
+        "critical_codes": critical_codes,
+        "elevated_findings": [
+            item["message"] for item in elevated_records
+        ],
+        "elevated_codes": elevated_codes,
+        "verification_gaps": [
+            item["message"] for item in gap_records
+        ],
+        "verification_gap_codes": gap_codes,
+        "reason_codes": critical_codes + elevated_codes + gap_codes,
+        "finding_records": warning_records,
     }
 
 
@@ -7858,9 +8112,17 @@ def analyze_token(candidate):
             "fields": {},
         }
 
-    # 10. Independent Solana RPC holder verification
-
-    rpc_holders = get_rpc_holder_data(mint)
+    # 10. Independent Solana RPC holder verification.
+    # Exclude only pool PDAs and vault token accounts proven by on-chain
+    # protocol verification; never guess wallet addresses from labels.
+    holder_exclusions = collect_verified_pool_vault_exclusions(
+        lp_verification
+    )
+    rpc_holders = get_rpc_holder_data(
+        mint,
+        excluded_accounts=holder_exclusions["vault_accounts"],
+        excluded_authorities=holder_exclusions["pool_authorities"],
+    )
 
     if not isinstance(rpc_holders, dict):
 
@@ -8076,6 +8338,10 @@ def analyze_token(candidate):
         status = "PASSED"
 
     # 13. Final result
+    security_assessment = classify_security_findings(
+        critical,
+        warnings,
+    )
 
     return {
         "mint": mint,
@@ -8100,6 +8366,7 @@ def analyze_token(candidate):
             ),
             "holder_concentration": holder_data,
             "rpc_holder_data": rpc_holders,
+            "pool_vault_holder_exclusions": holder_exclusions,
             "rpc_account_concentration": rpc_account_concentration,
             "rpc_authority_concentration": rpc_authority_concentration,
             "authority_transaction_analysis": authority_transaction_analysis,
@@ -8126,10 +8393,8 @@ def analyze_token(candidate):
             "token_2022_metadata_comparison": metadata_comparison,
         },
         "reasons": reasons,
-        "security_assessment": classify_security_findings(
-            critical,
-            warnings,
-        ),
+        "reason_codes": security_assessment["reason_codes"],
+        "security_assessment": security_assessment,
     }
 
 # ============================================================
@@ -8358,6 +8623,21 @@ def main():
     print(f"PASSED: {passed}")
     print(f"REVIEW: {review}")
     print(f"REJECTED: {rejected}")
+
+    severity_counts = {}
+    reason_code_counts = {}
+    for item in results:
+        assessment = item.get("security_assessment")
+        if not isinstance(assessment, dict):
+            continue
+        severity = assessment.get("severity", "UNKNOWN")
+        severity_counts[severity] = severity_counts.get(severity, 0) + 1
+        for code in assessment.get("reason_codes", []):
+            if isinstance(code, str) and code:
+                reason_code_counts[code] = reason_code_counts.get(code, 0) + 1
+
+    print(f"SEVERITY_COUNTS: {json.dumps(severity_counts, sort_keys=True)}")
+    print(f"REASON_CODE_COUNTS: {json.dumps(reason_code_counts, sort_keys=True)}")
     print(
         f"RPC HTTP requests: "
         f"{_rpc_http_requests}/{RPC_MAX_HTTP_REQUESTS}"

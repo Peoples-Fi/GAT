@@ -2,7 +2,8 @@
 import os
 import time
 import requests
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -677,8 +678,48 @@ def select_best_pair(address, pairs):
     return matching[0][1]
 
 
+def _provider_price_timestamp(pair):
+    """Return a timestamp explicitly emitted by the market-data provider.
+
+    Never substitute the local request time: receipt time is not quote time.
+    """
+    for field in (
+        "priceUpdatedAt",
+        "priceObservedAt",
+        "lastTradeAt",
+        "lastTradeTimestamp",
+        "updatedAt",
+    ):
+        value = pair.get(field)
+        parsed = None
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(
+                    value.replace("Z", "+00:00")
+                )
+            except ValueError:
+                parsed = None
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                epoch = float(value)
+                if epoch > 10_000_000_000:
+                    epoch /= 1000.0
+                if math.isfinite(epoch) and epoch > 0:
+                    parsed = datetime.fromtimestamp(epoch, timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                parsed = None
+        if parsed is None or parsed.tzinfo is None:
+            continue
+        parsed = parsed.astimezone(timezone.utc)
+        if parsed <= datetime.now(timezone.utc) + timedelta(seconds=5):
+            return parsed.isoformat(), field
+    return None, None
+
+
 def extract_metrics(pair):
-    now_ms = datetime.now(timezone.utc).timestamp() * 1000
+    now = datetime.now(timezone.utc)
+    now_ms = now.timestamp() * 1000
+    provider_timestamp, provider_timestamp_field = _provider_price_timestamp(pair)
 
     created_at = number(pair.get("pairCreatedAt"))
     age_hours = (
@@ -704,10 +745,12 @@ def extract_metrics(pair):
         "dex": pair.get("dexId"),
         "url": pair.get("url"),
         "price_usd": number(pair.get("priceUsd")),
-        "price_observed_at": datetime.fromtimestamp(
-            now_ms / 1000,
-            timezone.utc,
-        ).isoformat(),
+        "price_observed_at": provider_timestamp,
+        "price_timestamp_quality": (
+            "PROVIDER" if provider_timestamp else "UNKNOWN"
+        ),
+        "price_timestamp_field": provider_timestamp_field,
+        "market_observed_at": now.isoformat(),
         "market_cap": number(pair.get("marketCap")),
         "liquidity": number(liquidity.get("usd"), 0),
         "volume_1h": number(volume.get("h1"), 0),
@@ -728,7 +771,10 @@ def append_market_observation(metrics):
 
     mint = metrics.get("address")
     pair_address = metrics.get("pair_address")
-    observed_at = metrics.get("price_observed_at")
+    observed_at = (
+        metrics.get("market_observed_at")
+        or metrics.get("price_observed_at")
+    )
 
     if not all(
         isinstance(value, str) and value.strip()
@@ -755,6 +801,11 @@ def append_market_observation(metrics):
         "pair_address": pair_address.strip(),
         "dex": metrics.get("dex"),
         "observed_at": observed_at,
+        "price_observed_at": metrics.get("price_observed_at"),
+        "price_timestamp_quality": metrics.get(
+            "price_timestamp_quality", "LEGACY_UNVERIFIED"
+        ),
+        "price_timestamp_field": metrics.get("price_timestamp_field"),
         "price_usd": finite_number(metrics.get("price_usd")),
         "liquidity_usd": finite_number(metrics.get("liquidity")),
         "market_cap_usd": finite_number(metrics.get("market_cap")),
@@ -795,7 +846,10 @@ def capture_first_market_observation(record, metrics):
         return False
 
     price = metrics.get("price_usd")
-    observed_at = metrics.get("price_observed_at")
+    observed_at = (
+        metrics.get("market_observed_at")
+        or metrics.get("price_observed_at")
+    )
     pair_address = metrics.get("pair_address")
 
     if (
@@ -811,7 +865,18 @@ def capture_first_market_observation(record, metrics):
         return False
 
     record["first_market_observation_at"] = observed_at
+    record["first_market_price_observed_at"] = metrics.get("price_observed_at")
+    record["first_market_price_timestamp_quality"] = metrics.get(
+        "price_timestamp_quality", "LEGACY_UNVERIFIED"
+    )
     record["first_market_price_usd"] = float(price)
+    first_liquidity = number(metrics.get("liquidity"))
+    record["first_market_liquidity_usd"] = (
+        first_liquidity
+        if first_liquidity is not None and math.isfinite(first_liquidity)
+        and first_liquidity > 0
+        else None
+    )
     record["first_market_pair_address"] = pair_address.strip()
     record["first_market_dex"] = metrics.get("dex")
     record["first_market_source"] = "dexscreener"
@@ -899,7 +964,15 @@ def append_scout_evaluation(
         "name": metrics.get("name"),
         "pair_address": metrics.get("pair_address"),
         "dex": metrics.get("dex"),
-        "observed_at": metrics.get("price_observed_at"),
+        "observed_at": (
+            metrics.get("market_observed_at")
+            or metrics.get("price_observed_at")
+        ),
+        "price_observed_at": metrics.get("price_observed_at"),
+        "price_timestamp_quality": metrics.get(
+            "price_timestamp_quality", "LEGACY_UNVERIFIED"
+        ),
+        "price_timestamp_field": metrics.get("price_timestamp_field"),
         "first_seen_at": record.get("first_seen_at"),
         "first_market_observation_at": record.get(
             "first_market_observation_at"

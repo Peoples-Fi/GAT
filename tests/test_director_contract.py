@@ -160,18 +160,18 @@ def test_no_change_cannot_include_policy_changes():
         DirectorDecision.model_validate(payload)
 
 
-def test_duplicate_policy_parameters_are_rejected():
+def test_policy_proposal_rejects_multiple_parameters():
     payload = base_decision(
         action="PROPOSE_POLICY",
         evidence=evidence(),
         policy_changes=[
             {"parameter": "risk_per_trade_pct", "proposed_value": 0.9},
-            {"parameter": "risk_per_trade_pct", "proposed_value": 0.8},
+            {"parameter": "max_total_exposure_pct", "proposed_value": 15.0},
         ],
         required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
     )
 
-    with pytest.raises(ValidationError, match="repetir"):
+    with pytest.raises(ValidationError):
         DirectorDecision.model_validate(payload)
 
 
@@ -363,10 +363,6 @@ def test_filter_threshold_proposal_is_validated_inside_hard_envelope():
         evidence=evidence(),
         policy_changes=[
             {"parameter": "max_top_holder_pct", "proposed_value": 18.0},
-            {"parameter": "max_top10_holders_pct", "proposed_value": 45.0},
-            {"parameter": "critical_top10_pct", "proposed_value": 68.0},
-            {"parameter": "min_lp_locked_pct", "proposed_value": 55.0},
-            {"parameter": "min_meaningful_pool_usd", "proposed_value": 1500.0},
         ],
         required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
     )
@@ -375,7 +371,6 @@ def test_filter_threshold_proposal_is_validated_inside_hard_envelope():
 
     assert result["activation_allowed"] is False
     assert result["proposed_policy"]["max_top_holder_pct"] == 18.0
-    assert result["proposed_policy"]["critical_top10_pct"] == 68.0
 
 
 def test_filter_threshold_proposal_outside_hard_envelope_is_rejected():

@@ -27,6 +27,11 @@ def configure_engine(monkeypatch, tmp_path):
     monkeypatch.setattr(paper_trader, "MAX_PRICE_AGE_SECONDS", 60.0)
     monkeypatch.setattr(paper_trader, "REENTRY_COOLDOWN_SECONDS", 3600)
     monkeypatch.setattr(paper_trader, "MIN_POSITION_USD", 1.0)
+    monkeypatch.setattr(paper_trader, "INVALID_QUOTE_WRITE_OFF_CYCLES", 3)
+    monkeypatch.setattr(paper_trader, "LIQUIDITY_COLLAPSE_RATIO", 0.10)
+    monkeypatch.setattr(paper_trader, "LIQUIDITY_IMPACT_BPS", 2500.0)
+    monkeypatch.setattr(paper_trader, "PESSIMISTIC_EXTRA_SLIPPAGE_BPS", 300.0)
+    monkeypatch.setattr(paper_trader, "PESSIMISTIC_MAX_SLIPPAGE_BPS", 5000.0)
     monkeypatch.setattr(paper_trader, "POLICY_FILE", tmp_path / "adaptive_policy.json")
 
 
@@ -854,4 +859,182 @@ def test_conditional_paper_entry_rejects_full_risk_multiplier():
     assert state["positions"] == {}
     assert summary["decisions"][0]["reason"] == (
         "CONDITIONAL_RISK_MULTIPLIER_REQUIRED"
+    )
+
+
+
+def test_unquoted_position_is_written_off_after_configured_missing_cycles():
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    for minute in (1, 2, 3):
+        state, summary = paper_trader.process_cycle(
+            [],
+            state=state,
+            quotes={},
+            now=NOW + timedelta(minutes=minute),
+        )
+
+    assert state["positions"] == {}
+    assert len(summary["exits_closed"]) == 1
+    trade = summary["exits_closed"][0]
+    assert trade["exit_reason"] == "RUG_WRITE_OFF_NO_VALID_QUOTE"
+    assert trade["realized_pnl_usd"] < 0
+    assert trade["pessimistic_realized_pnl_usd"] == trade["realized_pnl_usd"]
+
+
+def test_liquidity_collapse_writes_off_position():
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": {
+                **quote(0.95, NOW + timedelta(minutes=1)),
+                "liquidity_usd": 4_000.0,
+            }
+        },
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert state["positions"] == {}
+    assert summary["exits_closed"][0]["exit_reason"] == (
+        "RUG_WRITE_OFF_LIQUIDITY_COLLAPSE"
+    )
+    assert summary["exits_closed"][0]["realized_pnl_usd"] < 0
+
+
+def test_slippage_increases_with_order_size_relative_to_liquidity():
+    small = paper_trader._effective_slippage_bps(100.0, 10_000.0)
+    large = paper_trader._effective_slippage_bps(5_000.0, 10_000.0)
+
+    assert large > small
+
+
+def test_closed_trade_reports_pessimistic_pnl_below_nominal():
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    position = state["positions"]["MintA"]
+    close_time = NOW + timedelta(minutes=1)
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": quote(position["stop_loss_price"] * 0.99, close_time)
+        },
+        now=close_time,
+    )
+
+    trade = summary["exits_closed"][0]
+    assert trade["pessimistic_realized_pnl_usd"] <= trade["realized_pnl_usd"]
+    assert "pessimistic_unrealized_pnl" in summary
+    assert "pessimistic_equity" in summary
+
+
+def test_exits_only_main_manages_existing_position_without_grok(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(paper_trader.settings, "PAPER_TRADING_ENABLED", True)
+    monkeypatch.setattr(paper_trader, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(paper_trader, "OUTPUT_FILE", tmp_path / "paper.json")
+
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    paper_trader.save_state(state)
+    position = state["positions"]["MintA"]
+    close_time = datetime.now(timezone.utc)
+
+    monkeypatch.setattr(
+        paper_trader,
+        "_collect_quotes",
+        lambda candidates, state, now: {
+            "MintA": quote(position["stop_loss_price"] * 0.99, now)
+        },
+    )
+
+    result = paper_trader.main(
+        cycle_id="grok-unavailable",
+        grok_result=None,
+        manage_exits_only=True,
+    )
+
+    persisted = paper_trader.load_state()
+    assert result["entry_mode"] == "EXITS_ONLY"
+    assert result["new_entries_allowed"] is False
+    assert len(result["exits_closed"]) == 1
+    assert result["exits_closed"][0]["exit_reason"] == "STOP_LOSS"
+    assert persisted["positions"] == {}
+
+
+
+def test_collect_quotes_refreshes_each_open_position_without_current_cycle_quote(
+    monkeypatch,
+):
+    from agents import scout
+
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    refresh_time = NOW + timedelta(seconds=10)
+    calls = []
+
+    pair = {
+        "baseToken": {"address": "MintA"},
+        "pairAddress": "PoolA",
+        "priceUsd": "1.2",
+        "priceUpdatedAt": refresh_time.isoformat(),
+        "liquidity": {"usd": 40000},
+    }
+    monkeypatch.setattr(
+        scout, "fetch_pairs",
+        lambda mints: calls.append(list(mints)) or [pair],
+    )
+    monkeypatch.setattr(
+        scout, "select_best_pair",
+        lambda mint, pairs: pairs[0] if mint == "MintA" else None,
+    )
+    monkeypatch.setattr(
+        scout, "extract_metrics",
+        lambda selected: {
+            "price_usd": 1.2,
+            "price_observed_at": refresh_time.isoformat(),
+            "liquidity": 40000.0,
+        },
+    )
+
+    quotes = paper_trader._collect_quotes([], state, refresh_time)
+
+    assert calls == [["MintA"]]
+    assert quotes["MintA"]["price_usd"] == 1.2
+    assert quotes["MintA"]["liquidity_usd"] == 40000.0
+
+
+def test_collect_quotes_prefers_current_cycle_quote_over_stored_position_mark(
+    monkeypatch,
+):
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    current_time = NOW + timedelta(seconds=10)
+    item = candidate(price=1.15, now=current_time)
+    item["market_data"]["liquidity"] = 45000.0
+
+    quotes = paper_trader._collect_quotes([item], state, current_time)
+
+    assert quotes["MintA"]["price_usd"] == 1.15
+    assert quotes["MintA"]["liquidity_usd"] == 45000.0
+
+
+def test_closed_trade_updates_aggregate_pessimistic_realized_pnl():
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    position = state["positions"]["MintA"]
+    close_time = NOW + timedelta(minutes=1)
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": quote(position["stop_loss_price"] * 0.99, close_time)
+        },
+        now=close_time,
+    )
+
+    trade = summary["exits_closed"][0]
+    assert trade["pessimistic_realized_pnl_usd"] <= trade["realized_pnl_usd"]
+    assert summary["pessimistic_realized_pnl"] == (
+        trade["pessimistic_realized_pnl_usd"]
+    )
+    assert summary["pessimistic_total_pnl"] == (
+        trade["pessimistic_realized_pnl_usd"]
     )

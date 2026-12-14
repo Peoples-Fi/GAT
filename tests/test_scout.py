@@ -734,3 +734,40 @@ def test_save_candidates_persists_strategy_version(tmp_path, monkeypatch):
 
     assert len(saved) == 1
     assert saved[0]["strategy_version"] == 7
+
+
+
+def test_extract_metrics_does_not_fabricate_provider_quote_time():
+    from datetime import datetime
+
+    pair = {
+        "baseToken": {"address": "TimestampMint123"},
+        "pairAddress": "TimestampPool123",
+        "priceUsd": "0.01",
+        "pairCreatedAt": 1790000000000,
+        "liquidity": {"usd": 25000},
+    }
+
+    metrics = scout.extract_metrics(pair)
+
+    assert metrics["price_observed_at"] is None
+    assert metrics["price_timestamp_quality"] == "UNKNOWN"
+    assert metrics["price_timestamp_field"] is None
+    assert isinstance(metrics["market_observed_at"], str)
+    datetime.fromisoformat(metrics["market_observed_at"])
+
+
+def test_extract_metrics_uses_only_explicit_provider_timestamp():
+    pair = {
+        "baseToken": {"address": "TimestampMint456"},
+        "pairAddress": "TimestampPool456",
+        "priceUsd": "0.01",
+        "priceUpdatedAt": "2026-12-14T08:00:00Z",
+        "liquidity": {"usd": 25000},
+    }
+
+    metrics = scout.extract_metrics(pair)
+
+    assert metrics["price_observed_at"] == "2026-12-14T08:00:00+00:00"
+    assert metrics["price_timestamp_quality"] == "PROVIDER"
+    assert metrics["price_timestamp_field"] == "priceUpdatedAt"

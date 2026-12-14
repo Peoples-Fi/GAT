@@ -161,7 +161,7 @@ def evaluate_candidate(candidate, *, require_grok=True):
             opportunity_score = None
         elif not 0 <= opportunity_score <= 100:
             reasons.append("Opportunity score outside valid range")
-        elif opportunity_score < 60:
+        elif opportunity_score < settings.MIN_OPPORTUNITY_SCORE:
             reasons.append("Opportunity score below minimum threshold")
 
     if candidate.get("trading_allowed") is not False:
@@ -338,6 +338,113 @@ def evaluate_candidate(candidate, *, require_grok=True):
 
 def evaluate_candidates(candidates):
     return [evaluate_candidate(candidate) for candidate in candidates]
+
+
+
+
+def prefilter_candidate_for_grok(candidate, *, now=None):
+    """Deterministic RISK screen before spending an xAI request.
+
+    This is a conservative screening step, not an execution approval. It does
+    not require a Grok decision and can never loosen FILTER or RISK limits.
+    """
+    from datetime import datetime, timezone
+
+    def blocked(reason):
+        return {"eligible": False, "reason": reason}
+
+    if not isinstance(candidate, dict):
+        return blocked("INVALID_CANDIDATE")
+    mint = candidate.get("mint")
+    if not is_valid_solana_mint(mint):
+        return blocked("INVALID_MINT")
+    if candidate.get("filter_status") != "PASSED":
+        return blocked("FILTER_NOT_PASSED")
+    if candidate.get("security_approved") is not True:
+        return blocked("FILTER_SECURITY_NOT_APPROVED")
+
+    assessment = candidate.get("security_assessment")
+    if (
+        not isinstance(assessment, dict)
+        or assessment.get("severity") != "CLEAR"
+        or assessment.get("verification_complete") is not True
+        or assessment.get("critical_findings")
+    ):
+        return blocked("FILTER_ASSESSMENT_NOT_CLEAR")
+
+    score = candidate.get("opportunity_score")
+    if (
+        isinstance(score, bool)
+        or not isinstance(score, (int, float))
+        or not math.isfinite(score)
+        or score < settings.MIN_OPPORTUNITY_SCORE
+    ):
+        return blocked("SCORE_BELOW_MINIMUM_OR_INVALID")
+
+    market = candidate.get("market_data")
+    if not isinstance(market, dict):
+        return blocked("MARKET_DATA_MISSING")
+    price = market.get("price_usd")
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float))
+        or not math.isfinite(price)
+        or price <= 0
+    ):
+        return blocked("PRICE_INVALID")
+
+    if market.get("price_timestamp_quality") != "PROVIDER":
+        return blocked("PROVIDER_QUOTE_TIMESTAMP_UNVERIFIED")
+    raw_timestamp = market.get("price_observed_at")
+    if not isinstance(raw_timestamp, str) or not raw_timestamp.strip():
+        return blocked("PROVIDER_QUOTE_TIMESTAMP_MISSING")
+    try:
+        observed = datetime.fromisoformat(
+            raw_timestamp.replace("Z", "+00:00")
+        )
+    except ValueError:
+        return blocked("PROVIDER_QUOTE_TIMESTAMP_INVALID")
+    if observed.tzinfo is None:
+        return blocked("PROVIDER_QUOTE_TIMESTAMP_UNZONED")
+
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        return blocked("CURRENT_TIME_UNZONED")
+    age = (current.astimezone(timezone.utc) - observed.astimezone(timezone.utc)).total_seconds()
+    if age < -5 or age > settings.PAPER_MAX_PRICE_AGE_SECONDS:
+        return blocked("PROVIDER_QUOTE_STALE")
+
+    state_path = Path(settings.PAPER_STATE_FILE)
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return blocked("PAPER_ACCOUNT_STATE_UNREADABLE")
+        if not isinstance(state, dict):
+            return blocked("PAPER_ACCOUNT_STATE_INVALID")
+        if state.get("daily_loss_locked") is True:
+            return blocked("PAPER_DAILY_LOSS_LOCKED")
+        positions = state.get("positions")
+        if not isinstance(positions, dict):
+            return blocked("PAPER_POSITIONS_INVALID")
+        if len(positions) >= MAX_OPEN_POSITIONS:
+            return blocked("PAPER_MAX_OPEN_POSITIONS")
+        cash = state.get("cash_balance")
+        if (
+            isinstance(cash, bool)
+            or not isinstance(cash, (int, float))
+            or not math.isfinite(cash)
+            or cash <= 0
+        ):
+            return blocked("PAPER_CASH_UNAVAILABLE")
+
+    return {
+        "eligible": True,
+        "reason": "FILTER_AND_PRE_GROK_RISK_PASSED",
+        "quote_age_seconds": round(age, 3),
+        "opportunity_score": float(score),
+    }
+
 
 
 def main():

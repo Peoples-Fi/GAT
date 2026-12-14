@@ -17,6 +17,7 @@ def history_record(price=0.001, at=None):
         "first_seen_at": (at - timedelta(minutes=1)).isoformat(),
         "first_market_observation_at": at.isoformat(),
         "first_market_price_usd": price,
+        "first_market_liquidity_usd": 50_000.0,
         "first_market_pair_address": "TEST_PAIR",
         "first_market_source": "dexscreener",
         "first_market_price_context": "FIRST_CYCLE_AFTER_DISCOVERY",
@@ -141,6 +142,7 @@ def test_paper_simulation_detects_stop_loss():
             MINT: {
                 "price_usd": 1.0,
                 "price_observed_at": START.isoformat(),
+                "liquidity_usd": 50_000.0,
             }
         },
         now=START,
@@ -183,6 +185,7 @@ def test_paper_simulation_detects_take_profit():
             MINT: {
                 "price_usd": 1.0,
                 "price_observed_at": START.isoformat(),
+                "liquidity_usd": 50_000.0,
             }
         },
         now=START,
