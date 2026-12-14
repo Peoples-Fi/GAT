@@ -1370,17 +1370,12 @@ def _collect_quotes(candidates, state, now):
         else:
             mints_to_refresh.add(mint)
 
-    for mint, position in state["positions"].items():
-        normalized = _normalize_quote({
-            "price_usd": position.get("last_price"),
-            "price_observed_at": position.get("price_observed_at"),
-            "liquidity_usd": position.get("last_liquidity_usd"),
-        }, now)
-
-        if normalized is None:
+    for mint in state["positions"]:
+        # A persisted mark is never treated as a fresh market quote.
+        # Reuse a current-cycle candidate quote if one exists; otherwise
+        # request an independent refresh for every open position.
+        if mint not in raw_quotes:
             mints_to_refresh.add(mint)
-        else:
-            raw_quotes[mint] = normalized
 
     if not mints_to_refresh:
         return raw_quotes
