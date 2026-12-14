@@ -61,6 +61,53 @@ def test_filter_rug_metrics_group_labeled_outcomes_by_security_severity():
     assert report["interpretation"].startswith("Severity cohorts are descriptive")
 
 
+def test_filter_metrics_accept_logger_decision_records_and_count_data_gaps():
+    filter_events = [
+        {
+            "agent": "FILTER",
+            "mint": "MintGap",
+            "decision_status": "REVIEW",
+            "security_assessment": {
+                "severity": "UNVERIFIED",
+                "reason_codes": ["RPC_HOLDER_DATA_UNAVAILABLE"],
+                "verification_gap_codes": ["RPC_HOLDER_DATA_UNAVAILABLE"],
+            },
+        },
+        {
+            "agent": "FILTER",
+            "mint": "MintClear",
+            "decision_status": "PASSED",
+            "security_assessment": {
+                "severity": "CLEAR",
+                "reason_codes": [],
+                "verification_gap_codes": [],
+            },
+        },
+    ]
+    outcomes = {
+        "labels": [
+            {"mint": "MintGap", "label_status": "LABELED", "label": "RUG"},
+            {
+                "mint": "MintClear",
+                "label_status": "INSUFFICIENT_24H_COVERAGE",
+                "label": None,
+            },
+        ]
+    }
+
+    report = bi_filter_metrics.build_report(filter_events, outcomes)
+    assert report["summary"]["status_counts"] == {
+        "REVIEW": 1,
+        "PASSED": 1,
+    }
+    assert report["summary"]["missing_data_mints"] == 1
+    assert report["summary"]["missing_data_code_counts"] == {
+        "RPC_HOLDER_DATA_UNAVAILABLE": 1
+    }
+    assert report["rug_outcomes_by_filter_severity"]["UNVERIFIED"]["rug_rate"] == 1.0
+    assert report["cohort_basis"].startswith("first FILTER evaluation")
+
+
 def test_filter_bi_ignores_duplicate_mints_and_unlabeled_outcomes():
     results = [
         {
