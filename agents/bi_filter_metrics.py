@@ -233,8 +233,9 @@ def main(*, filter_path=None, labels_path=None, output_path=None):
         if selected_filter_path.suffix.lower() == ".jsonl"
         else _read_json(selected_filter_path, [])
     )
-    if not filter_results and filter_path is None:
+    if filter_path is None and not selected_filter_path.exists():
         # Backward-compatible first run before LOGGER has created the journal.
+        # An existing but empty journal is authoritative; never use stale FILTER output.
         filter_results = _read_json(FILTER_RESULTS, [])
     outcome_report = _read_json(labels_path or OUTCOME_LABELS, {})
     from datetime import datetime, timezone
