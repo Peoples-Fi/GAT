@@ -42,6 +42,7 @@ def _market_data(candidate):
         for key in (
             "price_usd",
             "price_observed_at",
+            "price_timestamp_quality",
             "liquidity",
             "volume_1h",
             "market_cap",
@@ -61,6 +62,8 @@ def calculate_data_quality(candidate):
         "price_timestamp": (
             isinstance(data.get("price_observed_at"), str)
             and bool(data.get("price_observed_at", "").strip())
+            and data.get("price_timestamp_quality", "LEGACY_UNVERIFIED")
+            not in {"UNKNOWN", "RECEIVED_AT", "UNVERIFIED"}
         ),
         "liquidity": (
             (value := _finite_number(data.get("liquidity"))) is not None
