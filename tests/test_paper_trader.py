@@ -164,6 +164,56 @@ def test_unapproved_executor_candidate_is_blocked():
     )
 
 
+def test_grok_global_directive_applies_when_all_tokens_are_blocked():
+    blocked = candidate(approved=False)
+    blocked["grok_decision"] = "WATCH"
+    directive = {
+        "capital_posture": "CAPITAL_PRESERVATION",
+        "risk_budget_multiplier": 0.0,
+        "max_open_positions": 0,
+        "max_total_exposure_pct": 0.0,
+        "max_daily_loss_pct": 0.0,
+    }
+
+    state, summary = paper_trader.process_cycle(
+        [blocked],
+        portfolio_directive=directive,
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["entries_opened"] == []
+    assert summary["active_policy"]["max_open_positions"] == 0
+    assert summary["active_policy"]["max_total_exposure_pct"] == 0.0
+    assert summary["active_policy"]["daily_loss_limit_pct"] == 0.0
+    assert summary["daily_loss_locked"] is True
+    assert summary["grok_portfolio_controls_applied"] is True
+    assert summary["grok_portfolio_directive"] == directive
+
+
+def test_grok_global_directive_applies_when_cycle_has_no_tokens():
+    directive = {
+        "capital_posture": "DEFENSIVE",
+        "risk_budget_multiplier": 0.25,
+        "max_open_positions": 1,
+        "max_total_exposure_pct": 5.0,
+        "max_daily_loss_pct": 0.5,
+    }
+
+    state, summary = paper_trader.process_cycle(
+        [],
+        portfolio_directive=directive,
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["active_policy"]["max_open_positions"] == 1
+    assert summary["active_policy"]["max_total_exposure_pct"] == 5.0
+    assert summary["active_policy"]["daily_loss_limit_pct"] == 0.5
+    assert summary["grok_portfolio_controls_applied"] is True
+    assert summary["grok_portfolio_directive"] == directive
+
+
 def test_duplicate_candidate_cannot_open_two_positions():
     state, summary = paper_trader.process_cycle(
         [candidate(), candidate()],
