@@ -274,11 +274,11 @@ def test_filter_policy_rejects_values_outside_bounded_ranges(key, value):
         risk_guard.validate_policy(policy)
 
 
-def test_filter_policy_requires_critical_holder_threshold_above_warning():
+def test_filter_policy_critical_threshold_cannot_drop_below_minimum():
     policy = dict(adaptive_policy.BASELINE_POLICY)
-    policy["max_top10_holders_pct"] = 45.0
-    policy["critical_top10_pct"] = 45.0
-    with pytest.raises(ValueError, match="debe superar"):
+    policy["max_top10_holders_pct"] = 50.0
+    policy["critical_top10_pct"] = 59.99
+    with pytest.raises(ValueError, match="FILTER no puede relajar"):
         risk_guard.validate_policy(policy)
 
 
