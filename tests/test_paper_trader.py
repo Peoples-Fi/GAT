@@ -407,6 +407,38 @@ def test_corrupted_state_is_not_silently_reset(tmp_path):
         paper_trader.load_state(path, now=NOW)
 
 
+def test_active_paper_rejects_grok_result_from_another_cycle(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        paper_trader.settings,
+        "PAPER_TRADING_ENABLED",
+        True,
+    )
+    execution_file = tmp_path / "execution_results.json"
+    execution_file.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(paper_trader, "INPUT", execution_file)
+
+    directive = {
+        "capital_posture": "DEFENSIVE",
+        "risk_budget_multiplier": 0.5,
+        "max_open_positions": 1,
+        "max_total_exposure_pct": 10.0,
+        "max_daily_loss_pct": 1.0,
+    }
+    stale_result = {
+        "status": "COMPLETED",
+        "cycle_id": "previous-cycle",
+        "portfolio_directive": directive,
+    }
+
+    with pytest.raises(RuntimeError, match="mismo ciclo"):
+        paper_trader.main(
+            cycle_id="current-cycle",
+            grok_result=stale_result,
+        )
+
+
 def test_disabled_main_never_touches_execution_input(
     monkeypatch, tmp_path
 ):
