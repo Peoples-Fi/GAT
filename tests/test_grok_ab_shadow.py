@@ -44,11 +44,24 @@ def test_build_comparisons_measures_vetoes_and_keeps_cycle_cost_once():
     by_mint = {item["mint"]: item for item in rows}
     assert by_mint["MintA"]["comparison"] == "GROK_VETOED_BASELINE_CANDIDATE"
     assert by_mint["MintB"]["comparison"] == "UNCHANGED"
-    assert by_mint["MintA"]["cycle_cost_usd"] == 0.003
-    assert by_mint["MintB"]["cycle_cost_usd"] == 0.0
-    assert sum(item["cycle_cost_usd"] or 0 for item in rows) == 0.003
-    assert by_mint["MintA"]["grok_requests_made"] == 2
+    assert by_mint["MintA"]["cycle_cost_usd"] is None
+    assert by_mint["MintB"]["cycle_cost_usd"] is None
+    assert by_mint["MintA"]["grok_requests_made"] is None
     assert by_mint["MintA"]["execution_authorized"] is False
+
+    cycle = grok_ab_shadow.build_cycle_record(
+        "cycle-ab-1",
+        {
+            "status": "COMPLETED",
+            "cycle_id": "cycle-ab-1",
+            "usage_cost_usd": 0.003,
+            "requests_made": 2,
+            "usage": {"total_tokens": 1200},
+        },
+    )
+    assert cycle["cycle_cost_usd"] == 0.003
+    assert cycle["requests_made"] == 2
+    assert cycle["event_type"] == "GROK_AB_SHADOW_CYCLE"
 
 
 def test_append_comparisons_is_idempotent_and_append_only(tmp_path):
@@ -92,6 +105,34 @@ def test_unavailable_or_mismatched_grok_is_not_classified_as_a_veto():
     assert rows[0]["grok_cycle_id_valid"] is False
     assert rows[0]["cycle_cost_usd"] is None
     assert rows[0]["cost_reporting_status"] == "UNAVAILABLE"
+
+
+def test_empty_candidate_cycle_still_records_grok_usage_once(tmp_path):
+    path = tmp_path / "grok_ab_shadow.jsonl"
+    cycle = grok_ab_shadow.build_cycle_record(
+        "cycle-empty",
+        {
+            "status": "COMPLETED",
+            "cycle_id": "cycle-empty",
+            "usage_cost_usd": 0.004,
+            "requests_made": 1,
+            "usage": {"total_tokens": 600},
+        },
+    )
+
+    first = grok_ab_shadow.append_comparisons(path, [cycle])
+    second = grok_ab_shadow.append_comparisons(path, [cycle])
+    stored = [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+    assert first["written"] == 1
+    assert second["written"] == 0
+    assert second["duplicates"] == 1
+    assert len(stored) == 1
+    assert stored[0]["cycle_cost_usd"] == 0.004
+    assert "mint" not in stored[0]
 
 
 def test_shadow_comparisons_require_cycle_id():
