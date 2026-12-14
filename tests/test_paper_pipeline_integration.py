@@ -2,7 +2,14 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
 import main as pipeline
+
+
+@pytest.fixture(autouse=True)
+def disable_phase1_artifact_writes(monkeypatch):
+    monkeypatch.setattr(pipeline.settings, "BI_OUTCOME_LABELS_ENABLED", False)
+    monkeypatch.setattr(pipeline.settings, "BI_FILTER_METRICS_ENABLED", False)
 
 from agents import (
     analyst,
