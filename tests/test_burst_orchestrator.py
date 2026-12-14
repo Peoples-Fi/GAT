@@ -102,6 +102,7 @@ def test_grok_is_consulted_again_after_each_fill_and_risk_approves_each():
         account_context_provider=account_provider,
         persist_state=lambda value: persisted.append(value),
         risk_approver=risk_gate,
+        now_provider=lambda: NOW,
     )
 
     assert result["status"] == "CLOSED"
@@ -150,6 +151,7 @@ def test_final_operation_slot_is_reserved_for_close():
         grok_director=grok, quote_provider=quote_provider,
         account_context_provider=account_provider,
         persist_state=lambda _value: None, risk_approver=approve,
+        now_provider=lambda: NOW,
     )
     assert result["status"] == "BLOCKED_CLOSE_SLOT_RESERVED"
     assert result["state"]["operation_count"] == 1
@@ -169,6 +171,7 @@ def test_missing_grok_decision_fails_closed_without_persistence():
             account_context_provider=account_provider,
             persist_state=lambda value: persisted.append(value),
             risk_approver=approve,
+            now_provider=lambda: NOW,
         )
     assert persisted == []
 

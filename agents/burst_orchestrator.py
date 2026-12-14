@@ -6,6 +6,8 @@ callback before wiring it into the operational PAPER pipeline.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from agents import burst_trading
 from agents.risk import approve_burst_operation
 
@@ -42,6 +44,10 @@ def run_burst_cycle(
         )
     if not isinstance(cycle_id, str) or not cycle_id.strip():
         raise BurstOrchestrationError("A cycle ID is required.")
+    if now_provider is None:
+        now_provider = lambda: datetime.now(timezone.utc)
+    if not callable(now_provider):
+        raise BurstOrchestrationError("now_provider must be callable.")
     for name, callback in (
         ("quote_provider", quote_provider),
         ("account_context_provider", account_context_provider),
@@ -170,7 +176,7 @@ def run_burst_cycle(
             }
 
         updated, result = burst_trading.apply_grok_directive(
-            state, directive, quote, approval
+            state, directive, quote, approval, now=now_provider()
         )
         persist_state(updated)
         state = updated
