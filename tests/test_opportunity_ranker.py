@@ -56,7 +56,10 @@ def _watch_candidate(mint, score=98.0):
         "sources": ["LATEST PROFILES"],
     }
 
-def _rank(analyst_results, watchlist_candidates):
+_AUTO_GROK = object()
+
+
+def _default_grok_result(analyst_results, watchlist_candidates):
     candidates = {}
     for item in list(analyst_results) + list(watchlist_candidates):
         if isinstance(item, dict) and isinstance(item.get("mint"), str):
@@ -75,7 +78,7 @@ def _rank(analyst_results, watchlist_candidates):
                 "risks": [],
                 "evidence_urls": [],
             }
-    grok_result = {
+    return {
         "status": "COMPLETED",
         "candidate_count": len(candidates),
         "candidates": list(candidates.values()),
@@ -89,12 +92,24 @@ def _rank(analyst_results, watchlist_candidates):
             "security_alerts": [],
         },
     }
+
+
+def _rank(
+    analyst_results,
+    watchlist_candidates,
+    *,
+    grok_result=_AUTO_GROK,
+):
+    if grok_result is _AUTO_GROK:
+        grok_result = _default_grok_result(
+            analyst_results,
+            watchlist_candidates,
+        )
     return ranker.rank_candidates(
         analyst_results,
         watchlist_candidates,
         grok_result=grok_result,
     )
-
 
 
 def test_ranker_marks_filter_passed_high_score_as_candidate():
@@ -240,6 +255,7 @@ def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
     analyst_input = tmp_path / "analyst.json"
     watchlist_input = tmp_path / "watchlist.json"
     output = tmp_path / "rankings.json"
+    grok_input = tmp_path / "grok_director_results.json"
     analyst_input.write_text(
         json.dumps([_analyst_candidate("ApprovedMint123")]),
         encoding="utf-8",
@@ -253,6 +269,42 @@ def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
     monkeypatch.setattr(ranker, "WATCHLIST_INPUT", watchlist_input)
     monkeypatch.setattr(ranker, "OUTPUT", output)
 
+    grok_decisions = [
+        {
+            "mint": mint,
+            "decision": "APPROVE",
+            "score": 90,
+            "confidence": "high",
+            "security_assessment": "CLEAR",
+            "risk_multiplier": 1.0,
+            "rationale": "Approved for continued evaluation.",
+            "narrative": "",
+            "catalysts": [],
+            "security_concerns": [],
+            "required_checks": [],
+            "risks": [],
+            "evidence_urls": [],
+        }
+        for mint in ("ApprovedMint123", "WatchMint123")
+    ]
+    grok_input.write_text(
+        json.dumps({
+            "status": "COMPLETED",
+            "candidate_count": 2,
+            "candidates": grok_decisions,
+            "portfolio_directive": {
+                "capital_posture": "BALANCED",
+                "risk_budget_multiplier": 1.0,
+                "max_open_positions": 3,
+                "max_total_exposure_pct": 20.0,
+                "max_daily_loss_pct": 3.0,
+                "rationale": "Test policy.",
+                "security_alerts": [],
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ranker, "GROK_DIRECTOR_INPUT", grok_input)
     summary = ranker.main()
     saved = json.loads(output.read_text(encoding="utf-8"))
 
@@ -268,7 +320,7 @@ def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
 
 
 def test_missing_grok_director_cannot_create_trade_candidate():
-    result = _rank(
+    result = ranker.rank_candidates(
         [_analyst_candidate("NoGrokMint123")],
         [],
         grok_result=None,
