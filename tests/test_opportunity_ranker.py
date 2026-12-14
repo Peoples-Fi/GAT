@@ -111,6 +111,49 @@ def test_ranker_marks_filter_passed_high_score_as_candidate():
     assert results[0]["execution_authorized"] is False
 
 
+def test_grok_can_reject_watchlist_tokens():
+    item = _watch_candidate("WatchRejectedMint123")
+    grok_result = {
+        "status": "COMPLETED",
+        "candidate_count": 1,
+        "portfolio_directive": {
+            "capital_posture": "DEFENSIVE",
+            "risk_budget_multiplier": 0.25,
+            "max_open_positions": 1,
+            "max_total_exposure_pct": 5.0,
+            "max_daily_loss_pct": 1.0,
+            "rationale": "Preserve capital.",
+            "security_alerts": ["Critical token concern."],
+        },
+        "candidates": [{
+            "mint": "WatchRejectedMint123",
+            "decision": "REJECT",
+            "score": 5,
+            "confidence": "high",
+            "security_assessment": "CRITICAL",
+            "risk_multiplier": 0.0,
+            "rationale": "Critical risk.",
+            "narrative": "",
+            "catalysts": [],
+            "security_concerns": ["Critical token concern."],
+            "required_checks": [],
+            "risks": ["Critical risk."],
+            "evidence_urls": [],
+        }],
+    }
+
+    result = ranker.rank_candidates(
+        [],
+        [item],
+        grok_result=grok_result,
+    )[0]
+
+    assert result["decision"] == "REJECT"
+    assert result["grok_decision"] == "REJECT"
+    assert result["security_approved"] is False
+    assert result["execution_authorized"] is False
+
+
 def test_watchlist_is_retained_but_never_security_approved():
     results = _rank(
         [],
