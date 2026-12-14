@@ -238,7 +238,29 @@ def record_cycle(
         actual_records,
         grok_result=grok_result,
     )
-    rows.append(build_cycle_record(cycle_id, grok_result=grok_result))
+    cycle_record = build_cycle_record(cycle_id, grok_result=grok_result)
+    comparison_counts = {}
+    for item in rows:
+        label = item.get("comparison")
+        if isinstance(label, str):
+            comparison_counts[label] = comparison_counts.get(label, 0) + 1
+    cycle_record.update({
+        "baseline_trade_candidate_count": sum(
+            item.get("decision") == "TRADE_CANDIDATE"
+            for item in baseline_records if isinstance(item, dict)
+        ),
+        "actual_trade_candidate_count": sum(
+            item.get("decision") == "TRADE_CANDIDATE"
+            for item in actual_records if isinstance(item, dict)
+        ),
+        "candidate_comparison_count": len(rows),
+        "comparison_counts": comparison_counts,
+        "comparison_scope": (
+            "OPPORTUNITY_RANKER_ONLY; FILTER hard vetoes and market-data "
+            "requirements remain active; no downstream execution is simulated"
+        ),
+    })
+    rows.append(cycle_record)
     return append_comparisons(
         path or settings.GAT_GROK_AB_SHADOW_FILE,
         rows,
