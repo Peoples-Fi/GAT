@@ -82,6 +82,51 @@ def _finite_number(value):
     return number if math.isfinite(number) else None
 
 
+def _grok_capital_controls(candidate):
+    if (
+        not isinstance(candidate, dict)
+        or candidate.get("grok_status") != "COMPLETED"
+        or candidate.get("grok_decision") != "APPROVE"
+    ):
+        return None
+
+    posture = candidate.get("grok_capital_posture")
+    risk_multiplier = _finite_number(
+        candidate.get("grok_risk_budget_multiplier")
+    )
+    max_positions = candidate.get("grok_max_open_positions")
+    exposure_pct = _finite_number(
+        candidate.get("grok_max_total_exposure_pct")
+    )
+    daily_loss_pct = _finite_number(
+        candidate.get("grok_max_daily_loss_pct")
+    )
+
+    if (
+        posture not in {
+            "CAPITAL_PRESERVATION", "DEFENSIVE", "BALANCED", "AGGRESSIVE"
+        }
+        or risk_multiplier is None
+        or not 0 <= risk_multiplier <= 1
+        or isinstance(max_positions, bool)
+        or not isinstance(max_positions, int)
+        or not 0 <= max_positions <= MAX_OPEN_POSITIONS
+        or exposure_pct is None
+        or not 0 <= exposure_pct <= MAX_TOTAL_EXPOSURE_PCT
+        or daily_loss_pct is None
+        or not 0 <= daily_loss_pct <= DAILY_LOSS_LIMIT_PCT
+    ):
+        return None
+
+    return {
+        "capital_posture": posture,
+        "risk_budget_multiplier": risk_multiplier,
+        "max_open_positions": max_positions,
+        "max_total_exposure_pct": exposure_pct,
+        "max_daily_loss_pct": daily_loss_pct,
+    }
+
+
 def _validate_configuration():
     values = (
         INITIAL_CAPITAL,
@@ -642,6 +687,44 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
     active_policy = copy.deepcopy(policy_document["active_policy"])
     policy_version = policy_document["active_version"]
 
+    # Baseline technical ceilings are immutable; Grok may only tighten them.
+    active_policy["risk_per_trade_pct"] = min(
+        float(active_policy["risk_per_trade_pct"]),
+        RISK_PER_TRADE_PCT,
+    )
+    active_policy["daily_loss_limit_pct"] = min(
+        float(active_policy["daily_loss_limit_pct"]),
+        DAILY_LOSS_LIMIT_PCT,
+    )
+    active_policy["max_total_exposure_pct"] = min(
+        float(active_policy["max_total_exposure_pct"]),
+        MAX_TOTAL_EXPOSURE_PCT,
+    )
+    active_policy["max_open_positions"] = min(
+        int(active_policy["max_open_positions"]),
+        MAX_OPEN_POSITIONS,
+    )
+
+    valid_grok_directives = [
+        controls
+        for candidate in candidates
+        if (controls := _grok_capital_controls(candidate)) is not None
+        and candidate.get("simulation_approved") is True
+    ]
+    if valid_grok_directives:
+        active_policy["daily_loss_limit_pct"] = min(
+            active_policy["daily_loss_limit_pct"],
+            min(item["max_daily_loss_pct"] for item in valid_grok_directives),
+        )
+        active_policy["max_total_exposure_pct"] = min(
+            active_policy["max_total_exposure_pct"],
+            min(item["max_total_exposure_pct"] for item in valid_grok_directives),
+        )
+        active_policy["max_open_positions"] = min(
+            active_policy["max_open_positions"],
+            min(item["max_open_positions"] for item in valid_grok_directives),
+        )
+
     if state is None:
         state = create_initial_state(now)
     else:
@@ -796,6 +879,19 @@ def process_cycle(candidates, state=None, quotes=None, now=None, policy_path=Non
             or candidate.get("order_submitted") is not False
         ):
             block("EXECUTOR_APPROVAL_REQUIRED")
+            continue
+
+        grok_capital_controls = _grok_capital_controls(candidate)
+        if grok_capital_controls is None:
+            block("GROK_CAPITAL_DIRECTIVE_REQUIRED")
+            continue
+        if (
+            grok_capital_controls["max_open_positions"] == 0
+            or grok_capital_controls["max_total_exposure_pct"] == 0
+            or grok_capital_controls["max_daily_loss_pct"] == 0
+            or grok_capital_controls["risk_budget_multiplier"] == 0
+        ):
+            block("GROK_CAPITAL_PRESERVATION_LOCK")
             continue
 
         raw_risk_multiplier = candidate.get("risk_multiplier", 1.0)
