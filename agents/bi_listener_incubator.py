@@ -247,9 +247,14 @@ def record_checkpoint(
     observed_at = _timestamp(now or metrics.get("market_observed_at"))
     if observed_at is None:
         raise ValueError("Observación sin timestamp con zona horaria.")
+    price = _finite(metrics.get("price_usd"))
+    if price is None or price <= 0:
+        raise ValueError("Checkpoint sin precio de mercado válido.")
     snapshot = {
         "observed_at": observed_at.isoformat(),
         "provider": "dexscreener",
+        "pair_address": metrics.get("pair_address"),
+        "dex": metrics.get("dex"),
         "provider_price_observed_at": metrics.get("price_observed_at"),
         "price_timestamp_quality": metrics.get("price_timestamp_quality", "UNKNOWN"),
         "price_usd": _finite(metrics.get("price_usd")),
@@ -278,6 +283,10 @@ def record_checkpoint(
         checkpoint["status"] = "COMPLETED"
         checkpoint["snapshot"] = snapshot
         checkpoint["completed_at"] = observed_at.isoformat()
+        if not launch.get("pool_address") and isinstance(
+            snapshot.get("pair_address"), str
+        ) and snapshot["pair_address"].strip():
+            launch["pool_address"] = snapshot["pair_address"].strip()
         _write_state(state, state_path)
     return {
         "status": "COMPLETED", "mint": mint,
@@ -359,20 +368,44 @@ def collect_due_from_scout(*, now=None, state_path=None):
     saved = 0
     for item in due:
         mint = item["mint"]
-        pair = scout.select_best_pair(mint, pairs)
+        with _STATE_LOCK:
+            state = _read_state(state_path)
+            launch = state["launches"].get(mint, {})
+            anchored_pool = launch.get("pool_address")
+        pair = None
+        if anchored_pool:
+            pair = next(
+                (
+                    candidate for candidate in pairs
+                    if isinstance(candidate, dict)
+                    and candidate.get("pairAddress") == anchored_pool
+                ),
+                None,
+            )
+        else:
+            pair = scout.select_best_pair(mint, pairs)
         if pair is None:
             record_retry(
                 mint, item["checkpoint_minutes"], now=current,
-                reason="PAIR_NOT_AVAILABLE", state_path=state_path,
+                reason="ANCHORED_PAIR_NOT_AVAILABLE" if anchored_pool else "PAIR_NOT_AVAILABLE",
+                state_path=state_path,
             )
             continue
-        metrics = scout.extract_metrics(pair)
-        metrics["market_observed_at"] = current.isoformat()
-        scout.append_market_observation(metrics)
-        result = record_checkpoint(
-            mint, item["checkpoint_minutes"], metrics,
-            now=current, state_path=state_path,
-        )
+        try:
+            metrics = scout.extract_metrics(pair)
+            metrics["market_observed_at"] = current.isoformat()
+            scout.append_market_observation(metrics)
+            result = record_checkpoint(
+                mint, item["checkpoint_minutes"], metrics,
+                now=current, state_path=state_path,
+            )
+        except Exception as exc:
+            record_retry(
+                mint, item["checkpoint_minutes"], now=current,
+                reason=f"CHECKPOINT_{type(exc).__name__}",
+                state_path=state_path,
+            )
+            continue
         if result.get("status") == "COMPLETED":
             saved += 1
     return {
