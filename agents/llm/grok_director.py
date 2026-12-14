@@ -10,6 +10,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +18,11 @@ from pathlib import Path
 from solders.pubkey import Pubkey
 
 from config import settings
-from agents.llm.xai_client import XAIResponsesClient, build_json_schema_format
+from agents.llm.xai_client import (
+    XAIRequestError,
+    XAIResponsesClient,
+    build_json_schema_format,
+)
 
 
 MAX_TEXT = 500
@@ -204,6 +209,39 @@ def _text(value, limit=MAX_TEXT):
     if not isinstance(value, str):
         return ""
     return value.strip()[:limit]
+
+
+def _safe_error_detail(exc):
+    """Return bounded transport diagnostics without exposing credentials."""
+    message = str(exc)
+    secret = getattr(settings, "XAI_API_KEY", "")
+    if isinstance(secret, str) and secret:
+        message = message.replace(secret, "[REDACTED]")
+    message = re.sub(
+        r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+",
+        r"\1[REDACTED]",
+        message,
+    )
+    message = re.sub(
+        r"(?i)(api[_-]?key\s*[:=]\s*)[^\s,;]+",
+        r"\1[REDACTED]",
+        message,
+    )
+    message = re.sub(
+        r"(?i)([?&](?:api_key|key|token)=)[^&\s]+",
+        r"\1[REDACTED]",
+        message,
+    )
+    return _text(message, 300)
+
+
+def _error_code(exc):
+    if isinstance(exc, XAIRequestError):
+        message = str(exc).lower()
+        if message.startswith("timeout de xai"):
+            return "XAI_TRANSPORT_TIMEOUT"
+        return "XAI_TRANSPORT_ERROR"
+    return type(exc).__name__.upper()
 
 
 def _string_list(value, limit, item_limit=160):
@@ -951,6 +989,14 @@ class GrokCycleDirector:
         if not batches:
             batches = [[]]
 
+        base["request_diagnostics"] = {
+            "timeout_seconds": settings.GAT_LLM_TIMEOUT_SECONDS,
+            "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
+            "batch_size": self.batch_size,
+            "batch_count": len(batches),
+        }
+        current_batch_index = None
+
         decisions = []
         response_ids = []
         portfolio_directives = []
@@ -959,6 +1005,7 @@ class GrokCycleDirector:
         try:
             client = self._get_client()
             for batch_index, batch in enumerate(batches):
+                current_batch_index = batch_index + 1
                 if not self._reserve_request(day, base["cycle_id"], timestamp):
                     base.update(
                         status="DAILY_BUDGET_EXHAUSTED",
@@ -1050,6 +1097,9 @@ class GrokCycleDirector:
             base.update(
                 status=status,
                 error_type=error_type,
+                error_code=_error_code(exc),
+                error_detail=_safe_error_detail(exc),
+                failed_batch_index=current_batch_index,
                 requests_made=base["requests_made"] + (
                     1 if base["requests_made"] < len(batches) else 0
                 ),
