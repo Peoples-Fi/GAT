@@ -2329,6 +2329,44 @@ def make_pumpswap_lp_account_data(
 
     return bytes(data)
 
+def make_pumpswap_pool_identity():
+    program_id = filter_agent.Pubkey.from_string(
+        filter_agent.PUMPSWAP_PROGRAM
+    )
+    creator = filter_agent.Pubkey.from_bytes(bytes([11]) * 32)
+    base_mint = filter_agent.Pubkey.from_bytes(bytes([12]) * 32)
+    quote_mint = filter_agent.Pubkey.from_bytes(bytes([13]) * 32)
+    index = 0
+
+    pool_key, pool_bump = filter_agent.Pubkey.find_program_address(
+        [
+            b"pool",
+            index.to_bytes(2, "little"),
+            bytes(creator),
+            bytes(base_mint),
+            bytes(quote_mint),
+        ],
+        program_id,
+    )
+    lp_mint, _ = filter_agent.Pubkey.find_program_address(
+        [b"pool_lp_mint", bytes(pool_key)],
+        program_id,
+    )
+
+    pool = {
+        "pool_bump": pool_bump,
+        "index": index,
+        "creator": str(creator),
+        "base_mint": str(base_mint),
+        "quote_mint": str(quote_mint),
+        "lp_mint": str(lp_mint),
+        "pool_base_token_account": "BASE_VAULT",
+        "pool_quote_token_account": "QUOTE_VAULT",
+        "lp_supply": 1000,
+    }
+    return str(pool_key), str(lp_mint), pool
+
+
 @pytest.mark.parametrize(
     (
         "current_supply",
@@ -2410,28 +2448,21 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
     }
 
     lp_account = {
-        "owner": filter_agent.TOKEN_PROGRAM,
+        "owner": filter_agent.TOKEN_2022_PROGRAM,
         "data": "LP_ACCOUNT",
     }
 
-    pool = {
-        "base_mint": "TOKEN_MINT",
-        "quote_mint": "QUOTE_MINT",
-        "lp_mint": "LP_MINT",
-        "pool_base_token_account": "BASE_VAULT",
-        "pool_quote_token_account": "QUOTE_VAULT",
-        "lp_supply": 1000,
-    }
+    pool_address, lp_mint, pool = make_pumpswap_pool_identity()
 
     lp_raw = make_pumpswap_lp_account_data(
         current_supply
     )
 
     def mock_get_account_info(address):
-        if address == "POOL_ADDRESS":
+        if address == pool_address:
             return pool_account
 
-        if address == "LP_MINT":
+        if address == lp_mint:
             return lp_account
 
         return None
@@ -2491,9 +2522,9 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
     )
 
     result = filter_agent.verify_pumpswap_pool(
-        "TOKEN_MINT",
-        "POOL_ADDRESS",
-        "LP_MINT",
+        pool["base_mint"],
+        pool_address,
+        lp_mint,
     )
 
     assert result["available"] is True
@@ -2532,7 +2563,7 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
 
     else:
 
-        assert holder_calls == ["LP_MINT"]
+        assert holder_calls == [lp_mint]
 
     if expected_authority_available:
 
@@ -2555,36 +2586,44 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
 
 
 @pytest.mark.parametrize(
-    ("mint_authority", "freeze_authority", "expected_critical_count"),
+    (
+        "mint_authority_kind",
+        "freeze_authority",
+        "expected_critical_count",
+        "expected_classification",
+    ),
     [
-        (None, None, 0),
-        (bytes([1]) * 32, None, 1),
-        (None, bytes([2]) * 32, 1),
-        (bytes([1]) * 32, bytes([2]) * 32, 2),
+        ("revoked", None, 0, "REVOKED"),
+        ("pool", None, 0, "EXPECTED_PUMPSWAP_POOL_PDA"),
+        ("external", None, 1, "UNEXPECTED_ACTIVE_AUTHORITY"),
+        ("pool", bytes([2]) * 32, 1, "EXPECTED_PUMPSWAP_POOL_PDA"),
+        ("external", bytes([2]) * 32, 2, "UNEXPECTED_ACTIVE_AUTHORITY"),
     ],
 )
-def test_verify_pumpswap_detects_active_lp_mint_authorities(
+def test_verify_pumpswap_classifies_active_lp_mint_authorities(
     monkeypatch,
-    mint_authority,
+    mint_authority_kind,
     freeze_authority,
     expected_critical_count,
+    expected_classification,
 ):
+    pool_address, lp_mint, pool = make_pumpswap_pool_identity()
     pool_account = {
         "owner": filter_agent.PUMPSWAP_PROGRAM,
         "data": "POOL_ACCOUNT",
     }
     lp_account = {
-        "owner": filter_agent.TOKEN_PROGRAM,
+        "owner": filter_agent.TOKEN_2022_PROGRAM,
         "data": "LP_ACCOUNT",
     }
-    pool = {
-        "base_mint": "TOKEN_MINT",
-        "quote_mint": "QUOTE_MINT",
-        "lp_mint": "LP_MINT",
-        "pool_base_token_account": "BASE_VAULT",
-        "pool_quote_token_account": "QUOTE_VAULT",
-        "lp_supply": 1000,
-    }
+
+    if mint_authority_kind == "pool":
+        mint_authority = bytes(filter_agent.Pubkey.from_string(pool_address))
+    elif mint_authority_kind == "external":
+        mint_authority = bytes([1]) * 32
+    else:
+        mint_authority = None
+
     lp_raw = make_pumpswap_lp_account_data(
         500,
         mint_authority=mint_authority,
@@ -2592,9 +2631,9 @@ def test_verify_pumpswap_detects_active_lp_mint_authorities(
     )
 
     def mock_get_account_info(address):
-        if address == "POOL_ADDRESS":
+        if address == pool_address:
             return pool_account
-        if address == "LP_MINT":
+        if address == lp_mint:
             return lp_account
         return None
 
@@ -2618,26 +2657,26 @@ def test_verify_pumpswap_detects_active_lp_mint_authorities(
         "get_token_supply",
         lambda mint: {"amount": "500", "decimals": 6},
     )
-    monkeypatch.setattr(
-        filter_agent,
-        "get_rpc_holder_data",
-        lambda mint: None,
-    )
+    monkeypatch.setattr(filter_agent, "get_rpc_holder_data", lambda mint: None)
 
     result = filter_agent.verify_pumpswap_pool(
-        "TOKEN_MINT",
-        "POOL_ADDRESS",
-        "LP_MINT",
+        pool["base_mint"],
+        pool_address,
+        lp_mint,
     )
 
     assert result["available"] is True
-    assert result["mint_authority_active"] is (mint_authority is not None)
+    assert result["pool_pda_verified"] is True
+    assert result["lp_mint_pda_verified"] is True
+    assert result["mint_authority_active"] is (mint_authority_kind != "revoked")
     assert result["freeze_authority_active"] is (freeze_authority is not None)
+    assert result["mint_authority_classification"] == expected_classification
+    assert result["mint_authority_matches_pool"] is (mint_authority_kind == "pool")
     assert len(result["critical"]) == expected_critical_count
 
-    if mint_authority is not None:
+    if mint_authority_kind == "external":
         assert any(
-            "active mint authority" in finding
+            "unexpected active mint authority" in finding
             for finding in result["critical"]
         )
 
@@ -2646,6 +2685,45 @@ def test_verify_pumpswap_detects_active_lp_mint_authorities(
             "active freeze authority" in finding
             for finding in result["critical"]
         )
+
+
+def test_pumpswap_pool_identity_rejects_invalid_pool_and_lp_pdas():
+    pool_address, lp_mint, pool = make_pumpswap_pool_identity()
+
+    verified = filter_agent._verify_pumpswap_pool_identity(
+        pool_address,
+        pool,
+    )
+    assert verified["pool_pda"] == pool_address
+    assert verified["lp_mint_pda"] == lp_mint
+
+    wrong_pool_bump = dict(pool)
+    wrong_pool_bump["pool_bump"] = (pool["pool_bump"] + 1) % 256
+    with pytest.raises(ValueError, match="pool bump"):
+        filter_agent._verify_pumpswap_pool_identity(
+            pool_address,
+            wrong_pool_bump,
+        )
+
+    wrong_lp_mint = dict(pool)
+    wrong_lp_mint["lp_mint"] = str(
+        filter_agent.Pubkey.from_bytes(bytes([99]) * 32)
+    )
+    with pytest.raises(ValueError, match="LP mint does not match"):
+        filter_agent._verify_pumpswap_pool_identity(
+            pool_address,
+            wrong_lp_mint,
+        )
+
+    wrong_pool_address = str(
+        filter_agent.Pubkey.from_bytes(bytes([98]) * 32)
+    )
+    with pytest.raises(ValueError, match="pool address does not match"):
+        filter_agent._verify_pumpswap_pool_identity(
+            wrong_pool_address,
+            pool,
+        )
+
 
 def test_verify_liquidity_markets_checks_low_liquidity_raydium_pool(
     monkeypatch,
