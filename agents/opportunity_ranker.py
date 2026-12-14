@@ -246,6 +246,10 @@ def _build_ranked_record(
     elif grok_security == "INSUFFICIENT_DATA":
         decision = "WATCH"
         reasons.append("GROK DIRECTOR could not establish sufficient security evidence.")
+    elif grok_decision.get("required_checks"):
+        decision = "WATCH"
+        reasons.extend(grok_decision.get("required_checks", []))
+        reasons.append("GROK DIRECTOR requires additional security verification.")
     elif grok_security == "ELEVATED" and not conditional_security:
         decision = "WATCH"
         reasons.append(
@@ -366,6 +370,11 @@ def _build_ranked_record(
         ),
         "grok_risk_multiplier": effective_grok_multiplier,
         "grok_portfolio_directive": portfolio_directive,
+        "grok_portfolio_security_alerts": (
+            portfolio_directive.get("security_alerts", [])
+            if isinstance(portfolio_directive, dict)
+            else []
+        ),
         "opportunity_score": analyst_score,
         "scout_score": scout_score,
         "score_basis": score_basis,
@@ -410,6 +419,7 @@ def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
         grok_status == "COMPLETED"
         and isinstance(portfolio_directive, dict)
         and isinstance(raw_decisions, list)
+        and grok_result.get("candidate_count") == len(raw_decisions)
     ):
         for item in raw_decisions:
             if (
