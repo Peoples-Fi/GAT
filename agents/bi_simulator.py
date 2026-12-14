@@ -331,6 +331,9 @@ def _build_price_path(mint, history_record, observations):
             "pair_address": history_record.get(
                 "first_market_pair_address"
             ),
+            "liquidity_usd": _finite_number(
+                history_record.get("first_market_liquidity_usd")
+            ),
             "_source_priority": 3,
         }
     }
@@ -369,8 +372,20 @@ def _build_price_path(mint, history_record, observations):
             price is None
             or price <= 0
             or observed_at is None
-            or observed_at <= entry_at
         ):
+            continue
+
+        if observed_at == entry_at:
+            if (
+                observation_pool == expected_pool
+                and _finite_number(item.get("liquidity_usd")) is not None
+                and _finite_number(item.get("liquidity_usd")) > 0
+            ):
+                by_timestamp[entry_at]["liquidity_usd"] = float(
+                    item["liquidity_usd"]
+                )
+            continue
+        if observed_at < entry_at:
             continue
 
         # Snapshots take precedence over candle closes at identical times.
@@ -561,6 +576,7 @@ def _paper_quote(item):
     return {
         "price_usd": item["price_usd"],
         "price_observed_at": item["observed_at"],
+        "liquidity_usd": _finite_number(item.get("liquidity_usd")),
     }
 
 
