@@ -1380,6 +1380,69 @@ def verify_token_account(
     }
 
 
+def _verify_pumpswap_pool_identity(pool_address, pool):
+    """Verify the PumpSwap Pool PDA and its Token-2022 LP mint PDA."""
+    if not isinstance(pool, dict):
+        raise ValueError("PumpSwap pool state is invalid")
+
+    index = pool.get("index")
+    if (
+        isinstance(index, bool)
+        or not isinstance(index, int)
+        or not 0 <= index <= 65535
+    ):
+        raise ValueError("PumpSwap pool index is invalid")
+
+    try:
+        program_id = Pubkey.from_string(PUMPSWAP_PROGRAM)
+        creator = Pubkey.from_string(pool["creator"])
+        base_mint = Pubkey.from_string(pool["base_mint"])
+        quote_mint = Pubkey.from_string(pool["quote_mint"])
+        pool_key = Pubkey.from_string(pool_address)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("PumpSwap pool PDA inputs are invalid") from None
+
+    derived_pool, derived_bump = Pubkey.find_program_address(
+        [
+            b"pool",
+            index.to_bytes(2, "little"),
+            bytes(creator),
+            bytes(base_mint),
+            bytes(quote_mint),
+        ],
+        program_id,
+    )
+
+    if derived_pool != pool_key:
+        raise ValueError("PumpSwap pool address does not match its PDA")
+
+    pool_bump = pool.get("pool_bump")
+    if (
+        isinstance(pool_bump, bool)
+        or not isinstance(pool_bump, int)
+        or pool_bump != derived_bump
+    ):
+        raise ValueError("PumpSwap pool bump does not match its PDA")
+
+    derived_lp_mint, _ = Pubkey.find_program_address(
+        [b"pool_lp_mint", bytes(derived_pool)],
+        program_id,
+    )
+
+    try:
+        recorded_lp_mint = Pubkey.from_string(pool["lp_mint"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("PumpSwap LP mint address is invalid") from None
+
+    if derived_lp_mint != recorded_lp_mint:
+        raise ValueError("PumpSwap LP mint does not match its PDA")
+
+    return {
+        "pool_pda": str(derived_pool),
+        "lp_mint_pda": str(derived_lp_mint),
+    }
+
+
 # ============================================================
 # PUMPSWAP LP VERIFIER
 # ============================================================
@@ -1397,7 +1460,11 @@ def verify_pumpswap_pool(
         "pool_verified": False,
         "pair_verified": False,
         "lp_mint_verified": False,
+        "pool_pda_verified": False,
+        "lp_mint_pda_verified": False,
         "vaults_verified": False,
+        "mint_authority_classification": "UNVERIFIED",
+        "mint_authority_matches_pool": False,
         "lock_verified": False,
         "status": "UNVERIFIED",
         "warnings": [],
@@ -1416,8 +1483,11 @@ def verify_pumpswap_pool(
 
         pool_data = decode_account_data(pool_account)
         pool = decode_pumpswap_pool(pool_data)
+        _verify_pumpswap_pool_identity(pool_address, pool)
 
         result["pool_verified"] = True
+        result["pool_pda_verified"] = True
+        result["lp_mint_pda_verified"] = True
 
         if token_mint not in (pool["base_mint"], pool["quote_mint"]):
             raise ValueError("Analyzed token does not match pool mints")
@@ -1450,8 +1520,8 @@ def verify_pumpswap_pool(
 
         lp_owner = lp_account.get("owner")
 
-        if lp_owner not in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM):
-            raise ValueError("LP mint has an unexpected token program")
+        if lp_owner != TOKEN_2022_PROGRAM:
+            raise ValueError("PumpSwap LP mint must be owned by Token-2022")
 
         lp_raw = decode_account_data(lp_account)
         lp_mint_data = decode_mint_authorities(lp_raw)
@@ -1473,9 +1543,20 @@ def verify_pumpswap_pool(
         if raw_decimals != rpc_decimals:
             raise ValueError("LP mint decimals mismatch between account data and RPC")
 
-        if lp_mint_data["mint_authority_active"]:
+        mint_authority_matches_pool = (
+            lp_mint_data["mint_authority_active"]
+            and lp_mint_data["mint_authority"] == pool_address
+        )
+
+        if not lp_mint_data["mint_authority_active"]:
+            mint_authority_classification = "REVOKED"
+        elif mint_authority_matches_pool:
+            # PumpSwap uses the verified Pool PDA to mint LP tokens on deposits.
+            mint_authority_classification = "EXPECTED_PUMPSWAP_POOL_PDA"
+        else:
+            mint_authority_classification = "UNEXPECTED_ACTIVE_AUTHORITY"
             result["critical"].append(
-                "PumpSwap LP mint has active mint authority: "
+                "PumpSwap LP mint has unexpected active mint authority: "
                 + lp_mint_data["mint_authority"]
             )
 
@@ -1507,6 +1588,8 @@ def verify_pumpswap_pool(
             "lp_mint": pool["lp_mint"],
             "lp_owner": lp_owner,
             "mint_authority": lp_mint_data["mint_authority"],
+            "mint_authority_classification": mint_authority_classification,
+            "mint_authority_matches_pool": mint_authority_matches_pool,
             "freeze_authority": lp_mint_data["freeze_authority"],
             "mint_authority_active": lp_mint_data["mint_authority_active"],
             "freeze_authority_active": lp_mint_data["freeze_authority_active"],
