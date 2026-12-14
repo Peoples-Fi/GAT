@@ -99,6 +99,9 @@ def test_transport_errors_are_recorded_with_safe_diagnostics(
     monkeypatch.setattr(grok_director.settings, "XAI_API_KEY", "test-secret-key")
     monkeypatch.setattr(grok_director.settings, "GAT_LLM_TIMEOUT_SECONDS", 30.0)
     monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS", 900.0
+    )
+    monkeypatch.setattr(
         grok_director.settings, "GAT_GROK_DIRECTOR_SEARCH_ENABLED", True
     )
 
