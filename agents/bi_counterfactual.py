@@ -129,6 +129,7 @@ def _merge_first_price(history_record, scout_event):
     fields = (
         "first_market_price_usd",
         "first_market_observation_at",
+        "first_market_liquidity_usd",
         "first_market_price_observed_at",
         "first_market_price_timestamp_quality",
         "first_market_pair_address",
@@ -151,6 +152,10 @@ def _merge_first_price(history_record, scout_event):
     if record.get("first_market_price_observed_at") is None:
         record["first_market_price_observed_at"] = market.get(
             "price_observed_at"
+        )
+    if record.get("first_market_liquidity_usd") is None:
+        record["first_market_liquidity_usd"] = (
+            market.get("liquidity_usd", market.get("liquidity"))
         )
 
     return record
