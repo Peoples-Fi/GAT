@@ -17,6 +17,7 @@ def history_record(price=0.001, at=None):
         "first_seen_at": (at - timedelta(minutes=1)).isoformat(),
         "first_market_observation_at": at.isoformat(),
         "first_market_price_usd": price,
+        "first_market_liquidity_usd": 50_000.0,
         "first_market_pair_address": "TEST_PAIR",
         "first_market_source": "dexscreener",
         "first_market_price_context": "FIRST_CYCLE_AFTER_DISCOVERY",
