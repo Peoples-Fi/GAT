@@ -502,3 +502,28 @@ def test_missing_market_data_is_handled_before_grok_approval():
     assert result["decision"] == "WATCH"
     assert "Required market data is missing or invalid." in result["reasons"]
     assert result["execution_authorized"] is False
+
+
+
+def test_provider_quote_timestamp_unknown_blocks_trade_candidate():
+    item = _analyst_candidate(
+        "UnknownTimestampMint123",
+        market_data={
+            "price_usd": 0.01,
+            "price_observed_at": None,
+            "price_timestamp_quality": "UNKNOWN",
+            "liquidity": 50000,
+            "volume_1h": 60000,
+            "market_cap": 150000,
+            "age_hours": 5,
+        },
+    )
+    grok = _default_grok_result([item], [])
+
+    result = ranker.rank_candidates(
+        [item], [], grok_result=grok
+    )[0]
+
+    assert result["decision"] == "WATCH"
+    assert "price_timestamp" in result["missing_data"]
+    assert result["execution_authorized"] is False
