@@ -111,6 +111,7 @@ def test_executor_preserves_strategy_identity():
         "grok_status": "COMPLETED",
         "grok_decision": "APPROVE",
         "grok_security_assessment": "CLEAR",
+        "grok_required_checks": [],
         "grok_risk_multiplier": 1.0,
         "grok_risk_budget_multiplier": 1.0,
         "grok_capital_posture": "BALANCED",
