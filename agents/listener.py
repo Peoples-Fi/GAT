@@ -321,6 +321,9 @@ def parse_mint_initialization_notification(message, subscription_programs):
 
     invocation_stack = []
     detected_instructions = []
+    known_launchpads = set(settings.GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS)
+    launchpad_create_programs = set()
+    event_launchpad_programs = set()
 
     for line in logs:
         if line.startswith("Program ") and " invoke [" in line:
@@ -344,19 +347,36 @@ def parse_mint_initialization_notification(message, subscription_programs):
             continue
 
         instruction = line[len(prefix):].strip()
+        active_program = invocation_stack[-1]
+        if (
+            active_program in known_launchpads
+            and instruction in {"Create", "CreateV2"}
+        ):
+            launchpad_create_programs.add(active_program)
         if instruction in {"InitializeMint", "InitializeMint2"}:
             if instruction not in detected_instructions:
                 detected_instructions.append(instruction)
+            associated_launchpads = (
+                set(invocation_stack) & launchpad_create_programs
+            )
+            event_launchpad_programs.update(associated_launchpads)
 
     if not detected_instructions:
         return None
 
+    launchpad_program_id = (
+        next(iter(event_launchpad_programs))
+        if len(event_launchpad_programs) == 1
+        else None
+    )
     return {
         "event_type": "MINT_INITIALIZATION",
         "program_id": program_id,
         "signature": signature,
         "slot": slot,
         "instructions": tuple(detected_instructions),
+        "launchpad_program_id": launchpad_program_id,
+        "launchpad_verified": launchpad_program_id in known_launchpads,
     }
 
 
@@ -448,9 +468,38 @@ def extract_mint_initializations(event, transaction_result):
             continue
         seen.add(key)
 
+        launchpad_program_id = event.get("launchpad_program_id")
+        if launchpad_program_id not in settings.GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS:
+            launchpad_program_id = None
+
+        creator_address = None
+        if launchpad_program_id:
+            for launch_instruction in all_instructions:
+                if not isinstance(launch_instruction, dict):
+                    continue
+                if launch_instruction.get("programId") != launchpad_program_id:
+                    continue
+                launch_parsed = launch_instruction.get("parsed")
+                launch_info = (
+                    launch_parsed.get("info")
+                    if isinstance(launch_parsed, dict)
+                    else None
+                )
+                if not isinstance(launch_info, dict):
+                    continue
+                if launch_info.get("mint") != mint:
+                    continue
+                creator = launch_info.get("creator")
+                if isinstance(creator, str) and creator.strip():
+                    creator_address = creator.strip()
+                    break
+
         results.append({
             "event_type": "MINT_INITIALIZATION",
             "program_id": program_id,
+            "launchpad_program_id": launchpad_program_id,
+            "launchpad_verified": launchpad_program_id is not None,
+            "creator_address": creator_address,
             "signature": signature,
             "slot": transaction_result.get("slot", event.get("slot")),
             "mint": mint,
