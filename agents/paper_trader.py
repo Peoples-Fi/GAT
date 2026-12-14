@@ -567,6 +567,7 @@ def _normalize_quote(quote, now):
     return {
         "price_usd": price,
         "price_observed_at": observed_at.isoformat(),
+        "price_timestamp_quality": "PROVIDER",
         "liquidity_usd": liquidity,
     }
 
