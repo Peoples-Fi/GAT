@@ -57,7 +57,7 @@ def load_analyst_results():
     return data
 
 
-def evaluate_candidate(candidate):
+def evaluate_candidate(candidate, *, require_grok=True):
     reasons = []
 
     mint = candidate.get("mint")
@@ -99,20 +99,25 @@ def evaluate_candidate(candidate):
             "Opportunity Ranker did not classify candidate as TRADE_CANDIDATE"
         )
 
-    if grok_status != "COMPLETED" or grok_decision != "APPROVE":
-        reasons.append("GROK DIRECTOR approval for this cycle is required")
+    if require_grok:
+        if grok_status != "COMPLETED" or grok_decision != "APPROVE":
+            reasons.append("GROK DIRECTOR approval for this cycle is required")
 
-    if candidate.get("grok_required_checks"):
-        reasons.append("GROK DIRECTOR requires additional security checks")
+        if candidate.get("grok_required_checks"):
+            reasons.append("GROK DIRECTOR requires additional security checks")
+    else:
+        grok_status = "HISTORICAL_REPLAY_BYPASS"
+        grok_decision = "NOT_APPLICABLE"
 
-    if grok_security in {"CRITICAL", "INSUFFICIENT_DATA"}:
-        reasons.append("GROK DIRECTOR security assessment blocks eligibility")
-    elif grok_security == "ELEVATED" and not conditional_security:
-        reasons.append(
-            "GROK DIRECTOR elevated security risk lacks FILTER conditional eligibility"
-        )
-    elif grok_security != "CLEAR" and grok_security != "ELEVATED":
-        reasons.append("GROK DIRECTOR security assessment is missing or invalid")
+    if require_grok:
+        if grok_security in {"CRITICAL", "INSUFFICIENT_DATA"}:
+            reasons.append("GROK DIRECTOR security assessment blocks eligibility")
+        elif grok_security == "ELEVATED" and not conditional_security:
+            reasons.append(
+                "GROK DIRECTOR elevated security risk lacks FILTER conditional eligibility"
+            )
+        elif grok_security != "CLEAR" and grok_security != "ELEVATED":
+            reasons.append("GROK DIRECTOR security assessment is missing or invalid")
 
     if isinstance(security_assessment, dict):
         severity = security_assessment.get("severity")
@@ -162,6 +167,9 @@ def evaluate_candidate(candidate):
     if candidate.get("trading_allowed") is not False:
         reasons.append("Trading must remain disabled in this version")
 
+    if not require_grok:
+        grok_risk_multiplier = 1.0
+
     if (
         isinstance(grok_risk_multiplier, bool)
         or not isinstance(grok_risk_multiplier, (int, float))
@@ -171,12 +179,20 @@ def evaluate_candidate(candidate):
         reasons.append("GROK DIRECTOR risk multiplier is missing or invalid")
         grok_risk_multiplier = 0.0
 
-    if not isinstance(grok_directive, dict):
+    if not require_grok:
+        grok_directive = {
+            "capital_posture": "HISTORICAL_REPLAY_BASELINE",
+            "risk_budget_multiplier": 1.0,
+            "max_open_positions": MAX_OPEN_POSITIONS,
+            "max_total_exposure_pct": MAX_TOTAL_EXPOSURE_PCT,
+            "max_daily_loss_pct": MAX_DAILY_LOSS_PCT,
+        }
+    elif not isinstance(grok_directive, dict):
         reasons.append("GROK DIRECTOR capital directive is required")
         grok_directive = {}
 
     posture = grok_directive.get("capital_posture")
-    if posture not in {
+    if require_grok and posture not in {
         "CAPITAL_PRESERVATION", "DEFENSIVE", "BALANCED", "AGGRESSIVE"
     }:
         reasons.append("GROK DIRECTOR capital posture is invalid")
@@ -231,7 +247,7 @@ def evaluate_candidate(candidate):
         float(raw_daily_loss_pct),
     )
 
-    if (
+    if require_grok and (
         grok_max_open_positions <= 0
         or grok_max_total_exposure_pct <= 0
         or grok_max_daily_loss_pct <= 0
@@ -253,7 +269,7 @@ def evaluate_candidate(candidate):
         float(grok_risk_multiplier),
         float(portfolio_multiplier),
     )
-    if risk_multiplier <= 0:
+    if require_grok and risk_multiplier <= 0:
         reasons.append("GROK DIRECTOR risk budget is zero")
 
     base_policy_risk_pct = (
