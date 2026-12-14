@@ -380,6 +380,11 @@ def save_watchlist(results):
                 "age_hours": metrics.get("age_hours"),
                 "price_usd": metrics.get("price_usd"),
                 "price_observed_at": metrics.get("price_observed_at"),
+                "price_timestamp_quality": metrics.get(
+                    "price_timestamp_quality", "UNKNOWN"
+                ),
+                "price_timestamp_field": metrics.get("price_timestamp_field"),
+                "market_observed_at": metrics.get("market_observed_at"),
                 "sources": metrics.get("sources", []),
                 "reasons": item.get("reasons", []),
                 "grok_discovery": metrics.get("grok_discovery"),
@@ -1545,7 +1550,10 @@ def main(listener_tokens=None):
             record["grok_discovery"] = grok_context
 
         record["last_pair_status"] = "FOUND"
-        record["last_pair_check_at"] = metrics.get("price_observed_at")
+        record["last_pair_check_at"] = (
+            metrics.get("market_observed_at")
+            or metrics.get("price_observed_at")
+        )
         record.pop("last_pair_query_error", None)
 
         append_market_observation(metrics)
@@ -1558,8 +1566,9 @@ def main(listener_tokens=None):
         ):
             record["last_price_usd"] = price
 
-        record["last_market_observation_at"] = metrics.get(
-            "price_observed_at"
+        record["last_market_observation_at"] = (
+            metrics.get("market_observed_at")
+            or metrics.get("price_observed_at")
         )
         record["last_pair_address"] = metrics.get("pair_address")
 
