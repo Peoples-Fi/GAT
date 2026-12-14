@@ -191,6 +191,8 @@ def test_executor_preserves_conditional_risk_multiplier():
         "risk_multiplier": 0.5,
         "grok_status": "COMPLETED",
         "grok_decision": "APPROVE",
+        "grok_security_assessment": "ELEVATED",
+        "grok_required_checks": [],
         "grok_risk_multiplier": 0.5,
         "grok_risk_budget_multiplier": 1.0,
         "grok_capital_posture": "DEFENSIVE",
