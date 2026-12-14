@@ -11,10 +11,12 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agents import bi_outcome_labels
 from config import settings
 
 LABELS_FILE = Path(settings.BI_OUTCOME_LABELS_FILE)
 SHADOW_FILE = Path(settings.GAT_GROK_AB_SHADOW_FILE)
+OBSERVATIONS_FILE = Path(settings.DATA_DIR) / "market_observations.jsonl"
 OUTPUT_FILE = Path(settings.BI_MODEL_OUTPUT_FILE)
 FEATURE_NAMES = (
     "log_liquidity_usd",
@@ -79,7 +81,7 @@ def _read_jsonl(path):
 
 
 def _grok_features(shadow_rows):
-    """First valid Grok decision after first market observation per mint."""
+    """Return valid, explicit Grok decisions in chronological order per mint."""
     result = {}
     for row in shadow_rows:
         if (
@@ -97,13 +99,33 @@ def _grok_features(shadow_rows):
             or grok_decision not in {"APPROVE", "WATCH", "REJECT"}
         ):
             continue
-        candidate = {
+        result.setdefault(mint, []).append({
             "observed_at": observed_at,
+            "grok_decision": grok_decision,
             "grok_approved": 1.0 if grok_decision == "APPROVE" else 0.0,
-        }
-        previous = result.get(mint)
-        if previous is None or observed_at < previous["observed_at"]:
-            result[mint] = candidate
+        })
+    for rows in result.values():
+        rows.sort(key=lambda item: item["observed_at"])
+    return result
+
+
+def _market_observations_by_mint(observations, *, now):
+    result = {}
+    for row in observations if isinstance(observations, list) else []:
+        if not isinstance(row, dict):
+            continue
+        mint = row.get("mint")
+        observed_at = _timestamp(row.get("observed_at"))
+        if (
+            not isinstance(mint, str) or not mint.strip()
+            or observed_at is None or observed_at > now
+        ):
+            continue
+        item = dict(row)
+        item["observed_at"] = observed_at
+        result.setdefault(mint, []).append(item)
+    for rows in result.values():
+        rows.sort(key=lambda item: item["observed_at"])
     return result
 
 
@@ -114,55 +136,132 @@ def _log_feature(value):
     return math.log1p(number)
 
 
-def _make_sample(label, grok_by_mint):
+def _make_sample(label, grok_candidates, market_by_mint, *, now):
+    """Build both features and outcomes from the information time of Grok's verdict."""
     mint = label.get("mint")
-    baseline = label.get("baseline")
-    if not isinstance(mint, str) or not mint.strip() or not isinstance(baseline, dict):
+    original_baseline = label.get("baseline")
+    if (
+        not isinstance(mint, str) or not mint.strip()
+        or not isinstance(original_baseline, dict)
+    ):
         return None
-    observed_at = _timestamp(baseline.get("observed_at"))
-    if observed_at is None:
+    first_observation_at = _timestamp(original_baseline.get("observed_at"))
+    if first_observation_at is None:
         return None
 
-    grok = grok_by_mint.get(mint)
-    grok_available = False
-    grok_approved = 0.0
-    if grok is not None:
-        delta = (grok["observed_at"] - observed_at).total_seconds()
-        if -60.0 <= delta <= MAX_GROK_FEATURE_AGE_SECONDS:
-            grok_available = True
-            grok_approved = grok["grok_approved"]
-
-    buys = _finite(baseline.get("buys_1h"))
-    sells = _finite(baseline.get("sells_1h"))
-    ratio = None
-    if buys is not None and sells is not None and buys >= 0 and sells >= 0:
-        ratio = (buys + 1.0) / (sells + 1.0)
-
-    features = {
-        "log_liquidity_usd": _log_feature(baseline.get("liquidity_usd")),
-        "log_market_cap_usd": _log_feature(baseline.get("market_cap_usd")),
-        "log_volume_1h_usd": _log_feature(baseline.get("volume_1h_usd")),
-        "log_age_hours": _log_feature(baseline.get("age_hours")),
-        "buy_sell_ratio": ratio,
-        "grok_approved": grok_approved,
-        "grok_signal_available": 1.0 if grok_available else 0.0,
-    }
-    label_value = label.get("label")
-    if label.get("label_status") != "LABELED" or label_value not in {
-        "RUG", "NOT_RUG_BY_24H"
-    }:
+    sources = label.get("discovery_sources", [])
+    if not isinstance(sources, list):
+        sources = []
+    observations = market_by_mint.get(mint, [])
+    if not observations:
         return None
-    net_return = _finite(label.get("pessimistic_net_return_pct"))
-    return {
-        "mint": mint,
-        "observed_at": observed_at,
-        "features": features,
-        "rug_target": 1.0 if label_value == "RUG" else 0.0,
-        "net_return_target": (
-            max(-100.0, min(300.0, net_return))
-            if net_return is not None else None
-        ),
-    }
+
+    prior_rug_at = _timestamp(label.get("rug_event_at"))
+    for grok in grok_candidates:
+        decision_at = grok["observed_at"]
+        if decision_at < first_observation_at or (
+            prior_rug_at is not None and prior_rug_at <= decision_at
+        ):
+            continue
+
+        available = [
+            row for row in observations
+            if row["observed_at"] <= decision_at
+        ]
+        if not available:
+            continue
+        market_anchor = available[-1]
+        staleness = (
+            decision_at - market_anchor["observed_at"]
+        ).total_seconds()
+        if staleness < 0 or staleness > settings.BI_MODEL_MAX_ANCHOR_STALENESS_SECONDS:
+            continue
+
+        pair_address = market_anchor.get("pair_address")
+        if not isinstance(pair_address, str) or not pair_address.strip():
+            continue
+        anchor_price = _finite(market_anchor.get("price_usd"))
+        anchor_liquidity = _finite(market_anchor.get("liquidity_usd"))
+        if (
+            anchor_price is None or anchor_price <= 0
+            or anchor_liquidity is None or anchor_liquidity <= 0
+        ):
+            continue
+
+        baseline = {
+            "observed_at": decision_at,
+            "source": "GROK_DECISION_MARKET_ANCHOR",
+            "price_usd": anchor_price,
+            "liquidity_usd": anchor_liquidity,
+            "market_cap_usd": _finite(market_anchor.get("market_cap_usd")),
+            "volume_1h_usd": _finite(market_anchor.get("volume_1h_usd")),
+            "age_hours": _finite(market_anchor.get("age_hours")),
+            "buys_1h": _finite(market_anchor.get("buys_1h")),
+            "sells_1h": _finite(market_anchor.get("sells_1h")),
+        }
+        path = [baseline]
+        for row in observations:
+            if row["observed_at"] <= decision_at:
+                continue
+            if row.get("pair_address") != pair_address:
+                continue
+            path.append({
+                "observed_at": row["observed_at"],
+                "source": row.get("source", "dexscreener"),
+                "price_usd": _finite(row.get("price_usd")),
+                "liquidity_usd": _finite(row.get("liquidity_usd")),
+                "market_cap_usd": _finite(row.get("market_cap_usd")),
+                "volume_1h_usd": _finite(row.get("volume_1h_usd")),
+                "age_hours": _finite(row.get("age_hours")),
+                "buys_1h": _finite(row.get("buys_1h")),
+                "sells_1h": _finite(row.get("sells_1h")),
+            })
+
+        outcome = bi_outcome_labels._label_mint(
+            mint,
+            path,
+            set(source for source in sources if isinstance(source, str)),
+            now=now,
+            horizon_hours=settings.BI_RUG_HORIZON_HOURS,
+            price_drop_pct=settings.BI_RUG_PRICE_DROP_PCT,
+            liquidity_drop_pct=settings.BI_RUG_LIQUIDITY_DROP_PCT,
+            max_gap_seconds=settings.BI_RUG_MAX_OBSERVATION_GAP_SECONDS,
+        )
+        label_value = outcome.get("label")
+        if outcome.get("label_status") != "LABELED" or label_value not in {
+            "RUG", "NOT_RUG_BY_24H"
+        }:
+            continue
+
+        buys = baseline["buys_1h"]
+        sells = baseline["sells_1h"]
+        ratio = None
+        if buys is not None and sells is not None and buys >= 0 and sells >= 0:
+            ratio = (buys + 1.0) / (sells + 1.0)
+        return {
+            "mint": mint,
+            "observed_at": decision_at,
+            "features": {
+                "log_liquidity_usd": _log_feature(baseline["liquidity_usd"]),
+                "log_market_cap_usd": _log_feature(baseline["market_cap_usd"]),
+                "log_volume_1h_usd": _log_feature(baseline["volume_1h_usd"]),
+                "log_age_hours": _log_feature(baseline["age_hours"]),
+                "buy_sell_ratio": ratio,
+                "grok_approved": grok["grok_approved"],
+                "grok_signal_available": 1.0,
+            },
+            "rug_target": 1.0 if label_value == "RUG" else 0.0,
+            "net_return_target": (
+                max(-100.0, min(300.0, _finite(
+                    outcome.get("pessimistic_net_return_pct")
+                )))
+                if _finite(outcome.get("pessimistic_net_return_pct")) is not None
+                else None
+            ),
+            "market_anchor_staleness_seconds": staleness,
+            "market_pair_address": pair_address,
+        }
+    return None
 
 
 def _fit_scaler(rows):
@@ -324,17 +423,33 @@ def _atomic_json(path, payload):
         temporary.unlink(missing_ok=True)
 
 
-def build_report(labels_report, shadow_rows, *, now=None):
+def build_report(
+    labels_report, shadow_rows, market_observations=None, *, now=None
+):
     if not isinstance(labels_report, dict):
         labels_report = {}
+    minimum = max(30, int(settings.BI_MODEL_MIN_TRAIN_MINTS))
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("now debe incluir zona horaria.")
+    current = current.astimezone(timezone.utc)
+
     grok_by_mint = _grok_features(
         shadow_rows if isinstance(shadow_rows, list) else []
+    )
+    market_by_mint = _market_observations_by_mint(
+        market_observations if isinstance(market_observations, list) else [],
+        now=current,
     )
     samples_by_mint = {}
     for label in labels_report.get("labels", []):
         if not isinstance(label, dict):
             continue
-        sample = _make_sample(label, grok_by_mint)
+        mint = label.get("mint")
+        candidates = grok_by_mint.get(mint, [])
+        sample = _make_sample(
+            label, candidates, market_by_mint, now=current
+        )
         if sample is not None:
             previous = samples_by_mint.get(sample["mint"])
             if previous is None or sample["observed_at"] < previous["observed_at"]:
@@ -343,11 +458,6 @@ def build_report(labels_report, shadow_rows, *, now=None):
         samples_by_mint.values(),
         key=lambda item: (item["observed_at"], item["mint"]),
     )
-    minimum = max(30, int(settings.BI_MODEL_MIN_TRAIN_MINTS))
-    current = now or datetime.now(timezone.utc)
-    if current.tzinfo is None:
-        raise ValueError("now debe incluir zona horaria.")
-    current = current.astimezone(timezone.utc)
 
     base = {
         "schema_version": 1,
@@ -360,6 +470,13 @@ def build_report(labels_report, shadow_rows, *, now=None):
             "grok_feature_available_mints": sum(
                 row["features"]["grok_signal_available"] == 1.0
                 for row in samples
+            ),
+            "market_observations_aligned_to_grok_time": True,
+            "maximum_market_anchor_staleness_seconds": (
+                settings.BI_MODEL_MAX_ANCHOR_STALENESS_SECONDS
+            ),
+            "outcome_horizon_hours_from_grok_decision": (
+                settings.BI_RUG_HORIZON_HOURS
             ),
             "minimum_training_mints": minimum,
             "chronological_holdout_fraction": 0.20,
@@ -485,8 +602,9 @@ def build_report(labels_report, shadow_rows, *, now=None):
         "limitations": [
             "One row per independent mint; source cohorts are not duplicated.",
             "Chronological holdout; no random split or future observations in training.",
-            "Grok approval is included only when the A/B journal has a valid completed cycle near first market observation.",
-            "Missing Grok decisions are represented by an availability indicator, not treated as approval.",
+            "One sample per mint is anchored at the explicit Grok decision timestamp; market features use only the latest same-pool observation already received at that time.",
+            "The market anchor must be no older than the configured staleness limit; the 24-hour rug and net-return outcomes are recomputed from the Grok decision time.",
+            "Mints whose Phase 1 rug event occurred before the Grok decision are excluded to prevent post-outcome approval leakage.",
             "The model is observational and cannot override FILTER, RISK, Grok, ranking, or execution.",
             "Small samples, changing market regimes, label definitions, and selection bias can invalidate apparent performance.",
         ],
@@ -498,7 +616,10 @@ def main(*, labels_path=None, shadow_path=None, output_path=None, now=None):
         return {"status": "DISABLED", "independent_labeled_mints": 0}
     labels = _read_json(labels_path or LABELS_FILE)
     shadow = _read_jsonl(shadow_path or SHADOW_FILE)
-    report = build_report(labels, shadow, now=now)
+    observations = _read_jsonl(OBSERVATIONS_FILE)
+    report = build_report(
+        labels, shadow, observations, now=now
+    )
     _atomic_json(output_path or OUTPUT_FILE, report)
     return {
         "status": report["status"],
