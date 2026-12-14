@@ -482,6 +482,13 @@ BI_RUG_HORIZON_HOURS = _positive_float_env(
 BI_MIN_INDEPENDENT_MINTS = min(
     100000, _positive_int_env("GAT_BI_MIN_INDEPENDENT_MINTS", 30)
 )
+BI_RUG_MAX_OBSERVATION_GAP_SECONDS = _positive_float_env(
+    "GAT_BI_RUG_MAX_OBSERVATION_GAP_SECONDS", 3600.0
+)
+BI_OUTCOME_LABELS_ENABLED = _bool_env(
+    "GAT_BI_OUTCOME_LABELS_ENABLED", True
+)
+BI_OUTCOME_LABELS_FILE = DATA_DIR / "bi_outcome_labels.json"
 
 # Incubadora Listener: solo programas de launchpad explícitamente reconocidos.
 GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS = tuple(
