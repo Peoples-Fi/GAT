@@ -503,6 +503,10 @@ BI_SIGNAL_MODEL_FILE = DATA_DIR / "bi_signal_model.json"
 BI_SIGNAL_MODEL_MIN_MINTS = min(
     100000, _positive_int_env("GAT_BI_SIGNAL_MODEL_MIN_MINTS", 30)
 )
+BI_GROK_VALUE_ENABLED = _bool_env(
+    "GAT_BI_GROK_VALUE_ENABLED", True
+)
+BI_GROK_VALUE_FILE = DATA_DIR / "bi_grok_value_monthly.json"
 
 # Incubadora Listener: solo programas de launchpad explícitamente reconocidos.
 GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS = tuple(
