@@ -599,6 +599,7 @@ def _simulate_paper_path(
         state=state,
         quotes={mint: _paper_quote(entry)},
         now=entry_at,
+        require_grok=False,
     )
 
     if not summary.get("entries_opened"):
