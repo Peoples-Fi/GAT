@@ -28,7 +28,6 @@ FEATURE_NAMES = (
     "grok_signal_available",
 )
 MIN_VALIDATION_MINTS = 5
-MAX_GROK_FEATURE_AGE_SECONDS = 3600.0
 
 
 def _finite(value):
