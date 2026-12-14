@@ -550,7 +550,7 @@ def main(*, cycle_id=None):
         cycle_id=cycle_id,
     )
 
-remove Phase 1 shadow A/B code    output = Path(OUTPUT)
+    output = Path(OUTPUT)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
