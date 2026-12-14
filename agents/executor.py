@@ -90,6 +90,7 @@ def evaluate_execution(candidate):
         "grok_security_assessment": candidate.get("grok_security_assessment"),
         "grok_capital_posture": candidate.get("grok_capital_posture"),
         "grok_risk_budget_multiplier": candidate.get("grok_risk_budget_multiplier"),
+        "grok_risk_multiplier": candidate.get("grok_risk_multiplier"),
         "grok_max_open_positions": candidate.get("grok_max_open_positions"),
         "grok_max_total_exposure_pct": candidate.get("grok_max_total_exposure_pct"),
         "grok_max_daily_loss_pct": candidate.get("grok_max_daily_loss_pct"),
