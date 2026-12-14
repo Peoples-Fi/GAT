@@ -404,6 +404,31 @@ def extract_mint_initializations(event, transaction_result):
 
     all_instructions = list(instructions)
 
+    # Preserve transaction-level program evidence for the read-only launchpad
+    # incubator. Program IDs are evidence candidates, not proof by themselves.
+    transaction_program_ids = []
+    for instruction in all_instructions:
+        if not isinstance(instruction, dict):
+            continue
+        program = instruction.get("programId")
+        if isinstance(program, str) and program.strip():
+            if program not in transaction_program_ids:
+                transaction_program_ids.append(program)
+
+    # The fee payer is only identified when the RPC explicitly marks the
+    # first account key as a signer. Do not infer creator identity.
+    fee_payer_candidate = None
+    account_keys = message.get("accountKeys")
+    if isinstance(account_keys, list) and account_keys:
+        first_key = account_keys[0]
+        if (
+            isinstance(first_key, dict)
+            and first_key.get("signer") is True
+            and isinstance(first_key.get("pubkey"), str)
+            and first_key["pubkey"].strip()
+        ):
+            fee_payer_candidate = first_key["pubkey"].strip()
+
     inner_groups = meta.get("innerInstructions", [])
     if inner_groups is not None:
         if not isinstance(inner_groups, list):
@@ -455,6 +480,8 @@ def extract_mint_initializations(event, transaction_result):
             "slot": transaction_result.get("slot", event.get("slot")),
             "mint": mint,
             "instruction": instruction_type,
+            "transaction_program_ids": list(transaction_program_ids),
+            "fee_payer_candidate": fee_payer_candidate,
             "decimals": info.get("decimals"),
             "mint_authority": info.get("mintAuthority"),
             "freeze_authority": info.get("freezeAuthority"),
