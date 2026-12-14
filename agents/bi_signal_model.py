@@ -289,6 +289,10 @@ def _fit_logistic(train, test):
         (probability - target) ** 2
         for probability, target in zip(probabilities, targets)
     ) / len(targets)
+    baseline_probability = sum(y_train) / len(y_train)
+    baseline_brier = sum(
+        (baseline_probability - target) ** 2 for target in targets
+    ) / len(targets)
 
     positives = [p for p, y in zip(probabilities, targets) if y == 1.0]
     negatives = [p for p, y in zip(probabilities, targets) if y == 0.0]
@@ -308,7 +312,13 @@ def _fit_logistic(train, test):
         "out_of_sample_rug_rate": sum(targets) / len(targets),
         "accuracy": accuracy,
         "brier_score": brier,
+        "baseline_brier_score": baseline_brier,
         "auc": auc,
+        "out_of_sample_validation_passed": (
+            len(test) >= 6
+            and brier < baseline_brier
+            and (auc is None or auc > 0.5)
+        ),
         "feature_names": list(FEATURE_NAMES),
         "feature_means": means,
         "feature_scales": scales,
@@ -371,6 +381,9 @@ def _fit_linear_return(rows):
     ]
     targets = [row["return_target"] for row in test]
     mae = sum(abs(a - b) for a, b in zip(predictions, targets)) / len(targets)
+    baseline_mae = sum(
+        abs(y_mean - target) for target in targets
+    ) / len(targets)
     target_mean = sum(targets) / len(targets)
     total_variance = sum((value - target_mean) ** 2 for value in targets)
     residual = sum((actual - predicted) ** 2 for actual, predicted in zip(targets, predictions))
@@ -385,7 +398,11 @@ def _fit_linear_return(rows):
         "training_mints": len(train),
         "out_of_sample_mints": len(test),
         "out_of_sample_mae_return_pct": mae,
+        "baseline_mae_return_pct": baseline_mae,
         "out_of_sample_r2": r2,
+        "out_of_sample_validation_passed": (
+            len(test) >= 6 and mae < baseline_mae
+        ),
         "target_mean_return_pct": y_mean,
         "target_scale_return_pct": y_scale,
         "feature_names": list(FEATURE_NAMES),
@@ -426,6 +443,10 @@ def train_models(rows):
         "required_mints": settings.BI_SIGNAL_MODEL_MIN_MINTS,
         "rug_model": rug_model,
         "net_return_model": return_model,
+        "out_of_sample_validation_passed": (
+            rug_model.get("out_of_sample_validation_passed") is True
+            or return_model.get("out_of_sample_validation_passed") is True
+        ),
         "includes_grok_approval_feature": True,
         "hard_vetoes_remain_code": True,
         "activation": "NOT_CONNECTED_TO_OPERATIONAL_PIPELINE",
