@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 
 
@@ -58,6 +59,12 @@ def evaluate_execution(candidate):
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+            or value > (1.0 if field in {
+                "grok_risk_multiplier",
+                "grok_risk_budget_multiplier",
+            } else 100.0)
         ):
             reasons.append(f"Missing or invalid Grok capital control: {field}")
 
