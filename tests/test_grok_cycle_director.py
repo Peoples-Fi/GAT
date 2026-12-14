@@ -131,7 +131,7 @@ def test_transport_errors_are_recorded_with_safe_diagnostics(
     assert result["failed_batch_index"] == 1
     assert result["requests_made"] == 1
     assert result["request_diagnostics"] == {
-        "timeout_seconds": 30.0,
+        "timeout_seconds": 120.0,
         "search_enabled": True,
         "batch_size": 4,
         "batch_count": 1,
