@@ -1661,7 +1661,7 @@ def test_analyze_token_includes_authority_history_warnings(monkeypatch):
     monkeypatch.setattr(
         filter_agent,
         "get_rpc_holder_data",
-        lambda mint: rpc_holders,
+        lambda mint, **kwargs: rpc_holders,
     )
 
     monkeypatch.setattr(
@@ -1798,7 +1798,7 @@ def test_analyze_token_includes_insider_graph_analysis(monkeypatch):
     monkeypatch.setattr(
         filter_agent,
         "get_rpc_holder_data",
-        lambda mint: rpc_holders,
+        lambda mint, **kwargs: rpc_holders,
     )
 
     monkeypatch.setattr(
@@ -1881,7 +1881,7 @@ def test_analyze_token_warns_when_insider_graph_is_incomplete(monkeypatch):
     monkeypatch.setattr(
         filter_agent,
         "get_rugcheck_insider_graph",
-        lambda mint: None,
+        lambda mint, **kwargs: None,
     )
 
     monkeypatch.setattr(
@@ -1917,7 +1917,7 @@ def test_analyze_token_warns_when_insider_graph_is_incomplete(monkeypatch):
     monkeypatch.setattr(
         filter_agent,
         "get_rpc_holder_data",
-        lambda mint: rpc_holders,
+        lambda mint, **kwargs: rpc_holders,
     )
 
     monkeypatch.setattr(
@@ -2511,7 +2511,7 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
 
     holder_calls = []
 
-    def mock_get_rpc_holder_data(mint):
+    def mock_get_rpc_holder_data(mint, **kwargs):
         holder_calls.append(mint)
         return holder_data
 
@@ -2657,7 +2657,7 @@ def test_verify_pumpswap_classifies_active_lp_mint_authorities(
         "get_token_supply",
         lambda mint: {"amount": "500", "decimals": 6},
     )
-    monkeypatch.setattr(filter_agent, "get_rpc_holder_data", lambda mint: None)
+    monkeypatch.setattr(filter_agent, "get_rpc_holder_data", lambda mint, **kwargs: None)
 
     result = filter_agent.verify_pumpswap_pool(
         pool["base_mint"],
@@ -2872,7 +2872,7 @@ def test_analyze_token_rejects_critical_lp_finding(monkeypatch):
     monkeypatch.setattr(
         filter_agent,
         "get_rpc_holder_data",
-        lambda mint: rpc_holders,
+        lambda mint, **kwargs: rpc_holders,
     )
 
     monkeypatch.setattr(
@@ -4357,3 +4357,128 @@ def test_filter_fails_closed_on_corrupt_adaptive_policy(tmp_path, monkeypatch):
     filter_agent.main()
 
     assert output_path.read_text(encoding="utf-8") == "[]"
+
+
+
+def test_verified_pool_and_vault_exclusions_are_explicit_and_deterministic():
+    lp_verification = {
+        "markets": [
+            {
+                "pool": "VerifiedPoolPDA",
+                "pool_pda_verified": True,
+                "pool_data": {
+                    "pool_base_token_account": "VerifiedBaseVault",
+                    "pool_quote_token_account": "VerifiedQuoteVault",
+                },
+            },
+            {
+                "pool": "UnverifiedPool",
+                "pool_verified": True,
+                "pair_verified": False,
+                "pool_data": {
+                    "pool_base_token_account": "UnverifiedVault",
+                },
+            },
+        ]
+    }
+
+    result = filter_agent.collect_verified_pool_vault_exclusions(
+        lp_verification
+    )
+
+    assert result == {
+        "pool_authorities": ["VerifiedPoolPDA"],
+        "vault_accounts": [
+            "VerifiedBaseVault",
+            "VerifiedQuoteVault",
+        ],
+    }
+
+
+def test_holder_concentration_excludes_verified_pool_and_vault_supply(
+    monkeypatch,
+):
+    mint_bytes = bytes([1]) * 32
+    mint = filter_agent.base58_encode(mint_bytes)
+    pool_authority = filter_agent.base58_encode(bytes([3]) * 32)
+
+    def token_account(authority_byte, raw_amount):
+        raw = bytearray(165)
+        raw[0:32] = mint_bytes
+        raw[32:64] = bytes([authority_byte]) * 32
+        raw[64:72] = raw_amount.to_bytes(8, "little")
+        return bytes(raw)
+
+    account_payloads = {
+        "POOL_AUTHORITY_ACCOUNT": token_account(3, 300),
+        "NORMAL_HOLDER_ACCOUNT": token_account(2, 100),
+    }
+    calls = []
+
+    def mock_rpc_call(method, params):
+        calls.append((method, params))
+        if method == "getTokenSupply":
+            return {
+                "value": {
+                    "amount": "1000",
+                    "decimals": 0,
+                }
+            }
+        if method == "getTokenLargestAccounts":
+            return {
+                "value": [
+                    {"address": "DIRECT_VAULT_ACCOUNT", "amount": "200"},
+                    {"address": "POOL_AUTHORITY_ACCOUNT", "amount": "300"},
+                    {"address": "NORMAL_HOLDER_ACCOUNT", "amount": "100"},
+                ]
+            }
+        if method == "getMultipleAccounts":
+            return {
+                "value": [
+                    {
+                        "owner": TOKEN_PROGRAM,
+                        "data": "ignored",
+                        "test_address": "POOL_AUTHORITY_ACCOUNT",
+                    },
+                    {
+                        "owner": TOKEN_PROGRAM,
+                        "data": "ignored",
+                        "test_address": "NORMAL_HOLDER_ACCOUNT",
+                    },
+                ]
+            }
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    monkeypatch.setattr(filter_agent, "_last_rpc_errors", {})
+    monkeypatch.setattr(filter_agent, "rpc_call", mock_rpc_call)
+    monkeypatch.setattr(
+        filter_agent,
+        "decode_account_data",
+        lambda account: account_payloads[account["test_address"]],
+    )
+
+    result = filter_agent.get_rpc_holder_data(
+        mint,
+        excluded_accounts=["DIRECT_VAULT_ACCOUNT"],
+        excluded_authorities=[pool_authority],
+    )
+
+    assert result["available"] is True
+    assert result["authority_analysis_available"] is True
+    assert result["top1_account_pct"] == 20.0
+    assert result["top20_accounts_pct"] == 20.0
+    assert result["top1_authority_pct"] == 20.0
+    assert result["top20_authorities_pct"] == 20.0
+    assert result["eligible_holder_supply"] == 500.0
+    assert result["excluded_pool_vault_account_count"] == 2
+    assert result["excluded_pool_authority_accounts"] == 1
+    assert result["excluded_pool_vault_balance_raw"] == "500"
+    assert result["eligible_accounts_checked"] == 1
+    assert result["eligible_authorities_checked"] == 1
+
+    method_names = [method for method, _ in calls]
+    assert method_names == [
+        "getTokenSupply",
+        "getTokenLargestAccounts",
+        "getMultipleAccounts",
+    ]
