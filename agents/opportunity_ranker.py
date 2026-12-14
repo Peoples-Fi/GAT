@@ -120,6 +120,7 @@ def _build_ranked_record(
     grok_decision=None,
     portfolio_directive=None,
     grok_status="MISSING",
+    require_grok=True,
 ):
     if not isinstance(candidate, dict):
         return None
@@ -210,16 +211,19 @@ def _build_ranked_record(
         else None
     )
     grok_gate_valid = (
-        grok_status == "COMPLETED"
-        and isinstance(portfolio_directive, dict)
-        and grok_choice in {"APPROVE", "WATCH", "REJECT"}
-        and grok_security in {"CLEAR", "ELEVATED", "CRITICAL", "INSUFFICIENT_DATA"}
-        and grok_risk_multiplier is not None
-        and 0 <= grok_risk_multiplier <= 1
+        not require_grok
+        or (
+            grok_status == "COMPLETED"
+            and isinstance(portfolio_directive, dict)
+            and grok_choice in {"APPROVE", "WATCH", "REJECT"}
+            and grok_security in {"CLEAR", "ELEVATED", "CRITICAL", "INSUFFICIENT_DATA"}
+            and grok_risk_multiplier is not None
+            and 0 <= grok_risk_multiplier <= 1
+        )
     )
 
     reasons = []
-    if is_watchlist and grok_gate_valid and (
+    if require_grok and is_watchlist and grok_gate_valid and (
         grok_choice == "REJECT" or grok_security == "CRITICAL"
     ):
         decision = "REJECT"
@@ -238,43 +242,43 @@ def _build_ranked_record(
             "SCOUT WATCHLIST: FILTER was not run; this record cannot be "
             "treated as security-approved or eligible for execution."
         )
-        if not grok_gate_valid:
+        if require_grok and not grok_gate_valid:
             reasons.append(
                 "GROK DIRECTOR decision is missing, invalid, or incomplete."
             )
-        elif grok_choice == "APPROVE":
+        elif require_grok and grok_choice == "APPROVE":
             reasons.append(
                 "GROK approved further observation, but FILTER was not run."
             )
-        if grok_decision and grok_decision.get("required_checks"):
+        if require_grok and grok_decision and grok_decision.get("required_checks"):
             reasons.extend(grok_decision["required_checks"])
-    elif not grok_gate_valid:
+    elif require_grok and not grok_gate_valid:
         decision = "WATCH"
         reasons.append(
             "GROK DIRECTOR decision is missing, invalid, or incomplete."
         )
-    elif grok_choice == "REJECT" or grok_security == "CRITICAL":
+    elif require_grok and grok_choice == "REJECT" or grok_security == "CRITICAL":
         decision = "REJECT"
         reasons.append("GROK DIRECTOR rejected the opportunity or found critical risk.")
         reasons.extend(grok_decision.get("security_concerns", []))
-    elif grok_choice != "APPROVE":
+    elif require_grok and grok_choice != "APPROVE":
         decision = "WATCH"
         reasons.append("GROK DIRECTOR did not approve this opportunity.")
         reasons.append(grok_decision.get("rationale", ""))
-    elif grok_security == "INSUFFICIENT_DATA":
+    elif require_grok and grok_security == "INSUFFICIENT_DATA":
         decision = "WATCH"
         reasons.append("GROK DIRECTOR could not establish sufficient security evidence.")
-    elif grok_decision.get("required_checks"):
+    elif require_grok and grok_decision.get("required_checks"):
         decision = "WATCH"
         reasons.extend(grok_decision.get("required_checks", []))
         reasons.append("GROK DIRECTOR requires additional security verification.")
-    elif grok_security == "ELEVATED" and not conditional_security:
+    elif require_grok and grok_security == "ELEVATED" and not conditional_security:
         decision = "WATCH"
         reasons.append(
             "GROK DIRECTOR identified elevated security risk without "
             "FILTER conditional eligibility."
         )
-    elif grok_risk_multiplier <= 0:
+    elif require_grok and grok_risk_multiplier <= 0:
         decision = "WATCH"
         reasons.append("GROK DIRECTOR assigned a zero risk budget.")
     elif (
@@ -338,8 +342,8 @@ def _build_ranked_record(
 
     effective_grok_multiplier = (
         min(grok_risk_multiplier, 0.5)
-        if conditional_security and grok_risk_multiplier is not None
-        else grok_risk_multiplier
+        if require_grok and conditional_security and grok_risk_multiplier is not None
+        else grok_risk_multiplier if require_grok else 1.0
     )
 
     return {
@@ -410,7 +414,13 @@ def _build_ranked_record(
         "execution_authorized": False,
     }
 
-def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
+def rank_candidates(
+    analyst_results,
+    watchlist_candidates,
+    grok_result=None,
+    *,
+    require_grok=True,
+):
     """Fuse ANALYST/WATCHLIST data with the mandatory Grok Director verdict."""
     if not isinstance(analyst_results, list):
         raise ValueError("ANALYST results must be a JSON list")
@@ -422,6 +432,8 @@ def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
         if isinstance(grok_result, dict)
         else "MISSING"
     )
+    if not require_grok:
+        grok_status = "HISTORICAL_REPLAY_BYPASS"
     portfolio_directive = (
         grok_result.get("portfolio_directive")
         if isinstance(grok_result, dict)
@@ -452,6 +464,10 @@ def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
     else:
         grok_status = "MISSING_OR_INCOMPLETE"
 
+    if not require_grok:
+        grok_by_mint = {}
+        portfolio_directive = None
+
     by_mint = {}
     for candidate in analyst_results:
         mint = candidate.get("mint") if isinstance(candidate, dict) else None
@@ -461,6 +477,7 @@ def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
             grok_decision=grok_by_mint.get(mint),
             portfolio_directive=portfolio_directive,
             grok_status=grok_status,
+            require_grok=require_grok,
         )
         if record is not None:
             by_mint[record["mint"]] = record
@@ -473,6 +490,7 @@ def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
             grok_decision=grok_by_mint.get(mint),
             portfolio_directive=portfolio_directive,
             grok_status=grok_status,
+            require_grok=require_grok,
         )
         if record is None or record["mint"] in by_mint:
             continue
