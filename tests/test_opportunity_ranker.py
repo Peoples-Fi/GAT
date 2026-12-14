@@ -56,6 +56,46 @@ def _watch_candidate(mint, score=98.0):
         "sources": ["LATEST PROFILES"],
     }
 
+def _rank(analyst_results, watchlist_candidates):
+    candidates = {}
+    for item in list(analyst_results) + list(watchlist_candidates):
+        if isinstance(item, dict) and isinstance(item.get("mint"), str):
+            candidates[item["mint"]] = {
+                "mint": item["mint"],
+                "decision": "APPROVE",
+                "score": 90,
+                "confidence": "high",
+                "security_assessment": "CLEAR",
+                "risk_multiplier": 1.0,
+                "rationale": "Evidence supports continued evaluation.",
+                "narrative": "No additional narrative signal.",
+                "catalysts": [],
+                "security_concerns": [],
+                "required_checks": [],
+                "risks": [],
+                "evidence_urls": [],
+            }
+    grok_result = {
+        "status": "COMPLETED",
+        "candidate_count": len(candidates),
+        "candidates": list(candidates.values()),
+        "portfolio_directive": {
+            "capital_posture": "BALANCED",
+            "risk_budget_multiplier": 1.0,
+            "max_open_positions": 3,
+            "max_total_exposure_pct": 20.0,
+            "max_daily_loss_pct": 3.0,
+            "rationale": "Test portfolio policy.",
+            "security_alerts": [],
+        },
+    }
+    return _rank(
+        analyst_results,
+        watchlist_candidates,
+        grok_result=grok_result,
+    )
+
+
 
 def test_ranker_marks_filter_passed_high_score_as_candidate():
     results = ranker.rank_candidates(
@@ -181,6 +221,19 @@ def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
         "WatchMint123",
     ]
 
+
+
+
+def test_missing_grok_director_cannot_create_trade_candidate():
+    result = ranker.rank_candidates(
+        [_analyst_candidate("NoGrokMint123")],
+        [],
+        grok_result=None,
+    )[0]
+
+    assert result["decision"] == "WATCH"
+    assert result["grok_status"] == "MISSING_OR_INCOMPLETE"
+    assert result["execution_authorized"] is False
 
 
 def test_passed_filter_with_incomplete_security_assessment_stays_watch():
