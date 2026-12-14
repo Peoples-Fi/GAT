@@ -960,3 +960,81 @@ def test_exits_only_main_manages_existing_position_without_grok(
     assert len(result["exits_closed"]) == 1
     assert result["exits_closed"][0]["exit_reason"] == "STOP_LOSS"
     assert persisted["positions"] == {}
+
+
+
+def test_collect_quotes_refreshes_each_open_position_without_current_cycle_quote(
+    monkeypatch,
+):
+    from agents import scout
+
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    refresh_time = NOW + timedelta(seconds=10)
+    calls = []
+
+    pair = {
+        "baseToken": {"address": "MintA"},
+        "pairAddress": "PoolA",
+        "priceUsd": "1.2",
+        "priceUpdatedAt": refresh_time.isoformat(),
+        "liquidity": {"usd": 40000},
+    }
+    monkeypatch.setattr(
+        scout, "fetch_pairs",
+        lambda mints: calls.append(list(mints)) or [pair],
+    )
+    monkeypatch.setattr(
+        scout, "select_best_pair",
+        lambda mint, pairs: pairs[0] if mint == "MintA" else None,
+    )
+    monkeypatch.setattr(
+        scout, "extract_metrics",
+        lambda selected: {
+            "price_usd": 1.2,
+            "price_observed_at": refresh_time.isoformat(),
+            "liquidity": 40000.0,
+        },
+    )
+
+    quotes = paper_trader._collect_quotes([], state, refresh_time)
+
+    assert calls == [["MintA"]]
+    assert quotes["MintA"]["price_usd"] == 1.2
+    assert quotes["MintA"]["liquidity_usd"] == 40000.0
+
+
+def test_collect_quotes_prefers_current_cycle_quote_over_stored_position_mark(
+    monkeypatch,
+):
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    current_time = NOW + timedelta(seconds=10)
+    item = candidate(price=1.15, now=current_time)
+    item["market_data"]["liquidity"] = 45000.0
+
+    quotes = paper_trader._collect_quotes([item], state, current_time)
+
+    assert quotes["MintA"]["price_usd"] == 1.15
+    assert quotes["MintA"]["liquidity_usd"] == 45000.0
+
+
+def test_closed_trade_updates_aggregate_pessimistic_realized_pnl():
+    state, _ = paper_trader.process_cycle([candidate()], now=NOW)
+    position = state["positions"]["MintA"]
+    close_time = NOW + timedelta(minutes=1)
+    state, summary = paper_trader.process_cycle(
+        [],
+        state=state,
+        quotes={
+            "MintA": quote(position["stop_loss_price"] * 0.99, close_time)
+        },
+        now=close_time,
+    )
+
+    trade = summary["exits_closed"][0]
+    assert trade["pessimistic_realized_pnl_usd"] <= trade["realized_pnl_usd"]
+    assert summary["pessimistic_realized_pnl"] == (
+        trade["pessimistic_realized_pnl_usd"]
+    )
+    assert summary["pessimistic_total_pnl"] == (
+        trade["pessimistic_realized_pnl_usd"]
+    )
