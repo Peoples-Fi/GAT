@@ -132,22 +132,29 @@ def _label_mint(
         label_status = "INSUFFICIENT_BASELINE"
         label = None
         event_at = None
-    elif window[-1]["observed_at"] < cutoff:
-        label_status = "PENDING_24H_WINDOW"
-        label = None
-        event_at = None
     else:
         times = [row["observed_at"] for row in window]
         gaps = [
             (right - left).total_seconds()
             for left, right in zip(times, times[1:])
         ]
-        coverage_ok = (
+        horizon_end_gap = max(
+            0.0, (cutoff - window[-1]["observed_at"]).total_seconds()
+        )
+        temporal_coverage_reached = (
+            observations[-1]["observed_at"] >= cutoff - timedelta(
+                seconds=max_gap_seconds
+            )
+        )
+        if not temporal_coverage_reached:
+            label_status = "PENDING_24H_WINDOW"
+            label = None
+        elif (
             len(window) >= 4
             and bool(gaps)
             and max(gaps) <= max_gap_seconds
-        )
-        if coverage_ok:
+            and horizon_end_gap <= max_gap_seconds
+        ):
             label_status = "LABELED"
             label = "NOT_RUG_BY_24H"
         else:
