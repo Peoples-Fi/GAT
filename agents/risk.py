@@ -303,6 +303,7 @@ def evaluate_candidate(candidate, *, require_grok=True):
         "grok_score": candidate.get("grok_score"),
         "grok_security_assessment": grok_security,
         "grok_security_concerns": candidate.get("grok_security_concerns", []),
+        "grok_required_checks": candidate.get("grok_required_checks", []),
         "grok_rationale": candidate.get("grok_rationale"),
         "grok_capital_posture": posture,
         "grok_risk_budget_multiplier": portfolio_multiplier,
