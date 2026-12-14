@@ -70,6 +70,7 @@ def _source_map(events):
     accepted_events = {
         "SCOUT_STRATEGY_EVALUATION",
         "SCOUT_PAIR_NOT_FOUND",
+        "SCOUT_PAIR_QUERY_FAILED",
     }
     for event in events:
         if not isinstance(event, dict):
