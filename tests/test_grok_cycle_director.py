@@ -131,7 +131,7 @@ def test_transport_errors_are_recorded_with_safe_diagnostics(
     assert result["failed_batch_index"] == 1
     assert result["requests_made"] == 1
     assert result["request_diagnostics"] == {
-        "timeout_seconds": 30.0,
+        "timeout_seconds": 120.0,
         "search_enabled": True,
         "batch_size": 4,
         "batch_count": 1,
@@ -287,6 +287,26 @@ def test_director_analyzes_every_candidate_and_uses_conservative_portfolio_merge
     assert len((tmp_path / "history.jsonl").read_text(encoding="utf-8").splitlines()) == 2
     assert (os.stat(tmp_path / "history.jsonl").st_mode & 0o777) == 0o600
 
+
+
+def test_grok_director_uses_dedicated_timeout_without_changing_global_llm_timeout(
+    monkeypatch,
+):
+    monkeypatch.setattr(grok_director.settings, "GAT_LLM_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS", 120.0
+    )
+    monkeypatch.setattr(grok_director.settings, "XAI_API_KEY", "unit-test-key")
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_SEARCH_ENABLED", True
+    )
+
+    director = grok_director.GrokCycleDirector(enabled=True)
+    client = director._get_client()
+
+    assert client.timeout_seconds == 120.0
+    assert client.tools_enabled is True
+    assert grok_director.settings.GAT_LLM_TIMEOUT_SECONDS == 30.0
 
 def test_daily_budget_exhaustion_discards_partial_cycle_decisions(tmp_path):
     client = FakeClient()
