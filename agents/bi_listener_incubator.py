@@ -170,7 +170,18 @@ def get_due_launches(*, now=None, limit=None, state_path=None):
             item["target_at"], item["mint"], item["checkpoint_minutes"]
         )
     )
-    return due[:maximum]
+    # One real market observation may satisfy at most one checkpoint for a
+    # mint. Never copy a single snapshot into several historical timestamps.
+    selected = []
+    seen_mints = set()
+    for item in due:
+        if item["mint"] in seen_mints:
+            continue
+        selected.append(item)
+        seen_mints.add(item["mint"])
+        if len(selected) >= maximum:
+            break
+    return selected
 
 
 def _wallet_evidence(mint, at):
@@ -327,7 +338,24 @@ def collect_due_from_scout(*, now=None, state_path=None):
             "checkpoints_saved": 0,
         }
     mints = sorted({item["mint"] for item in due})
-    pairs = scout.fetch_pairs(mints)
+    try:
+        pairs = scout.fetch_pairs(mints)
+    except Exception as exc:
+        for item in due:
+            record_retry(
+                item["mint"],
+                item["checkpoint_minutes"],
+                now=current,
+                reason=f"PAIR_LOOKUP_{type(exc).__name__}",
+                state_path=state_path,
+            )
+        return {
+            "status": "PROVIDER_ERROR",
+            "launches_checked": len(mints),
+            "checkpoints_due": len(due),
+            "checkpoints_saved": 0,
+            "error_type": type(exc).__name__,
+        }
     saved = 0
     for item in due:
         mint = item["mint"]
