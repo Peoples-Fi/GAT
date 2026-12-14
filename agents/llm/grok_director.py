@@ -423,7 +423,7 @@ def build_cycle_candidates(events, analyst_results, history_path=None):
     return list(by_mint.values())
 
 
-class GrokDirector:
+class GrokCycleDirector:
     def __init__(
         self,
         *,
@@ -1036,7 +1036,7 @@ class GrokDirector:
 def main(cycle_id=None, scout_evaluations_offset=0):
     """Run Grok once per cycle, using only SCOUT events created in that cycle."""
     try:
-        result = GrokDirector().run(
+        result = GrokCycleDirector().run(
             cycle_id=cycle_id,
             scout_evaluations_offset=scout_evaluations_offset,
         )
