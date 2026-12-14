@@ -94,7 +94,7 @@ def test_close_liquidates_only_existing_inventory_and_locks_burst():
     )
     state, result = burst.apply_grok_directive(
         state, directive("CLOSE", "close-1"), quote(0.011),
-        approval("SELL", "close-1", 1.0), now=NOW,
+        approval("CLOSE", "close-1", 1.0), now=NOW,
     )
     assert state["closed"] is True
     assert state["token_quantity"] == pytest.approx(0.0)

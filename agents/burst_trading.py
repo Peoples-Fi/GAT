@@ -342,7 +342,7 @@ def apply_grok_directive(state, directive, quote, risk_approval, *, now=None):
             if target <= 0 or target > hard["max_trade_sol"] + _EPSILON:
                 raise BurstTradingError("SELL target exceeds the per-operation SOL ceiling.")
         _risk_approval(
-            risk_approval, action="SELL", mint=mint,
+            risk_approval, action=action, mint=mint,
             directive_id=directive_id, amount=target,
         )
         desired_quantity = target / (fill_price * (1.0 - fee_rate))

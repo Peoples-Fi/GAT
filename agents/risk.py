@@ -378,67 +378,95 @@ def approve_burst_operation(
             return None
         return parsed if math.isfinite(parsed) else None
 
-    sol_usd = finite(account_context.get("sol_usd"))
-    equity_usd = finite(account_context.get("equity_usd"))
-    cash_usd = finite(account_context.get("cash_usd"))
-    exposure_usd = finite(account_context.get("current_exposure_usd"))
-    daily_loss_remaining = finite(account_context.get("daily_loss_remaining_usd"))
     token_price_sol = finite(quote.get("token_price_sol"))
     target = finite(directive.get("target_sol"))
-    if any(value is None or value <= 0 for value in (
-        sol_usd, equity_usd, cash_usd, token_price_sol
-    )):
-        reasons.append("Fresh positive SOL/USD, equity, cash and token price are required")
-    if exposure_usd is None or exposure_usd < 0:
-        reasons.append("Current portfolio exposure is unavailable")
-    if daily_loss_remaining is None or daily_loss_remaining < 0:
-        reasons.append("Remaining daily loss budget is unavailable")
-
+    hard = burst_state.get("hard_limits")
+    hard_max_trade = finite(
+        account_context.get(
+            "max_trade_sol",
+            hard.get("max_trade_sol") if isinstance(hard, dict) else None,
+        )
+    )
+    if token_price_sol is None or token_price_sol <= 0:
+        reasons.append("Fresh positive token/SOL quote is required")
+    if hard_max_trade is None or hard_max_trade <= 0:
+        reasons.append("Hard per-operation SOL ceiling is unavailable")
     if action in {"BUY", "SELL"} and (target is None or target <= 0):
         reasons.append("Grok target SOL amount is invalid")
-    if action == "BUY" and account_context.get("daily_loss_locked") is True:
-        reasons.append("Daily loss lock blocks new BUY operations")
-    if action == "BUY" and account_context.get("open_positions", 0) >= min(
-        MAX_OPEN_POSITIONS,
-        int(account_context.get("grok_max_open_positions", MAX_OPEN_POSITIONS)),
-    ):
-        reasons.append("Hard open-position limit reached")
 
-    hard_max_trade = min(
-        finite(account_context.get("max_trade_sol")) or 0.0,
-        (cash_usd / sol_usd) if sol_usd and cash_usd else 0.0,
-    )
+    max_amount = 0.0
     if action == "BUY" and not reasons:
-        risk_pct = min(
-            MAX_RISK_PER_TRADE_PCT,
-            finite(candidate.get("effective_risk_per_trade_pct")) or 0.0,
+        sol_usd = finite(account_context.get("sol_usd"))
+        equity_usd = finite(account_context.get("equity_usd"))
+        cash_usd = finite(account_context.get("cash_usd"))
+        exposure_usd = finite(account_context.get("current_exposure_usd"))
+        daily_loss_remaining = finite(
+            account_context.get("daily_loss_remaining_usd")
         )
-        stop_pct = float(settings.PAPER_STOP_LOSS_PCT) / 100.0
-        fee = float(settings.PAPER_COMMISSION_RATE)
-        slip = float(settings.PAPER_SLIPPAGE_BPS) / 10000.0
-        stop_cost = (1.0 + fee) - (1.0 - stop_pct) * (1.0 - slip) * (1.0 - fee)
-        risk_budget_usd = equity_usd * risk_pct / 100.0
-        risk_notional_usd = (
-            risk_budget_usd / stop_cost if stop_cost > 0 else 0.0
+        if any(value is None or value <= 0 for value in (
+            sol_usd, equity_usd, cash_usd
+        )):
+            reasons.append("Positive SOL/USD, equity and available cash are required")
+        if exposure_usd is None or exposure_usd < 0:
+            reasons.append("Current portfolio exposure is unavailable")
+        if daily_loss_remaining is None or daily_loss_remaining <= 0:
+            reasons.append("Remaining daily loss budget is exhausted or unavailable")
+        if account_context.get("daily_loss_locked") is True:
+            reasons.append("Daily loss lock blocks new BUY operations")
+
+        raw_open = account_context.get("open_positions", 0)
+        raw_grok_max = account_context.get(
+            "grok_max_open_positions", MAX_OPEN_POSITIONS
         )
-        exposure_limit_pct = min(
-            MAX_TOTAL_EXPOSURE_PCT,
-            finite(account_context.get("grok_max_total_exposure_pct"))
-            if finite(account_context.get("grok_max_total_exposure_pct")) is not None
-            else MAX_TOTAL_EXPOSURE_PCT,
-        )
-        exposure_remaining_usd = max(
-            0.0, equity_usd * exposure_limit_pct / 100.0 - exposure_usd
-        )
-        daily_remaining_sol = daily_loss_remaining / sol_usd
-        max_amount = min(
-            hard_max_trade,
-            risk_notional_usd / sol_usd,
-            exposure_remaining_usd / sol_usd,
-            daily_remaining_sol,
-        )
-        if max_amount <= 0 or target > max_amount + 1e-12:
-            reasons.append("BUY exceeds independently calculated RISK budget")
+        if (
+            isinstance(raw_open, bool) or not isinstance(raw_open, int)
+            or raw_open < 0 or isinstance(raw_grok_max, bool)
+            or not isinstance(raw_grok_max, int) or raw_grok_max < 0
+        ):
+            reasons.append("Open-position counters are invalid")
+        elif raw_open >= min(MAX_OPEN_POSITIONS, raw_grok_max):
+            reasons.append("Hard open-position limit reached")
+
+        if not reasons:
+            risk_pct = min(
+                MAX_RISK_PER_TRADE_PCT,
+                finite(candidate.get("effective_risk_per_trade_pct")) or 0.0,
+            )
+            stop_pct = float(settings.PAPER_STOP_LOSS_PCT) / 100.0
+            fee = float(settings.PAPER_COMMISSION_RATE)
+            slip = float(settings.PAPER_SLIPPAGE_BPS) / 10000.0
+            stop_cost = (
+                (1.0 + fee)
+                - (1.0 - stop_pct) * (1.0 - slip) * (1.0 - fee)
+            )
+            risk_budget_usd = equity_usd * risk_pct / 100.0
+            risk_notional_usd = (
+                risk_budget_usd / stop_cost if stop_cost > 0 else 0.0
+            )
+            grok_exposure = finite(
+                account_context.get("grok_max_total_exposure_pct")
+            )
+            exposure_limit_pct = min(
+                MAX_TOTAL_EXPOSURE_PCT,
+                grok_exposure if grok_exposure is not None
+                else MAX_TOTAL_EXPOSURE_PCT,
+            )
+            exposure_remaining_usd = max(
+                0.0,
+                equity_usd * exposure_limit_pct / 100.0 - exposure_usd,
+            )
+            daily_remaining_sol = daily_loss_remaining / sol_usd
+            cash_available_sol = cash_usd / sol_usd
+            max_amount = min(
+                hard_max_trade,
+                risk_notional_usd / sol_usd,
+                exposure_remaining_usd / sol_usd,
+                daily_remaining_sol,
+                cash_available_sol,
+            )
+            if max_amount <= 0 or target > max_amount + 1e-12:
+                reasons.append("BUY exceeds independently calculated RISK budget")
+
     elif action in {"SELL", "CLOSE"} and not reasons:
         inventory = finite(burst_state.get("token_quantity"))
         if inventory is None or inventory <= 0:
@@ -446,12 +474,18 @@ def approve_burst_operation(
         else:
             slippage = float(settings.PAPER_SLIPPAGE_BPS) / 10000.0
             fee = float(settings.PAPER_COMMISSION_RATE)
-            max_proceeds = inventory * token_price_sol * (1.0 - slippage) * (1.0 - fee)
-            if action == "SELL" and target > min(max_proceeds, hard_max_trade) + 1e-12:
-                reasons.append("SELL target exceeds inventory or per-operation RISK ceiling")
-            max_amount = max_proceeds if action == "CLOSE" else hard_max_trade
-    else:
-        max_amount = 0.0
+            max_proceeds = (
+                inventory * token_price_sol * (1.0 - slippage) * (1.0 - fee)
+            )
+            if action == "SELL":
+                if target > min(max_proceeds, hard_max_trade) + 1e-12:
+                    reasons.append(
+                        "SELL target exceeds inventory or per-operation RISK ceiling"
+                    )
+                else:
+                    max_amount = hard_max_trade
+            else:
+                max_amount = max_proceeds
 
     approved = not reasons
     return {
