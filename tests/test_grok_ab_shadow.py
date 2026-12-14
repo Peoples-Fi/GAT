@@ -33,7 +33,10 @@ def test_build_comparisons_measures_vetoes_and_keeps_cycle_cost_once():
         actual,
         grok_result={
             "status": "COMPLETED",
+            "cycle_id": "cycle-ab-1",
             "usage_cost_usd": 0.003,
+            "requests_made": 2,
+            "usage": {"total_tokens": 1200},
         },
         observed_at="2026-12-14T12:00:00+00:00",
     )
@@ -42,6 +45,9 @@ def test_build_comparisons_measures_vetoes_and_keeps_cycle_cost_once():
     assert by_mint["MintA"]["comparison"] == "GROK_VETOED_BASELINE_CANDIDATE"
     assert by_mint["MintB"]["comparison"] == "UNCHANGED"
     assert by_mint["MintA"]["cycle_cost_usd"] == 0.003
+    assert by_mint["MintB"]["cycle_cost_usd"] == 0.0
+    assert sum(item["cycle_cost_usd"] or 0 for item in rows) == 0.003
+    assert by_mint["MintA"]["grok_requests_made"] == 2
     assert by_mint["MintA"]["execution_authorized"] is False
 
 
@@ -51,7 +57,11 @@ def test_append_comparisons_is_idempotent_and_append_only(tmp_path):
         "cycle-ab-2",
         [{"mint": "MintA", "decision": "TRADE_CANDIDATE"}],
         [{"mint": "MintA", "decision": "WATCH", "grok_decision": "WATCH"}],
-        grok_result={"status": "COMPLETED", "usage_cost_usd": 0.001},
+        grok_result={
+            "status": "COMPLETED",
+            "cycle_id": "cycle-ab-2",
+            "usage_cost_usd": 0.001,
+        },
     )
 
     first = grok_ab_shadow.append_comparisons(path, rows)
@@ -66,6 +76,22 @@ def test_append_comparisons_is_idempotent_and_append_only(tmp_path):
     assert second["duplicates"] == 1
     assert len(stored) == 1
     assert stored[0]["comparison"] == "GROK_VETOED_BASELINE_CANDIDATE"
+
+
+def test_unavailable_or_mismatched_grok_is_not_classified_as_a_veto():
+    rows = grok_ab_shadow.build_comparisons(
+        "cycle-ab-mismatch",
+        [{"mint": "MintA", "decision": "TRADE_CANDIDATE"}],
+        [{"mint": "MintA", "decision": "WATCH"}],
+        grok_result={
+            "status": "COMPLETED",
+            "cycle_id": "older-cycle",
+        },
+    )
+    assert rows[0]["comparison"] == "GROK_UNAVAILABLE"
+    assert rows[0]["grok_cycle_id_valid"] is False
+    assert rows[0]["cycle_cost_usd"] is None
+    assert rows[0]["cost_reporting_status"] == "UNAVAILABLE"
 
 
 def test_shadow_comparisons_require_cycle_id():
