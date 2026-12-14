@@ -770,7 +770,7 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
             lambda name=name, **kwargs: calls.append(name),
         )
 
-    def fail_ranker():
+    def fail_ranker(**kwargs):
         calls.append("opportunity_ranker")
         raise RuntimeError("Simulated ranker failure")
 
@@ -785,10 +785,14 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
     with pytest.raises(RuntimeError, match="Simulated ranker failure"):
         main.main()
 
-    assert calls == ["scout", "filter_agent", "analyst", "grok_director", "opportunity_ranker"]
+    assert calls == [
+        "scout", "filter_agent", "analyst", "grok_director",
+        "opportunity_ranker", "paper_trader",
+    ]
     assert logged[0]["failed_agent"] == "OPPORTUNITY_RANKER"
     assert logged[0]["agents"][4]["status"] == "FAILED"
-    assert logged[0]["agents"][5]["status"] == "PENDING"
+    assert logged[0]["agents"][7]["status"] == "COMPLETED"
+    assert logged[0]["paper_management_mode"] == "EXITS_ONLY"
 
 
 
@@ -810,16 +814,18 @@ def test_pipeline_fails_closed_when_grok_director_is_unavailable(monkeypatch):
         lambda cycle=None: logged.append(cycle),
     )
 
-    with pytest.raises(RuntimeError, match="GROK_DIRECTOR_REQUIRED"):
-        main.main()
+    cycle = main.main()
 
-    assert calls == ["scout", "filter_agent", "analyst", "grok_director"]
+    assert calls == [
+        "scout", "filter_agent", "analyst", "grok_director", "paper_trader",
+    ]
+    assert cycle["pipeline_status"] == "DEGRADED"
+    assert cycle["new_entries_allowed"] is False
     assert logged[0]["failed_agent"] == "GROK_DIRECTOR"
     assert logged[0]["agents"][3]["status"] == "FAILED"
-    assert all(
-        item["status"] == "PENDING"
-        for item in logged[0]["agents"][4:]
-    )
+    assert logged[0]["agents"][4]["status"] == "SKIPPED_GROK_UNAVAILABLE"
+    assert logged[0]["agents"][7]["status"] == "COMPLETED"
+    assert logged[0]["paper_management_mode"] == "EXITS_ONLY"
 
 
 def test_run_service_wallet_worker_is_non_blocking(monkeypatch):
