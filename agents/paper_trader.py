@@ -82,24 +82,21 @@ def _finite_number(value):
     return number if math.isfinite(number) else None
 
 
-def _grok_capital_controls(candidate):
-    if (
-        not isinstance(candidate, dict)
-        or candidate.get("grok_status") != "COMPLETED"
-        or candidate.get("grok_decision") != "APPROVE"
-    ):
+def _validate_grok_portfolio_directive(directive):
+    """Validate Grok's cycle-level capital directive against hard ceilings."""
+    if not isinstance(directive, dict):
         return None
 
-    posture = candidate.get("grok_capital_posture")
+    posture = directive.get("capital_posture")
     risk_multiplier = _finite_number(
-        candidate.get("grok_risk_budget_multiplier")
+        directive.get("risk_budget_multiplier")
     )
-    max_positions = candidate.get("grok_max_open_positions")
+    max_positions = directive.get("max_open_positions")
     exposure_pct = _finite_number(
-        candidate.get("grok_max_total_exposure_pct")
+        directive.get("max_total_exposure_pct")
     )
     daily_loss_pct = _finite_number(
-        candidate.get("grok_max_daily_loss_pct")
+        directive.get("max_daily_loss_pct")
     )
 
     if (
@@ -125,6 +122,43 @@ def _grok_capital_controls(candidate):
         "max_total_exposure_pct": exposure_pct,
         "max_daily_loss_pct": daily_loss_pct,
     }
+
+
+def _grok_portfolio_controls_from_candidate(candidate):
+    """Read cycle-level Grok controls even when this token is WATCH/REJECT."""
+    if (
+        not isinstance(candidate, dict)
+        or candidate.get("grok_status") != "COMPLETED"
+    ):
+        return None
+
+    directive = candidate.get("grok_portfolio_directive")
+    if not isinstance(directive, dict):
+        directive = {
+            "capital_posture": candidate.get("grok_capital_posture"),
+            "risk_budget_multiplier": candidate.get(
+                "grok_risk_budget_multiplier"
+            ),
+            "max_open_positions": candidate.get("grok_max_open_positions"),
+            "max_total_exposure_pct": candidate.get(
+                "grok_max_total_exposure_pct"
+            ),
+            "max_daily_loss_pct": candidate.get("grok_max_daily_loss_pct"),
+        }
+
+    return _validate_grok_portfolio_directive(directive)
+
+
+def _grok_capital_controls(candidate):
+    """Validate per-token execution authority and its associated Grok controls."""
+    if (
+        not isinstance(candidate, dict)
+        or candidate.get("grok_status") != "COMPLETED"
+        or candidate.get("grok_decision") != "APPROVE"
+    ):
+        return None
+
+    return _grok_portfolio_controls_from_candidate(candidate)
 
 
 def _validate_configuration():
@@ -676,6 +710,7 @@ def process_cycle(
     policy_path=None,
     *,
     require_grok=True,
+    portfolio_directive=None,
 ):
     """Mark positions, close exit conditions, and open approved paper entries.
 
@@ -713,28 +748,67 @@ def process_cycle(
         MAX_OPEN_POSITIONS,
     )
 
-    valid_grok_directives = (
-        [
-            controls
-            for candidate in candidates
-            if (controls := _grok_capital_controls(candidate)) is not None
-            and candidate.get("simulation_approved") is True
-        ]
-        if require_grok else []
-    )
+    valid_grok_directives = []
+    if require_grok:
+        if portfolio_directive is not None:
+            validated_directive = _validate_grok_portfolio_directive(
+                portfolio_directive
+            )
+            if validated_directive is None:
+                raise ValueError(
+                    "GROK DIRECTOR devolvió una directiva global de capital inválida."
+                )
+            valid_grok_directives.append(validated_directive)
+        else:
+            # Compatibility for isolated engine tests/replays. Operational
+            # PAPER always receives the current-cycle directive explicitly.
+            valid_grok_directives = [
+                controls
+                for candidate in candidates
+                if (
+                    controls := _grok_portfolio_controls_from_candidate(candidate)
+                ) is not None
+            ]
+
     if valid_grok_directives:
+        posture_priority = {
+            "CAPITAL_PRESERVATION": 0,
+            "DEFENSIVE": 1,
+            "BALANCED": 2,
+            "AGGRESSIVE": 3,
+        }
+        effective_grok_directive = {
+            "capital_posture": min(
+                valid_grok_directives,
+                key=lambda item: posture_priority[item["capital_posture"]],
+            )["capital_posture"],
+            "risk_budget_multiplier": min(
+                item["risk_budget_multiplier"] for item in valid_grok_directives
+            ),
+            "max_open_positions": min(
+                item["max_open_positions"] for item in valid_grok_directives
+            ),
+            "max_total_exposure_pct": min(
+                item["max_total_exposure_pct"] for item in valid_grok_directives
+            ),
+            "max_daily_loss_pct": min(
+                item["max_daily_loss_pct"] for item in valid_grok_directives
+            ),
+        }
         active_policy["daily_loss_limit_pct"] = min(
             active_policy["daily_loss_limit_pct"],
-            min(item["max_daily_loss_pct"] for item in valid_grok_directives),
+            effective_grok_directive["max_daily_loss_pct"],
         )
         active_policy["max_total_exposure_pct"] = min(
             active_policy["max_total_exposure_pct"],
-            min(item["max_total_exposure_pct"] for item in valid_grok_directives),
+            effective_grok_directive["max_total_exposure_pct"],
         )
         active_policy["max_open_positions"] = min(
             active_policy["max_open_positions"],
-            min(item["max_open_positions"] for item in valid_grok_directives),
+            effective_grok_directive["max_open_positions"],
         )
+    else:
+        effective_grok_directive = None
 
     if state is None:
         state = create_initial_state(now)
@@ -1142,6 +1216,8 @@ def process_cycle(
         "timestamp": now.isoformat(),
         "policy_version": policy_version,
         "active_policy": copy.deepcopy(active_policy),
+        "grok_portfolio_directive": copy.deepcopy(effective_grok_directive),
+        "grok_portfolio_controls_applied": effective_grok_directive is not None,
         "cycle_count": state["cycle_count"],
         **account,
         "daily_drawdown_pct": daily_drawdown,
@@ -1224,8 +1300,8 @@ def _collect_quotes(candidates, state, now):
     return raw_quotes
 
 
-def main():
-    """Run one paper cycle. Disabled by default; never sends real orders."""
+def main(*, cycle_id=None, grok_result=None):
+    """Run one paper cycle under the mandatory current-cycle Grok directive."""
     if not settings.PAPER_TRADING_ENABLED:
         print("PAPER_TRADER: DISABLED")
         print("Live execution: DISABLED")
@@ -1259,6 +1335,26 @@ def main():
     if not all(isinstance(item, dict) for item in candidates):
         raise ValueError("Every EXECUTOR result must be an object.")
 
+    if (
+        not isinstance(cycle_id, str)
+        or not cycle_id.strip()
+        or not isinstance(grok_result, dict)
+        or grok_result.get("status") != "COMPLETED"
+        or grok_result.get("cycle_id") != cycle_id
+    ):
+        raise RuntimeError(
+            "PAPER requiere la respuesta COMPLETED de GROK DIRECTOR "
+            "correspondiente al mismo ciclo."
+        )
+
+    portfolio_controls = _validate_grok_portfolio_directive(
+        grok_result.get("portfolio_directive")
+    )
+    if portfolio_controls is None:
+        raise RuntimeError(
+            "PAPER requiere una directiva global de capital válida de GROK DIRECTOR."
+        )
+
     now = datetime.now(timezone.utc)
     state = load_state(now=now)
     quotes = _collect_quotes(candidates, state, now)
@@ -1268,7 +1364,11 @@ def main():
         state=state,
         quotes=quotes,
         now=now,
+        portfolio_directive=portfolio_controls,
     )
+    summary["grok_cycle_id"] = cycle_id
+    summary["grok_assessed_at"] = grok_result.get("assessed_at")
+    summary["grok_model"] = grok_result.get("model")
 
     # State is the source of truth and is persisted atomically first.
     save_state(updated_state)

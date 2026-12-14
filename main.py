@@ -72,6 +72,8 @@ def main(listener_tokens=None):
         ("PAPER_TRADER", paper_trader),
     ]
 
+    grok_result = None
+
     try:
         for index, (name, agent) in enumerate(agents, start=1):
             agent_state = cycle["agents"][index - 1]
@@ -99,6 +101,7 @@ def main(listener_tokens=None):
                         "GROK_DIRECTOR_REQUIRED: Grok no completó "
                         "la evaluación de este ciclo."
                     )
+                grok_result = agent_result
                 cycle["grok_director"] = {
                     "status": agent_result["status"],
                     "candidate_count": agent_result["candidate_count"],
@@ -106,6 +109,11 @@ def main(listener_tokens=None):
                     "portfolio_directive": agent_result["portfolio_directive"],
                     "usage": agent_result.get("usage", {}),
                 }
+            elif name == "PAPER_TRADER":
+                agent_result = agent.main(
+                    cycle_id=cycle["cycle_id"],
+                    grok_result=grok_result,
+                )
             else:
                 agent_result = agent.main()
 

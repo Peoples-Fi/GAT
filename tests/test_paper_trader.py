@@ -164,6 +164,56 @@ def test_unapproved_executor_candidate_is_blocked():
     )
 
 
+def test_grok_global_directive_applies_when_all_tokens_are_blocked():
+    blocked = candidate(approved=False)
+    blocked["grok_decision"] = "WATCH"
+    directive = {
+        "capital_posture": "CAPITAL_PRESERVATION",
+        "risk_budget_multiplier": 0.0,
+        "max_open_positions": 0,
+        "max_total_exposure_pct": 0.0,
+        "max_daily_loss_pct": 0.0,
+    }
+
+    state, summary = paper_trader.process_cycle(
+        [blocked],
+        portfolio_directive=directive,
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["entries_opened"] == []
+    assert summary["active_policy"]["max_open_positions"] == 0
+    assert summary["active_policy"]["max_total_exposure_pct"] == 0.0
+    assert summary["active_policy"]["daily_loss_limit_pct"] == 0.0
+    assert summary["daily_loss_locked"] is True
+    assert summary["grok_portfolio_controls_applied"] is True
+    assert summary["grok_portfolio_directive"] == directive
+
+
+def test_grok_global_directive_applies_when_cycle_has_no_tokens():
+    directive = {
+        "capital_posture": "DEFENSIVE",
+        "risk_budget_multiplier": 0.25,
+        "max_open_positions": 1,
+        "max_total_exposure_pct": 5.0,
+        "max_daily_loss_pct": 0.5,
+    }
+
+    state, summary = paper_trader.process_cycle(
+        [],
+        portfolio_directive=directive,
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["active_policy"]["max_open_positions"] == 1
+    assert summary["active_policy"]["max_total_exposure_pct"] == 5.0
+    assert summary["active_policy"]["daily_loss_limit_pct"] == 0.5
+    assert summary["grok_portfolio_controls_applied"] is True
+    assert summary["grok_portfolio_directive"] == directive
+
+
 def test_duplicate_candidate_cannot_open_two_positions():
     state, summary = paper_trader.process_cycle(
         [candidate(), candidate()],
@@ -355,6 +405,38 @@ def test_corrupted_state_is_not_silently_reset(tmp_path):
 
     with pytest.raises(ValueError):
         paper_trader.load_state(path, now=NOW)
+
+
+def test_active_paper_rejects_grok_result_from_another_cycle(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        paper_trader.settings,
+        "PAPER_TRADING_ENABLED",
+        True,
+    )
+    execution_file = tmp_path / "execution_results.json"
+    execution_file.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(paper_trader, "INPUT", execution_file)
+
+    directive = {
+        "capital_posture": "DEFENSIVE",
+        "risk_budget_multiplier": 0.5,
+        "max_open_positions": 1,
+        "max_total_exposure_pct": 10.0,
+        "max_daily_loss_pct": 1.0,
+    }
+    stale_result = {
+        "status": "COMPLETED",
+        "cycle_id": "previous-cycle",
+        "portfolio_directive": directive,
+    }
+
+    with pytest.raises(RuntimeError, match="mismo ciclo"):
+        paper_trader.main(
+            cycle_id="current-cycle",
+            grok_result=stale_result,
+        )
 
 
 def test_disabled_main_never_touches_execution_input(
