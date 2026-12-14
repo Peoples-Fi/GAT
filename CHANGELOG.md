@@ -2,7 +2,7 @@
 
 All notable repository changes are recorded here. This file describes source-code status; it does not certify profitability or authorize trading.
 
-## 2026-12-14 — Stable source synchronization candidate
+## 1.1.0 — 2026-12-14
 
 ### Included in this source snapshot
 - Synchronizes the advanced GAT source, configuration, operational scripts, dashboard components, and regression tests with the repository's default branch history.
