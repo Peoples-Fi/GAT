@@ -242,6 +242,16 @@ def _build_ranked_record(
         )
         if assessment_severity == "CRITICAL" or critical_findings:
             reasons.append("FILTER security assessment contains critical findings.")
+    # Grok can reject WATCHLIST records, but cannot approve them or bypass FILTER.
+    elif (
+        is_watchlist
+        and require_grok
+        and grok_gate_valid
+        and (grok_choice == "REJECT" or grok_security == "CRITICAL")
+    ):
+        decision = "REJECT"
+        reasons.append("GROK DIRECTOR rejected the WATCHLIST token or identified critical risk.")
+        reasons.extend(grok_decision.get("security_concerns", []))
     # 2) Datos ausentes: no gastar Grok ni habilitar una clasificación optimista.
     elif missing_data:
         decision = "WATCH"
@@ -388,6 +398,7 @@ def _build_ranked_record(
         "score_basis": score_basis,
         "data_quality_score": data_quality,
         "missing_market_data": missing_data,
+        "missing_data": missing_data,
         "rank_score": rank_score,
         "market_data": market_data,
         "discovery_sources": candidate.get("discovery_sources", candidate.get("sources", [])),
