@@ -1047,6 +1047,33 @@ class GrokCycleDirector:
             seen.add(mint)
             normalized.append(item)
 
+        if not normalized:
+            # No qualified survivors: avoid an unnecessary xAI request and
+            # expose a no-entry capital-preservation directive to the pipeline.
+            base.update({
+                "status": "COMPLETED",
+                "candidate_count": 0,
+                "requests_made": 0,
+                "portfolio_directive": {
+                    "capital_posture": "CAPITAL_PRESERVATION",
+                    "risk_budget_multiplier": 0.0,
+                    "max_open_positions": 0,
+                    "max_total_exposure_pct": 0.0,
+                    "max_daily_loss_pct": 0.0,
+                    "rationale": "No candidate passed FILTER and the pre-Grok RISK screen.",
+                    "security_alerts": [],
+                },
+                "candidates": [],
+                "usage_cost_usd": 0.0,
+                "request_diagnostics": {
+                    "reason": "NO_FILTER_AND_RISK_SURVIVORS",
+                    "requests_avoided": True,
+                    "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
+                    "reasoning_effort": settings.GAT_GROK_DIRECTOR_REASONING_EFFORT,
+                },
+            })
+            return self._save_result(base)
+
         batches = [
             normalized[index:index + self.batch_size]
             for index in range(0, len(normalized), self.batch_size)
