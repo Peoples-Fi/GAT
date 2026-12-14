@@ -116,6 +116,32 @@ def test_partial_or_sparse_24h_window_is_not_labeled_as_safe():
     assert report["by_discovery_source"]["TOP BOOSTS"]["rug_rate"] is None
 
 
+def test_every_discovered_launch_gets_a_label_record_even_without_market_data():
+    events = [
+        event("MintNoPair", "ONCHAIN_LISTENER"),
+        {
+            "event_type": "SCOUT_PAIR_NOT_FOUND",
+            "mint": "MintNoPair",
+            "discovery_sources": ["ONCHAIN_LISTENER"],
+        },
+        event("MintWithData", "LATEST PROFILES"),
+    ]
+    report = bi_outcome_labels.build_report(
+        [observation("MintWithData", 0, 1.0, 10000)],
+        events,
+        now=BASE + timedelta(hours=1),
+    )
+
+    by_mint = {item["mint"]: item for item in report["labels"]}
+    assert set(by_mint) == {"MintNoPair", "MintWithData"}
+    assert by_mint["MintNoPair"]["label_status"] == "NO_MARKET_OBSERVATIONS"
+    assert by_mint["MintNoPair"]["label"] is None
+    assert by_mint["MintNoPair"]["discovery_sources"] == ["ONCHAIN_LISTENER"]
+    assert report["summary"]["launches_discovered"] == 2
+    assert report["summary"]["mints_without_market_observations"] == 1
+    assert report["by_discovery_source"]["ONCHAIN_LISTENER"]["mints_seen"] == 1
+
+
 def test_pending_window_is_not_mislabeled_as_non_rug():
     report = bi_outcome_labels.build_report(
         [
