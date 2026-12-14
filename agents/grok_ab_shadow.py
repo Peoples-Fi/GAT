@@ -52,7 +52,8 @@ def build_comparisons(
         grok_status == "COMPLETED"
         and result.get("cycle_id") == cycle_id
     )
-    cycle_cost = _finite_number(result.get("usage_cost_usd")) or 0.0
+    cycle_cost = _finite_number(result.get("usage_cost_usd"))
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     timestamp = observed_at or datetime.now(timezone.utc).isoformat()
 
     rows = []
@@ -92,11 +93,21 @@ def build_comparisons(
             "grok_cycle_id_valid": valid_grok,
             "grok_decision": live.get("grok_decision"),
             "grok_score": _finite_number(live.get("grok_score")),
+            "grok_requests_made": _finite_number(result.get("requests_made")),
+            "grok_usage": usage,
             "baseline_rank_score": _finite_number(base.get("rank_score")),
             "actual_rank_score": _finite_number(live.get("rank_score")),
-            # Cycle cost is allocated once, not once per candidate row.
-            "cycle_cost_usd": round(cycle_cost if row_index == 0 else 0.0, 8),
+            # The xAI price is not assumed: unknown cost remains null.
+            # Any known cycle cost is allocated once, not per candidate.
+            "cycle_cost_usd": (
+                round(cycle_cost, 8)
+                if row_index == 0 and cycle_cost is not None
+                else None if row_index == 0 else 0.0
+            ),
             "cycle_cost_record": row_index == 0,
+            "cost_reporting_status": (
+                "AVAILABLE" if cycle_cost is not None else "UNAVAILABLE"
+            ),
             "live_execution": False,
             "execution_authorized": False,
         })
