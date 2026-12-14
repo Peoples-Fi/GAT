@@ -25,7 +25,6 @@ FEATURE_NAMES = (
     "log_age_hours",
     "buy_sell_ratio",
     "grok_approved",
-    "grok_signal_available",
 )
 MIN_VALIDATION_MINTS = 5
 
@@ -466,10 +465,7 @@ def build_report(
             "independent_labeled_mints": len(samples),
             "rug_mints": sum(row["rug_target"] == 1.0 for row in samples),
             "not_rug_mints": sum(row["rug_target"] == 0.0 for row in samples),
-            "grok_feature_available_mints": sum(
-                row["features"]["grok_signal_available"] == 1.0
-                for row in samples
-            ),
+            "grok_feature_available_mints": len(samples),
             "market_observations_aligned_to_grok_time": True,
             "maximum_market_anchor_staleness_seconds": (
                 settings.BI_MODEL_MAX_ANCHOR_STALENESS_SECONDS
