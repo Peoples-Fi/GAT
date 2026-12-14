@@ -637,7 +637,15 @@ def test_main_does_not_mark_pair_query_failure_as_not_found(
     assert history[mint]["last_pair_status"] == "QUERY_FAILED"
     assert history[mint]["last_pair_query_error"] == "HTTP_ERROR_503"
     assert output_file.read_text(encoding="utf-8") == original
-    assert not (tmp_path / "scout_evaluations.jsonl").exists()
+    events_path = tmp_path / "scout_evaluations.jsonl"
+    events = [
+        json.loads(line)
+        for line in events_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(events) == 1
+    assert events[0]["event_type"] == "SCOUT_PAIR_QUERY_FAILED"
+    assert events[0]["mint"] == mint
+    assert events[0]["status"] == "NOT_EVALUABLE"
 
 
 def test_calculate_score_uses_adaptive_profile_weights():
