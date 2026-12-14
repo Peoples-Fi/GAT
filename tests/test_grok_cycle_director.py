@@ -352,3 +352,32 @@ def test_director_run_uses_only_scout_events_after_cycle_offset(tmp_path):
     assert result["status"] == "COMPLETED"
     assert [item["mint"] for item in result["candidates"]] == [MINT_B]
     assert client.calls[0]["input"]
+
+
+
+def test_run_uses_configured_default_scout_evaluations_path(tmp_path, monkeypatch):
+    events_path = tmp_path / "scout_evaluations.jsonl"
+    events_path.write_text("", encoding="utf-8")
+    analyst_path = tmp_path / "analyst_results.json"
+    analyst_path.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(grok_director.settings, "SCOUT_EVALUATIONS_FILE", events_path)
+    monkeypatch.setattr(grok_director.settings, "ANALYST_OUTPUT", analyst_path)
+    monkeypatch.setattr(grok_director, "build_portfolio_context", lambda: {})
+
+    client = FakeClient()
+    director = grok_director.GrokCycleDirector(
+        client=client,
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+    )
+
+    result = director.run("default-path-cycle", 0, now=datetime(
+        2026, 12, 14, 12, tzinfo=timezone.utc
+    ))
+
+    assert result["status"] == "COMPLETED"
+    assert result["candidate_count"] == 0
+    assert len(client.calls) == 1
