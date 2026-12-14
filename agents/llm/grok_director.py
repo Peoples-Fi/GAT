@@ -711,6 +711,7 @@ class GrokCycleDirector:
         return XAIResponsesClient(
             enabled=True,
             api_key=settings.XAI_API_KEY,
+            timeout_seconds=settings.GAT_GROK_DIRECTOR_TIMEOUT_SECONDS,
             max_output_tokens=min(
                 8192,
                 max(4096, settings.GAT_LLM_MAX_OUTPUT_TOKENS),
@@ -990,7 +991,7 @@ class GrokCycleDirector:
             batches = [[]]
 
         base["request_diagnostics"] = {
-            "timeout_seconds": settings.GAT_LLM_TIMEOUT_SECONDS,
+            "timeout_seconds": settings.GAT_GROK_DIRECTOR_TIMEOUT_SECONDS,
             "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
             "batch_size": self.batch_size,
             "batch_count": len(batches),
