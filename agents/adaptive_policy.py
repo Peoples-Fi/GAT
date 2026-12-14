@@ -1,6 +1,7 @@
 """Versioned adaptive strategy policy; never executes trades."""
 
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -207,9 +208,38 @@ def save_policy(document, path):
     return document
 
 
+def _validate_offline_proposal_evidence():
+    """Require >=30 independent mints and a passing out-of-sample model."""
+    model_path = Path(settings.BI_SIGNAL_MODEL_FILE)
+    if model_path.is_symlink() or not model_path.is_file():
+        raise ValueError("No existe evidencia BI del modelo offline.")
+    try:
+        report = json.loads(model_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise ValueError("El informe BI del modelo offline no es válido.") from None
+
+    count = report.get("independent_mints") if isinstance(report, dict) else None
+    if (
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count < settings.BI_SIGNAL_MODEL_MIN_MINTS
+        or report.get("out_of_sample_validation_passed") is not True
+        or report.get("status") != "TRAINED_OFFLINE_NOT_PROMOTED"
+    ):
+        raise ValueError(
+            "La propuesta requiere al menos 30 mints independientes "
+            "y validación fuera de muestra aprobada."
+        )
+    return {
+        "independent_mints": count,
+        "out_of_sample_validation_passed": True,
+        "trained_at": report.get("trained_at"),
+    }
+
+
 def propose_policy(path, changes, reason, source="grok"):
-    if not isinstance(changes, dict) or not changes:
-        raise ValueError("La propuesta debe incluir cambios.")
+    if not isinstance(changes, dict) or len(changes) != 1:
+        raise ValueError("Cada propuesta debe cambiar exactamente un parámetro.")
 
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("La propuesta requiere una justificación.")
@@ -217,33 +247,90 @@ def propose_policy(path, changes, reason, source="grok"):
     if not isinstance(source, str) or not source.strip():
         raise ValueError("La propuesta requiere identificar su origen.")
 
-    document = load_policy(path)
+    evidence = _validate_offline_proposal_evidence()
+    path = Path(path)
+    lock_path = path.with_name(path.name + ".proposal.lock")
+    log_path = path.with_name(path.name + ".proposals.jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
 
-    if document["pending"] is not None:
-        raise ValueError("Ya existe una propuesta pendiente.")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
-    proposed = dict(document["active_policy"])
-    unknown = set(changes) - set(proposed)
+        document = load_policy(path)
+        if document["pending"] is not None:
+            raise ValueError("Ya existe una propuesta pendiente.")
 
-    if unknown:
-        raise ValueError(
-            "Parámetros no autorizados: " + ", ".join(sorted(unknown))
-        )
+        proposed = dict(document["active_policy"])
+        parameter, proposed_value = next(iter(changes.items()))
+        if parameter not in proposed:
+            raise ValueError("Parámetro no autorizado: " + str(parameter))
+        if proposed[parameter] == proposed_value:
+            raise ValueError("La propuesta no cambia el valor activo.")
 
-    proposed.update(changes)
-    proposed = validate_policy(proposed)
+        proposed[parameter] = proposed_value
+        proposed = validate_policy(proposed)
 
-    document["pending"] = {
-        "proposal_id": str(uuid4()),
-        "base_version": document["active_version"],
-        "policy": proposed,
-        "source": source.strip(),
-        "reason": reason.strip(),
-        "created_at": _now(),
-    }
+        now = datetime.now(timezone.utc)
+        iso_year, iso_week, _ = now.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+        prior_this_week = 0
+        if log_path.exists():
+            with log_path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(item, dict) and item.get("week") == week_key:
+                        prior_this_week += 1
 
-    save_policy(document, path)
-    return copy.deepcopy(document["pending"])
+        if prior_this_week >= settings.GAT_ADAPTIVE_MAX_PROPOSALS_PER_UTC_WEEK:
+            raise ValueError("Se alcanzó el máximo semanal de propuestas adaptativas.")
+
+        proposal = {
+            "proposal_id": str(uuid4()),
+            "base_version": document["active_version"],
+            "policy": proposed,
+            "source": source.strip(),
+            "reason": reason.strip(),
+            "created_at": now.isoformat(),
+        }
+        document["pending"] = proposal
+
+        log_entry = {
+            "proposal_id": proposal["proposal_id"],
+            "week": week_key,
+            "parameter": parameter,
+            "base_version": proposal["base_version"],
+            "source": proposal["source"],
+            "created_at": proposal["created_at"],
+            "offline_validation": evidence,
+            "status": "PENDING",
+        }
+        fd = os.open(log_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                fd = -1
+                handle.write(json.dumps(
+                    log_entry,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+        save_policy(document, path)
+        return copy.deepcopy(document["pending"])
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 def activate_policy(path, proposal_id, validation):
