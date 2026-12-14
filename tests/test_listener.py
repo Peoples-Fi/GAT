@@ -145,6 +145,8 @@ def test_parse_mint_initialization_notification():
         "signature": "TEST_SIGNATURE",
         "slot": 12345,
         "instructions": ("InitializeMint",),
+        "launchpad_program_id": None,
+        "launchpad_verified": False,
     }
 
 
@@ -1289,3 +1291,69 @@ def test_fetch_classifies_unclassified_request_exception_as_transient(monkeypatc
             make_mint_event(),
             rpc_url="https://rpc.example.com",
         )
+
+
+def test_parse_marks_only_known_launchpad_creations_as_incubator_events(
+    monkeypatch,
+):
+    from config import settings
+
+    pump_program = "KnownPumpLaunchpadProgram11111111111111111111"
+    monkeypatch.setattr(
+        settings,
+        "GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS",
+        (pump_program,),
+    )
+    message = make_mint_notification(
+        TOKEN_PROGRAM,
+        10,
+        [
+            f"Program {pump_program} invoke [1]",
+            "Program log: Instruction: Create",
+            f"Program {TOKEN_PROGRAM} invoke [2]",
+            "Program log: Instruction: InitializeMint",
+            f"Program {TOKEN_PROGRAM} success",
+            f"Program {pump_program} success",
+        ],
+    )
+
+    event = parse_mint_initialization_notification(
+        message,
+        {10: TOKEN_PROGRAM},
+    )
+
+    assert event["launchpad_program_id"] == pump_program
+    assert event["launchpad_verified"] is True
+
+
+def test_parse_does_not_attribute_unknown_or_unrelated_program_to_launchpad(
+    monkeypatch,
+):
+    from config import settings
+
+    monkeypatch.setattr(
+        settings,
+        "GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS",
+        ("KnownPumpLaunchpadProgram",),
+    )
+    unknown_program = "OtherLaunchpadProgram111111111111111111111111"
+    message = make_mint_notification(
+        TOKEN_PROGRAM,
+        10,
+        [
+            f"Program {unknown_program} invoke [1]",
+            "Program log: Instruction: Create",
+            f"Program {TOKEN_PROGRAM} invoke [2]",
+            "Program log: Instruction: InitializeMint",
+            f"Program {TOKEN_PROGRAM} success",
+            f"Program {unknown_program} success",
+        ],
+    )
+
+    event = parse_mint_initialization_notification(
+        message,
+        {10: TOKEN_PROGRAM},
+    )
+
+    assert event["launchpad_program_id"] is None
+    assert event["launchpad_verified"] is False
