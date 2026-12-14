@@ -215,11 +215,23 @@ def _wallet_metrics(wallet, events, coverage, invalid_count, unmatched_count,
     count = len(closed)
     win_count = sum(item["realized_pnl_usd"] > 0 for item in closed)
     coverage_record = _coverage_for_wallet(wallet, coverage)
+    event_times = [event["timestamp"] for event in events]
+    coverage_contains_events = (
+        coverage_record is not None
+        and (
+            not event_times
+            or (
+                min(event_times) >= coverage_record["history_start"]
+                and max(event_times) <= coverage_record["history_end"]
+            )
+        )
+    )
+    if not coverage_contains_events:
+        coverage_record = None
     coverage_days = (
         (coverage_record["history_end"] - coverage_record["history_start"]).total_seconds() / 86400
         if coverage_record else 0.0
     )
-    event_times = [event["timestamp"] for event in events]
     observed_span_days = (
         (max(event_times) - min(event_times)).total_seconds() / 86400
         if len(event_times) > 1 else 0.0
