@@ -62,6 +62,7 @@ def test_build_comparisons_measures_vetoes_and_keeps_cycle_cost_once():
     assert cycle["cycle_cost_usd"] == 0.003
     assert cycle["requests_made"] == 2
     assert cycle["event_type"] == "GROK_AB_SHADOW_CYCLE"
+    assert cycle["comparison_scope"].startswith("OPPORTUNITY_RANKER_ONLY")
 
 
 def test_append_comparisons_is_idempotent_and_append_only(tmp_path):
