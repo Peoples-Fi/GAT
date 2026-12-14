@@ -21,20 +21,21 @@ from ops.wallet_intelligence_preflight import build_preflight_report
 
 
 def main(listener_tokens=None):
+    """Run one cycle; open-position management is independent of Grok."""
     started_at = datetime.now(timezone.utc).isoformat()
 
-    # Capturar el inicio del archivo SCOUT para no mezclar
-    # evaluaciones de ciclos anteriores.
     try:
         scout_event_path = Path(scout.SCOUT_EVALUATIONS_FILE)
         scout_event_offset = (
-            scout_event_path.stat().st_size
-            if scout_event_path.exists()
-            else 0
+            scout_event_path.stat().st_size if scout_event_path.exists() else 0
         )
     except OSError:
         scout_event_offset = 0
 
+    names = (
+        "SCOUT", "FILTER", "ANALYST", "GROK_DIRECTOR",
+        "OPPORTUNITY_RANKER", "RISK", "EXECUTOR", "PAPER_TRADER",
+    )
     cycle = {
         "cycle_id": str(uuid4()),
         "started_at": started_at,
@@ -42,127 +43,181 @@ def main(listener_tokens=None):
         "pipeline_status": "RUNNING",
         "failed_agent": None,
         "error": None,
-        "agents": [
-            {"agent": name, "status": "PENDING"}
-            for name in (
-                "SCOUT", "FILTER", "ANALYST", "GROK_DIRECTOR",
-                "OPPORTUNITY_RANKER", "RISK", "EXECUTOR", "PAPER_TRADER",
-            )
-        ],
+        "new_entries_allowed": False,
+        "agents": [{"agent": name, "status": "PENDING"} for name in names],
     }
+    agent_states = {item["agent"]: item for item in cycle["agents"]}
+    paper_attempted = False
 
     print("=" * 60)
     print("GAT | GROK AUTONOMOUS TRADER")
     print(f"Cycle ID: {cycle['cycle_id']}")
-    print(
-        "Pipeline: SCOUT -> FILTER -> ANALYST -> GROK DIRECTOR -> "
-        "OPPORTUNITY RANKER -> RISK -> EXECUTOR -> PAPER TRADER -> LOGGER"
-    )
     print("Trading execution: DISABLED")
     print("=" * 60)
 
-    agents = [
-        ("SCOUT", scout),
-        ("FILTER", filter_agent),
-        ("ANALYST", analyst),
-        ("GROK_DIRECTOR", GrokDirector),
-        ("OPPORTUNITY_RANKER", opportunity_ranker),
-        ("RISK", risk),
-        ("EXECUTOR", executor),
-        ("PAPER_TRADER", paper_trader),
-    ]
+    def run_stage(name, function, *args, **kwargs):
+        state = agent_states[name]
+        state["status"] = "RUNNING"
+        print(f"\\n[{names.index(name) + 1}/8] Starting {name}...")
+        result = function(*args, **kwargs)
+        if (
+            name == "PAPER_TRADER"
+            and isinstance(result, dict)
+            and result.get("status") == "DISABLED"
+        ):
+            state["status"] = "DISABLED"
+        else:
+            state["status"] = "COMPLETED"
+        return result
 
-    grok_result = None
+    def manage_open_positions_only(reason):
+        nonlocal paper_attempted
+        paper_attempted = True
+        cycle["new_entries_allowed"] = False
+        cycle["paper_management_mode"] = "EXITS_ONLY"
+        cycle["paper_management_reason"] = reason
+        try:
+            result = paper_trader.main(
+                cycle_id=cycle["cycle_id"],
+                grok_result=None,
+                manage_exits_only=True,
+            )
+            if isinstance(result, dict):
+                cycle["paper_trader"] = result
+            state = agent_states["PAPER_TRADER"]
+            state["status"] = (
+                "DISABLED"
+                if isinstance(result, dict) and result.get("status") == "DISABLED"
+                else "COMPLETED"
+            )
+        except Exception as paper_error:
+            agent_states["PAPER_TRADER"]["status"] = "FAILED"
+            cycle["paper_management_error"] = type(paper_error).__name__
+            print(
+                "[PAPER] Independent exit management failed: "
+                f"{type(paper_error).__name__}"
+            )
 
     try:
-        for index, (name, agent) in enumerate(agents, start=1):
-            agent_state = cycle["agents"][index - 1]
-            agent_state["status"] = "RUNNING"
+        run_stage(
+            "SCOUT",
+            scout.main,
+            **({"listener_tokens": listener_tokens} if listener_tokens is not None else {}),
+        )
+        run_stage("FILTER", filter_agent.main)
+        run_stage("ANALYST", analyst.main)
 
-            print(f"\n[{index}/8] Starting {name}...")
-            if name == "SCOUT" and listener_tokens is not None:
-                agent_result = agent.main(
-                    listener_tokens=listener_tokens
-                )
-            elif name == "GROK_DIRECTOR":
-                agent_result = agent.run_cycle(
-                    cycle_id=cycle["cycle_id"],
-                    scout_evaluations_offset=scout_event_offset,
-                )
-                if (
-                    not isinstance(agent_result, dict)
-                    or agent_result.get("status") != "COMPLETED"
-                    or not isinstance(agent_result.get("portfolio_directive"), dict)
-                    or not isinstance(agent_result.get("candidates"), list)
-                    or len(agent_result["candidates"])
-                    != agent_result.get("candidate_count")
-                ):
-                    raise RuntimeError(
-                        "GROK_DIRECTOR_REQUIRED: Grok no completó "
-                        "la evaluación de este ciclo."
-                    )
-                grok_result = agent_result
-                cycle["grok_director"] = {
-                    "status": agent_result["status"],
-                    "candidate_count": agent_result["candidate_count"],
-                    "requests_made": agent_result.get("requests_made", 0),
-                    "portfolio_directive": agent_result["portfolio_directive"],
-                    "usage": agent_result.get("usage", {}),
-                }
-            elif name == "PAPER_TRADER":
-                agent_result = agent.main(
-                    cycle_id=cycle["cycle_id"],
-                    grok_result=grok_result,
-                )
-            else:
-                agent_result = agent.main()
-
-            if name == "OPPORTUNITY_RANKER":
-                cycle["opportunity_ranker"] = (
-                    agent_result
-                    if isinstance(agent_result, dict)
-                    else {"status": "COMPLETED"}
-                )
-
+        grok_result = None
+        grok_error = None
+        try:
+            grok_state = agent_states["GROK_DIRECTOR"]
+            grok_state["status"] = "RUNNING"
+            print("\\n[4/8] Starting GROK_DIRECTOR...")
+            grok_result = GrokDirector.run_cycle(
+                cycle_id=cycle["cycle_id"],
+                scout_evaluations_offset=scout_event_offset,
+            )
             if (
-                name == "PAPER_TRADER"
-                and isinstance(agent_result, dict)
-                and agent_result.get("status") == "DISABLED"
+                not isinstance(grok_result, dict)
+                or grok_result.get("status") != "COMPLETED"
+                or grok_result.get("cycle_id") != cycle["cycle_id"]
+                or not isinstance(grok_result.get("portfolio_directive"), dict)
+                or not isinstance(grok_result.get("candidates"), list)
+                or len(grok_result["candidates"]) != grok_result.get("candidate_count")
             ):
-                agent_state["status"] = "DISABLED"
+                grok_error = (
+                    grok_result.get("error_type", "GROK_INCOMPLETE")
+                    if isinstance(grok_result, dict)
+                    else "GROK_INVALID_RESPONSE"
+                )
             else:
-                agent_state["status"] = "COMPLETED"
+                grok_state["status"] = "COMPLETED"
+                cycle["grok_director"] = {
+                    "status": "COMPLETED",
+                    "candidate_count": grok_result["candidate_count"],
+                    "requests_made": grok_result.get("requests_made", 0),
+                    "portfolio_directive": grok_result["portfolio_directive"],
+                    "usage": grok_result.get("usage", {}),
+                }
+        except Exception as error:
+            grok_error = type(error).__name__
+            grok_result = None
+
+        if grok_error is not None:
+            agent_states["GROK_DIRECTOR"]["status"] = "FAILED"
+            cycle["failed_agent"] = "GROK_DIRECTOR"
+            cycle["error"] = f"GROK_UNAVAILABLE: {grok_error}"
+            cycle["grok_director"] = {
+                "status": "UNAVAILABLE",
+                "error_type": grok_error,
+                "new_entries_allowed": False,
+            }
+            for name in ("OPPORTUNITY_RANKER", "RISK", "EXECUTOR"):
+                agent_states[name]["status"] = "SKIPPED_GROK_UNAVAILABLE"
+            print(
+                "[GAT] Grok unavailable: no new entries. "
+                "Existing PAPER positions will still be managed."
+            )
+            manage_open_positions_only("GROK_UNAVAILABLE")
+            cycle["pipeline_status"] = "DEGRADED"
+        else:
+            rank_summary = run_stage(
+                "OPPORTUNITY_RANKER",
+                opportunity_ranker.main,
+                cycle_id=cycle["cycle_id"],
+            )
+            cycle["opportunity_ranker"] = (
+                rank_summary if isinstance(rank_summary, dict)
+                else {"status": "COMPLETED"}
+            )
+            run_stage("RISK", risk.main)
+            run_stage("EXECUTOR", executor.main)
+            paper_attempted = True
+            paper_result = run_stage(
+                "PAPER_TRADER",
+                paper_trader.main,
+                cycle_id=cycle["cycle_id"],
+                grok_result=grok_result,
+            )
+            cycle["paper_trader"] = (
+                paper_result if isinstance(paper_result, dict) else {}
+            )
+            cycle["new_entries_allowed"] = bool(
+                isinstance(paper_result, dict)
+                and paper_result.get("status") == "ACTIVE"
+                and grok_result.get("status") == "COMPLETED"
+            )
+            cycle["pipeline_status"] = "COMPLETED"
 
     except Exception as error:
         cycle["pipeline_status"] = "FAILED"
-        cycle["failed_agent"] = name
+        cycle["failed_agent"] = next(
+            (
+                item["agent"] for item in cycle["agents"]
+                if item["status"] == "RUNNING"
+            ),
+            "UNKNOWN",
+        )
         cycle["error"] = f"{type(error).__name__}: {error}"
-        agent_state["status"] = "FAILED"
-
-        print(f"\nPIPELINE FAILED: {name}")
-
+        agent_states[cycle["failed_agent"]]["status"] = "FAILED"
+        print(f"\\nPIPELINE FAILED: {cycle['failed_agent']}")
+        if not paper_attempted:
+            manage_open_positions_only("UPSTREAM_PIPELINE_FAILURE")
         try:
-            print("\n[8/8] Starting LOGGER after failure...")
+            print("\\n[LOGGER] Persisting failed/degraded cycle...")
             logger.main(cycle)
         except Exception as logger_error:
-            print(f"LOGGER ALSO FAILED: {logger_error}")
-
+            print(f"LOGGER ALSO FAILED: {type(logger_error).__name__}")
         raise
 
-    cycle["pipeline_status"] = "COMPLETED"
-
-    print("\n[8/8] Starting LOGGER...")
+    print("\\n[LOGGER] Persisting cycle...")
     logger.main(cycle)
-
-    print("\n" + "=" * 60)
-    print("GAT | PIPELINE COMPLETED")
+    print("\\n" + "=" * 60)
+    print(f"GAT | PIPELINE {cycle['pipeline_status']}")
     print(f"Cycle ID: {cycle['cycle_id']}")
     print("Trading execution: DISABLED")
     print("=" * 60)
-
     return cycle
-
-
 
 
 async def run_service(
