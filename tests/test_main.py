@@ -90,7 +90,7 @@ def test_pipeline_stops_after_agent_failure(monkeypatch):
     except RuntimeError:
         pass
 
-    assert calls == ["scout", "logger"]
+    assert calls == ["scout", "paper_trader", "logger"]
 
 
 def test_pipeline_records_cycle_and_agent_states(monkeypatch):
@@ -920,3 +920,79 @@ def test_run_service_blocks_wallet_worker_when_quota_is_not_confirmed(
 
     assert result == 2
     assert calls == []
+
+
+
+def test_grok_failure_runs_paper_exits_only_and_skips_new_entries(monkeypatch):
+    import main as gat_main
+
+    logged = []
+    paper_calls = []
+
+    def grok_down(cycle_id=None, scout_evaluations_offset=0):
+        raise RuntimeError("xAI unavailable")
+
+    monkeypatch.setattr(gat_main.GrokDirector, "run_cycle", grok_down)
+    for name in ("scout", "filter_agent", "analyst"):
+        monkeypatch.setattr(
+            getattr(gat_main, name), "main",
+            lambda *args, **kwargs: None,
+        )
+    for name in ("opportunity_ranker", "risk", "executor"):
+        monkeypatch.setattr(
+            getattr(gat_main, name), "main",
+            lambda *args, **kwargs: pytest.fail(
+                "No new-entry stage may run after Grok failure"
+            ),
+        )
+
+    def paper_main(**kwargs):
+        paper_calls.append(kwargs)
+        return {
+            "status": "ACTIVE",
+            "entries_opened": [],
+            "exits_closed": [{"mint": "ExistingMint", "exit_reason": "STOP_LOSS"}],
+            "new_entries_allowed": False,
+        }
+
+    monkeypatch.setattr(gat_main.paper_trader, "main", paper_main)
+    monkeypatch.setattr(gat_main.logger, "main", lambda cycle: logged.append(cycle))
+
+    cycle = gat_main.main()
+
+    assert cycle["pipeline_status"] == "DEGRADED"
+    assert cycle["failed_agent"] == "GROK_DIRECTOR"
+    assert cycle["new_entries_allowed"] is False
+    assert cycle["paper_trader"]["entries_opened"] == []
+    assert len(cycle["paper_trader"]["exits_closed"]) == 1
+    assert paper_calls[0]["manage_exits_only"] is True
+    assert paper_calls[0]["grok_result"] is None
+    assert cycle["agents"][4]["status"] == "SKIPPED_GROK_UNAVAILABLE"
+    assert cycle["agents"][5]["status"] == "SKIPPED_GROK_UNAVAILABLE"
+    assert cycle["agents"][6]["status"] == "SKIPPED_GROK_UNAVAILABLE"
+    assert logged[0]["cycle_id"] == cycle["cycle_id"]
+
+
+def test_grok_disabled_result_is_degraded_not_pipeline_crash(monkeypatch):
+    logged = []
+    _stub_grok_director(monkeypatch, status="DISABLED")
+    for name in ("scout", "filter_agent", "analyst", "opportunity_ranker", "risk", "executor"):
+        monkeypatch.setattr(
+            getattr(main, name), "main",
+            lambda *args, **kwargs: pytest.fail(
+                "Downstream new-entry stages must be skipped"
+            ),
+        )
+    paper_calls = []
+    monkeypatch.setattr(
+        main.paper_trader, "main",
+        lambda **kwargs: paper_calls.append(kwargs) or {"status": "DISABLED"},
+    )
+    monkeypatch.setattr(main.logger, "main", lambda cycle: logged.append(cycle))
+
+    cycle = main.main()
+
+    assert cycle["pipeline_status"] == "DEGRADED"
+    assert cycle["grok_director"]["status"] == "UNAVAILABLE"
+    assert paper_calls[0]["manage_exits_only"] is True
+    assert logged[0]["new_entries_allowed"] is False
