@@ -264,10 +264,27 @@ MAX_OPEN_POSITIONS = 3
 # PAPER TRADING
 # ============================================================
 
-# Desactivado por defecto: se habilitará después de validar el motor.
+# Desactivado por defecto: se habilitará solo tras validar el motor.
 PAPER_TRADING_ENABLED = _bool_env(
     "GAT_PAPER_TRADING_ENABLED",
     False,
+)
+
+# Las posiciones PAPER nunca dependen de que Grok esté disponible para salir.
+PAPER_INVALID_QUOTE_WRITE_OFF_CYCLES = min(
+    1000, _positive_int_env("GAT_PAPER_INVALID_QUOTE_WRITE_OFF_CYCLES", 3)
+)
+PAPER_LIQUIDITY_COLLAPSE_RATIO = _bounded_float_env(
+    "GAT_PAPER_LIQUIDITY_COLLAPSE_RATIO", 0.10, 0.0, 0.50
+)
+PAPER_LIQUIDITY_IMPACT_BPS = _bounded_float_env(
+    "GAT_PAPER_LIQUIDITY_IMPACT_BPS", 2500.0, 0.0, 10000.0
+)
+PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS = _bounded_float_env(
+    "GAT_PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS", 300.0, 0.0, 5000.0
+)
+PAPER_PESSIMISTIC_MAX_SLIPPAGE_BPS = _bounded_float_env(
+    "GAT_PAPER_PESSIMISTIC_MAX_SLIPPAGE_BPS", 5000.0, 100.0, 10000.0
 )
 
 PAPER_INITIAL_CAPITAL = _positive_float_env(
@@ -404,7 +421,7 @@ GAT_GROK_SCOUT_SOURCE = os.getenv(
 # bloquearán candidatos mientras no exista una decisión válida de Grok.
 GAT_GROK_DIRECTOR_ENABLED = _bool_env(
     "GAT_GROK_DIRECTOR_ENABLED",
-    True,
+    False,
 )
 GAT_GROK_DIRECTOR_BATCH_SIZE = min(
     10,
@@ -414,13 +431,80 @@ GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY = min(
     10000,
     _positive_int_env("GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY", 2000),
 )
+GAT_GROK_DIRECTOR_MAX_COST_USD_PER_UTC_DAY = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_MAX_COST_USD_PER_UTC_DAY", 0.25, 0.01, 100.0
+)
+# Precios base por millón de tokens para grok-4.7 (≤200k prompt tokens).
+# Si xAI cambia el modelo o su tarifa, los valores son configurables por entorno.
+GAT_GROK_DIRECTOR_INPUT_USD_PER_MILLION = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_INPUT_USD_PER_MILLION", 2.0, 0.0, 1000.0
+)
+GAT_GROK_DIRECTOR_CACHED_INPUT_USD_PER_MILLION = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_CACHED_INPUT_USD_PER_MILLION", 0.5, 0.0, 1000.0
+)
+GAT_GROK_DIRECTOR_OUTPUT_USD_PER_MILLION = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_OUTPUT_USD_PER_MILLION", 6.0, 0.0, 1000.0
+)
+GAT_GROK_DIRECTOR_SEARCH_COST_ESTIMATE_USD = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_SEARCH_COST_ESTIMATE_USD", 0.01, 0.0, 10.0
+)
+GAT_GROK_DIRECTOR_REASONING_EFFORT = os.getenv(
+    "GAT_GROK_DIRECTOR_REASONING_EFFORT", "low"
+).strip().lower()
+if GAT_GROK_DIRECTOR_REASONING_EFFORT not in {"low", "medium", "high"}:
+    raise ValueError("GAT_GROK_DIRECTOR_REASONING_EFFORT inválido.")
 GAT_GROK_DIRECTOR_SEARCH_ENABLED = _bool_env(
     "GAT_GROK_DIRECTOR_SEARCH_ENABLED",
-    True,
+    False,
 )
+
 GAT_GROK_DIRECTOR_OUTPUT_FILE = DATA_DIR / "grok_director_results.json"
 GAT_GROK_DIRECTOR_USAGE_FILE = DATA_DIR / "grok_director_usage.json"
 GAT_GROK_DIRECTOR_HISTORY_FILE = DATA_DIR / "grok_director_history.jsonl"
+
+# Umbral único compartido por ANALYST/RANKER/RISK.
+MIN_OPPORTUNITY_SCORE = _bounded_float_env(
+    "GAT_MIN_OPPORTUNITY_SCORE", 60.0, 0.0, 100.0
+)
+
+# Definición operacional de rug para BI; se etiqueta solo con 24h completas
+# o cuando se observa antes un evento de pérdida extrema.
+BI_RUG_LIQUIDITY_DROP_PCT = _bounded_float_env(
+    "GAT_BI_RUG_LIQUIDITY_DROP_PCT", 80.0, 1.0, 100.0
+)
+BI_RUG_PRICE_DROP_PCT = _bounded_float_env(
+    "GAT_BI_RUG_PRICE_DROP_PCT", 90.0, 1.0, 100.0
+)
+BI_RUG_HORIZON_HOURS = _positive_float_env(
+    "GAT_BI_RUG_HORIZON_HOURS", 24.0
+)
+BI_MIN_INDEPENDENT_MINTS = min(
+    100000, _positive_int_env("GAT_BI_MIN_INDEPENDENT_MINTS", 30)
+)
+
+# Incubadora Listener: solo programas de launchpad explícitamente reconocidos.
+GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS = tuple(
+    item.strip()
+    for item in os.getenv(
+        "GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS",
+        "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+    ).split(",")
+    if item.strip()
+)
+GAT_LISTENER_INCUBATOR_ENABLED = _bool_env(
+    "GAT_LISTENER_INCUBATOR_ENABLED", True
+)
+GAT_LISTENER_INCUBATOR_POLL_SECONDS = _positive_float_env(
+    "GAT_LISTENER_INCUBATOR_POLL_SECONDS", 10.0
+)
+GAT_LISTENER_INCUBATOR_MAX_PENDING = min(
+    100000, _positive_int_env("GAT_LISTENER_INCUBATOR_MAX_PENDING", 5000)
+)
+
+# Máximo una propuesta adaptativa por semana y un parámetro por propuesta.
+GAT_ADAPTIVE_MAX_PROPOSALS_PER_UTC_WEEK = min(
+    1, _positive_int_env("GAT_ADAPTIVE_MAX_PROPOSALS_PER_UTC_WEEK", 1)
+)
 
 
 
