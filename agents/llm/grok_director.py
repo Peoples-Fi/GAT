@@ -11,7 +11,7 @@ import json
 import math
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from solders.pubkey import Pubkey
@@ -558,7 +558,12 @@ class GrokDirector:
         return XAIResponsesClient(
             enabled=True,
             api_key=settings.XAI_API_KEY,
-            tools_enabled=False,
+            max_output_tokens=min(
+                8192,
+                max(2048, settings.GAT_LLM_MAX_OUTPUT_TOKENS),
+            ),
+            tools_enabled=settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
+            max_tool_calls=2,
             store_responses=False,
         )
 
@@ -777,6 +782,7 @@ class GrokDirector:
             "requests_made": 0,
             "candidate_count": len(candidates) if isinstance(candidates, list) else 0,
             "candidates": [],
+            "portfolio_directive": None,
             "usage": {"input_tokens": 0, "output_tokens": 0},
             "error_type": None,
         }
@@ -816,11 +822,12 @@ class GrokDirector:
 
         decisions = []
         response_ids = []
+        portfolio_directives = []
         usage_total = {"input_tokens": 0, "output_tokens": 0}
 
         try:
             client = self._get_client()
-            for batch in batches:
+            for batch_index, batch in enumerate(batches):
                 if not self._reserve_request(day, base["cycle_id"], timestamp):
                     base.update(
                         status="DAILY_BUDGET_EXHAUSTED",
@@ -831,21 +838,46 @@ class GrokDirector:
                 payload = {
                     "cycle_id": base["cycle_id"],
                     "cycle_time_utc": timestamp,
-                    "batch_index": len(response_ids) + 1,
+                    "batch_index": batch_index + 1,
                     "batch_count": len(batches),
                     "candidates": batch,
                 }
+
+                tools = None
+                request_options = {}
+                if (
+                    batch_index == 0
+                    and batch
+                    and settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED
+                ):
+                    tools = [
+                        {
+                            "type": "x_search",
+                            "from_date": (current.date() - timedelta(days=1)).isoformat(),
+                            "to_date": (current.date() + timedelta(days=1)).isoformat(),
+                            "enable_image_understanding": False,
+                            "enable_video_understanding": False,
+                        },
+                        {"type": "web_search"},
+                    ]
+                    request_options = {
+                        "max_turns": 1,
+                        "parallel_tool_calls": False,
+                    }
+
                 response = client.create_response(
                     input=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                     instructions=DIRECTOR_INSTRUCTIONS,
-                    tools=None,
+                    tools=tools,
                     response_format=RESPONSE_FORMAT,
                     store=False,
+                    **request_options,
                 )
                 if not isinstance(response, dict):
                     raise GrokDirectorError("Respuesta xAI inválida.")
                 if response.get("function_calls"):
                     raise GrokDirectorError("Grok Director no puede ejecutar funciones.")
+
                 usage = response.get("usage")
                 if not isinstance(usage, dict):
                     raise GrokDirectorError("Uso de tokens no informado por xAI.")
@@ -856,12 +888,18 @@ class GrokDirector:
                     usage_total[key] += value
 
                 expected_mints = [item["mint"] for item in batch]
-                batch_decisions = self._validate_batch_response(
+                validated = self._validate_batch_response(
                     response.get("text"),
                     expected_mints,
+                    raw=response.get("raw"),
                 )
-                decisions.extend(batch_decisions)
-                response_ids.append(_text(response.get("id"), 120))
+                portfolio_directives.append(validated["portfolio_directive"])
+                decisions.extend(validated["candidates"])
+                response_id = _text(response.get("id"), 120)
+                if not response_id:
+                    raise GrokDirectorError("xAI no devolvió response id.")
+                response_ids.append(response_id)
+
                 self._record_outcome(
                     day,
                     "COMPLETED",
@@ -869,7 +907,7 @@ class GrokDirector:
                         "input_tokens": usage["input_tokens"],
                         "output_tokens": usage["output_tokens"],
                     },
-                    response_id=response.get("id"),
+                    response_id=response_id,
                 )
                 base["requests_made"] += 1
 
@@ -893,11 +931,53 @@ class GrokDirector:
                 pass
             return self._save_result(base)
 
+        posture_priority = {
+            "CAPITAL_PRESERVATION": 0,
+            "DEFENSIVE": 1,
+            "BALANCED": 2,
+            "AGGRESSIVE": 3,
+        }
+        most_conservative = min(
+            portfolio_directives,
+            key=lambda item: posture_priority[item["capital_posture"]],
+        )
+        portfolio_directive = {
+            "capital_posture": most_conservative["capital_posture"],
+            "risk_budget_multiplier": min(
+                item["risk_budget_multiplier"] for item in portfolio_directives
+            ),
+            "max_open_positions": min(
+                item["max_open_positions"] for item in portfolio_directives
+            ),
+            "max_total_exposure_pct": min(
+                item["max_total_exposure_pct"] for item in portfolio_directives
+            ),
+            "rationale": " | ".join(dict.fromkeys(
+                item["rationale"] for item in portfolio_directives
+                if item["rationale"]
+            ))[:1000],
+            "security_alerts": list(dict.fromkeys(
+                alert
+                for item in portfolio_directives
+                for alert in item["security_alerts"]
+            ))[:20],
+        }
+
+        expected_mints = {item["mint"] for item in normalized}
+        actual_mints = {item["mint"] for item in decisions}
+        if actual_mints != expected_mints or len(decisions) != len(normalized):
+            base.update(
+                status="INCOMPLETE_COVERAGE",
+                error_type="GROK_CANDIDATE_COVERAGE_MISMATCH",
+            )
+            return self._save_result(base)
+
         base.update({
             "status": "COMPLETED",
             "requests_made": len(response_ids),
             "response_ids": response_ids,
             "usage": usage_total,
+            "portfolio_directive": portfolio_directive,
             "candidates": decisions,
         })
         self._append_history(base["cycle_id"], timestamp, decisions)
