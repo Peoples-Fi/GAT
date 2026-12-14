@@ -12,6 +12,7 @@ from config import settings
 ANALYST_INPUT = settings.ANALYST_OUTPUT
 WATCHLIST_INPUT = settings.SCOUT_WATCHLIST_OUTPUT
 OUTPUT = settings.OPPORTUNITY_RANKER_OUTPUT
+GROK_DIRECTOR_INPUT = settings.GAT_GROK_DIRECTOR_OUTPUT_FILE
 MIN_OPPORTUNITY_SCORE = 60.0
 
 _DECISION_PRIORITY = {
@@ -112,7 +113,14 @@ def _security_classification(filter_status, assessment):
     return "NOT_EVALUATED"
 
 
-def _build_ranked_record(candidate, *, is_watchlist):
+def _build_ranked_record(
+    candidate,
+    *,
+    is_watchlist,
+    grok_decision=None,
+    portfolio_directive=None,
+    grok_status="MISSING",
+):
     if not isinstance(candidate, dict):
         return None
 
@@ -138,9 +146,7 @@ def _build_ranked_record(candidate, *, is_watchlist):
     analyst_score = _finite_number(candidate.get("opportunity_score"))
     scout_score = _finite_number(candidate.get("score"))
     if scout_score is None:
-        scout_score = _finite_number(
-            market_data.get("scout_score")
-        )
+        scout_score = _finite_number(market_data.get("scout_score"))
 
     if analyst_score is not None and 0 <= analyst_score <= 100:
         potential_score = analyst_score
@@ -187,6 +193,31 @@ def _build_ranked_record(candidate, *, is_watchlist):
     if conditional_security and rank_score is not None:
         rank_score = round(rank_score * 0.90, 2)
 
+    grok_decision = grok_decision if isinstance(grok_decision, dict) else None
+    grok_choice = (
+        grok_decision.get("decision")
+        if grok_decision is not None
+        else None
+    )
+    grok_security = (
+        grok_decision.get("security_assessment")
+        if grok_decision is not None
+        else None
+    )
+    grok_risk_multiplier = (
+        _finite_number(grok_decision.get("risk_multiplier"))
+        if grok_decision is not None
+        else None
+    )
+    grok_gate_valid = (
+        grok_status == "COMPLETED"
+        and isinstance(portfolio_directive, dict)
+        and grok_choice in {"APPROVE", "WATCH", "REJECT"}
+        and grok_security in {"CLEAR", "ELEVATED", "CRITICAL", "INSUFFICIENT_DATA"}
+        and grok_risk_multiplier is not None
+        and 0 <= grok_risk_multiplier <= 1
+    )
+
     reasons = []
     if is_watchlist:
         decision = "WATCH"
@@ -199,6 +230,31 @@ def _build_ranked_record(candidate, *, is_watchlist):
             "SCOUT WATCHLIST: FILTER was not run; this record cannot be "
             "treated as security-approved."
         )
+    elif not grok_gate_valid:
+        decision = "WATCH"
+        reasons.append(
+            "GROK DIRECTOR decision is missing, invalid, or incomplete."
+        )
+    elif grok_choice == "REJECT" or grok_security == "CRITICAL":
+        decision = "REJECT"
+        reasons.append("GROK DIRECTOR rejected the opportunity or found critical risk.")
+        reasons.extend(grok_decision.get("security_concerns", []))
+    elif grok_choice != "APPROVE":
+        decision = "WATCH"
+        reasons.append("GROK DIRECTOR did not approve this opportunity.")
+        reasons.append(grok_decision.get("rationale", ""))
+    elif grok_security == "INSUFFICIENT_DATA":
+        decision = "WATCH"
+        reasons.append("GROK DIRECTOR could not establish sufficient security evidence.")
+    elif grok_security == "ELEVATED" and not conditional_security:
+        decision = "WATCH"
+        reasons.append(
+            "GROK DIRECTOR identified elevated security risk without "
+            "FILTER conditional eligibility."
+        )
+    elif grok_risk_multiplier <= 0:
+        decision = "WATCH"
+        reasons.append("GROK DIRECTOR assigned a zero risk budget.")
     elif (
         filter_status == "REJECTED"
         or assessment_severity == "CRITICAL"
@@ -211,7 +267,8 @@ def _build_ranked_record(candidate, *, is_watchlist):
     elif conditional_security:
         decision = "TRADE_CANDIDATE"
         reasons.append(
-            "Conditional paper-only eligibility: risk budget is reduced."
+            "GROK approved with FILTER conditional eligibility; "
+            "capital risk remains reduced."
         )
     elif filter_status != "PASSED":
         decision = "WATCH"
@@ -230,6 +287,9 @@ def _build_ranked_record(candidate, *, is_watchlist):
     ):
         decision = "WATCH"
         reasons.append("FILTER security assessment is elevated or incomplete.")
+    elif grok_security != "CLEAR":
+        decision = "WATCH"
+        reasons.append("GROK DIRECTOR security assessment is not CLEAR.")
     elif "price" in missing_data or "price_timestamp" in missing_data:
         decision = "WATCH"
         reasons.append(
@@ -254,6 +314,12 @@ def _build_ranked_record(candidate, *, is_watchlist):
     if isinstance(candidate.get("filter_reasons"), list):
         reasons.extend(candidate["filter_reasons"])
 
+    effective_grok_multiplier = (
+        min(grok_risk_multiplier, 0.5)
+        if conditional_security and grok_risk_multiplier is not None
+        else grok_risk_multiplier
+    )
+
     return {
         "mint": mint,
         "symbol": candidate.get("symbol"),
@@ -272,6 +338,34 @@ def _build_ranked_record(candidate, *, is_watchlist):
         ),
         "security_assessment": assessment,
         "security_conditional": conditional_security,
+        "grok_status": grok_status,
+        "grok_decision": grok_choice,
+        "grok_score": grok_decision.get("score") if grok_decision else None,
+        "grok_confidence": grok_decision.get("confidence") if grok_decision else None,
+        "grok_security_assessment": grok_security,
+        "grok_security_concerns": (
+            grok_decision.get("security_concerns", []) if grok_decision else []
+        ),
+        "grok_required_checks": (
+            grok_decision.get("required_checks", []) if grok_decision else []
+        ),
+        "grok_rationale": (
+            grok_decision.get("rationale") if grok_decision else None
+        ),
+        "grok_narrative": (
+            grok_decision.get("narrative") if grok_decision else None
+        ),
+        "grok_catalysts": (
+            grok_decision.get("catalysts", []) if grok_decision else []
+        ),
+        "grok_risks": (
+            grok_decision.get("risks", []) if grok_decision else []
+        ),
+        "grok_evidence_urls": (
+            grok_decision.get("evidence_urls", []) if grok_decision else []
+        ),
+        "grok_risk_multiplier": effective_grok_multiplier,
+        "grok_portfolio_directive": portfolio_directive,
         "opportunity_score": analyst_score,
         "scout_score": scout_score,
         "score_basis": score_basis,
@@ -283,28 +377,75 @@ def _build_ranked_record(candidate, *, is_watchlist):
         "grok_discovery": candidate.get("grok_discovery"),
         "filter_reasons": candidate.get("filter_reasons", []),
         "analysis_reasons": candidate.get("analysis_reasons", []),
-        "reasons": list(dict.fromkeys(str(reason) for reason in reasons)),
+        "reasons": list(dict.fromkeys(str(reason) for reason in reasons if reason)),
         "simulation_allowed": False,
         "trading_allowed": False,
         "execution_authorized": False,
     }
 
-
-def rank_candidates(analyst_results, watchlist_candidates):
-    """Fusiona candidatos ANALYST y WATCHLIST; ANALYST tiene precedencia."""
+def rank_candidates(analyst_results, watchlist_candidates, grok_result=None):
+    """Fuse ANALYST/WATCHLIST data with the mandatory Grok Director verdict."""
     if not isinstance(analyst_results, list):
         raise ValueError("ANALYST results must be a JSON list")
     if not isinstance(watchlist_candidates, list):
         raise ValueError("WATCHLIST candidates must be a JSON list")
 
+    grok_status = (
+        grok_result.get("status")
+        if isinstance(grok_result, dict)
+        else "MISSING"
+    )
+    portfolio_directive = (
+        grok_result.get("portfolio_directive")
+        if isinstance(grok_result, dict)
+        else None
+    )
+    raw_decisions = (
+        grok_result.get("candidates")
+        if isinstance(grok_result, dict)
+        else None
+    )
+    grok_by_mint = {}
+    if (
+        grok_status == "COMPLETED"
+        and isinstance(portfolio_directive, dict)
+        and isinstance(raw_decisions, list)
+    ):
+        for item in raw_decisions:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("mint"), str)
+                or item["mint"] in grok_by_mint
+            ):
+                grok_by_mint = {}
+                grok_status = "INVALID"
+                break
+            grok_by_mint[item["mint"]] = item
+    else:
+        grok_status = "MISSING_OR_INCOMPLETE"
+
     by_mint = {}
     for candidate in analyst_results:
-        record = _build_ranked_record(candidate, is_watchlist=False)
+        mint = candidate.get("mint") if isinstance(candidate, dict) else None
+        record = _build_ranked_record(
+            candidate,
+            is_watchlist=False,
+            grok_decision=grok_by_mint.get(mint),
+            portfolio_directive=portfolio_directive,
+            grok_status=grok_status,
+        )
         if record is not None:
             by_mint[record["mint"]] = record
 
     for candidate in watchlist_candidates:
-        record = _build_ranked_record(candidate, is_watchlist=True)
+        mint = candidate.get("mint") if isinstance(candidate, dict) else None
+        record = _build_ranked_record(
+            candidate,
+            is_watchlist=True,
+            grok_decision=grok_by_mint.get(mint),
+            portfolio_directive=portfolio_directive,
+            grok_status=grok_status,
+        )
         if record is None or record["mint"] in by_mint:
             continue
         by_mint[record["mint"]] = record
@@ -323,7 +464,6 @@ def rank_candidates(analyst_results, watchlist_candidates):
         record["rank"] = index
 
     return records
-
 
 def _load_json_list(path, *, required):
     path = Path(path)
@@ -346,7 +486,17 @@ def main():
         WATCHLIST_INPUT,
         required=False,
     )
-    rankings = rank_candidates(analyst_results, watchlist_candidates)
+    try:
+        with Path(GROK_DIRECTOR_INPUT).open("r", encoding="utf-8") as file:
+            grok_result = json.load(file)
+    except (OSError, json.JSONDecodeError):
+        grok_result = {"status": "MISSING_OR_INVALID"}
+
+    rankings = rank_candidates(
+        analyst_results,
+        watchlist_candidates,
+        grok_result=grok_result,
+    )
 
     output = Path(OUTPUT)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -379,6 +529,16 @@ def main():
 
     summary = {
         "status": "COMPLETED",
+        "grok_status": (
+            grok_result.get("status")
+            if isinstance(grok_result, dict)
+            else "MISSING"
+        ),
+        "portfolio_directive": (
+            grok_result.get("portfolio_directive")
+            if isinstance(grok_result, dict)
+            else None
+        ),
         "candidate_count": len(rankings),
         "trade_candidate_count": sum(
             item["decision"] == "TRADE_CANDIDATE"
@@ -396,6 +556,10 @@ def main():
         f"{summary['trade_candidate_count']} trade candidates, "
         f"{summary['watch_count']} watch, "
         f"{summary['rejected_count']} rejected."
+    )
+    print(
+        "[OPPORTUNITY RANKER] Grok Director: "
+        f"{summary['grok_status']}"
     )
     print(f"[OPPORTUNITY RANKER] Results: {output}")
     print("[OPPORTUNITY RANKER] Trading execution: DISABLED")
