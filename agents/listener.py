@@ -404,17 +404,6 @@ def extract_mint_initializations(event, transaction_result):
 
     all_instructions = list(instructions)
 
-    # Preserve transaction-level program evidence for the read-only launchpad
-    # incubator. Program IDs are evidence candidates, not proof by themselves.
-    transaction_program_ids = []
-    for instruction in all_instructions:
-        if not isinstance(instruction, dict):
-            continue
-        program = instruction.get("programId")
-        if isinstance(program, str) and program.strip():
-            if program not in transaction_program_ids:
-                transaction_program_ids.append(program)
-
     # The fee payer is only identified when the RPC explicitly marks the
     # first account key as a signer. Do not infer creator identity.
     fee_payer_candidate = None
@@ -441,6 +430,16 @@ def extract_mint_initializations(event, transaction_result):
             inner = group.get("instructions", [])
             if isinstance(inner, list):
                 all_instructions.extend(inner)
+
+    # Preserve outer and CPI program evidence for the incubator's allowlist.
+    transaction_program_ids = []
+    for instruction in all_instructions:
+        if not isinstance(instruction, dict):
+            continue
+        program = instruction.get("programId")
+        if isinstance(program, str) and program.strip():
+            if program not in transaction_program_ids:
+                transaction_program_ids.append(program)
 
     results = []
     seen = set()
