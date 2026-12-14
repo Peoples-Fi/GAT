@@ -5,6 +5,7 @@ import main
 @pytest.fixture(autouse=True)
 def disable_bi_rug_label_refresh(monkeypatch):
     monkeypatch.setattr(main.settings, "BI_OUTCOME_LABELS_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_FILTER_METRICS_ENABLED", False)
 
 
 def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
@@ -1029,6 +1030,15 @@ def test_pipeline_refreshes_bi_rug_labels_without_affecting_execution(
             "mints_labeled": 5,
         },
     )
+    monkeypatch.setattr(
+        main.bi_filter_metrics,
+        "main",
+        lambda: {
+            "status": "COMPLETED",
+            "unique_mints": 12,
+            "labeled_mints": 5,
+        },
+    )
     for name in (
         "scout", "filter_agent", "analyst", "opportunity_ranker",
         "risk", "executor", "paper_trader",
@@ -1048,4 +1058,6 @@ def test_pipeline_refreshes_bi_rug_labels_without_affecting_execution(
     assert cycle["bi_outcome_labels"]["status"] == "COMPLETED"
     assert cycle["bi_outcome_labels"]["mints_labeled"] == 5
     assert logged[0]["bi_outcome_labels"] == cycle["bi_outcome_labels"]
+    assert cycle["bi_filter_metrics"]["status"] == "COMPLETED"
+    assert logged[0]["bi_filter_metrics"] == cycle["bi_filter_metrics"]
     assert cycle["new_entries_allowed"] is False
