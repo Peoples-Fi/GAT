@@ -450,6 +450,39 @@ GAT_GROK_DIRECTOR_OUTPUT_FILE = DATA_DIR / "grok_director_results.json"
 GAT_GROK_DIRECTOR_USAGE_FILE = DATA_DIR / "grok_director_usage.json"
 GAT_GROK_DIRECTOR_HISTORY_FILE = DATA_DIR / "grok_director_history.jsonl"
 
+# Phase 1: instrumentación A/B y medición histórica, solo observacional.
+GAT_GROK_AB_SHADOW_FILE = DATA_DIR / "grok_ab_shadow.jsonl"
+
+# Definición explícita de rug: caída de precio >=90% O caída de liquidez >=80%
+# dentro de 24h desde el primer snapshot recibido por GAT.
+BI_RUG_LIQUIDITY_DROP_PCT = _bounded_float_env(
+    "GAT_BI_RUG_LIQUIDITY_DROP_PCT", 80.0, 1.0, 99.9
+)
+BI_RUG_PRICE_DROP_PCT = _bounded_float_env(
+    "GAT_BI_RUG_PRICE_DROP_PCT", 90.0, 1.0, 99.9
+)
+BI_RUG_HORIZON_HOURS = _positive_float_env(
+    "GAT_BI_RUG_HORIZON_HOURS", 24.0
+)
+BI_RUG_MAX_OBSERVATION_GAP_SECONDS = _positive_float_env(
+    "GAT_BI_RUG_MAX_OBSERVATION_GAP_SECONDS", 3600.0
+)
+# Con menos de 30 mints independientes, las tasas son descriptivas solamente.
+BI_MIN_INDEPENDENT_MINTS = min(
+    100000, _positive_int_env("GAT_BI_MIN_INDEPENDENT_MINTS", 30)
+)
+BI_OUTCOME_LABELS_ENABLED = _bool_env(
+    "GAT_BI_OUTCOME_LABELS_ENABLED", True
+)
+BI_OUTCOME_LABELS_FILE = DATA_DIR / "bi_outcome_labels.json"
+BI_FILTER_METRICS_ENABLED = _bool_env(
+    "GAT_BI_FILTER_METRICS_ENABLED", True
+)
+BI_FILTER_METRICS_FILE = DATA_DIR / "bi_filter_metrics.json"
+BI_REFERENCE_NOTIONAL_USD = _positive_float_env(
+    "GAT_BI_REFERENCE_NOTIONAL_USD", 2.0
+)
+
 
 
 # ============================================================
