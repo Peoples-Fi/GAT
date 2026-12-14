@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from agents.llm import grok_director
+from agents.llm.xai_client import XAIRequestError
 
 
 MINT_A = "So11111111111111111111111111111111111111112"
@@ -81,6 +82,62 @@ class FakeClient:
             "raw": {"citations": [], "output": []},
         }
 
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("Timeout de xAI. No se reintentó para evitar solicitudes duplicadas.",
+         "XAI_TRANSPORT_TIMEOUT"),
+        ("Error de transporte xAI: ConnectionError",
+         "XAI_TRANSPORT_ERROR"),
+    ],
+)
+def test_transport_errors_are_recorded_with_safe_diagnostics(
+    tmp_path, monkeypatch, message, expected_code
+):
+    monkeypatch.setattr(grok_director.settings, "XAI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(grok_director.settings, "GAT_LLM_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_SEARCH_ENABLED", True
+    )
+
+    class FailingClient:
+        def create_response(self, **kwargs):
+            raise XAIRequestError(
+                message + " authorization: Bearer test-secret-key"
+            )
+
+    director = grok_director.GrokCycleDirector(
+        client=FailingClient(),
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+        batch_size=4,
+        max_requests_per_day=10,
+    )
+    result = director.analyze(
+        "transport-diagnostic-cycle",
+        [{"mint": MINT_A}],
+        now=datetime(2026, 12, 14, 12, tzinfo=timezone.utc),
+    )
+
+    assert result["status"] == "REQUEST_ERROR"
+    assert result["error_type"] == "XAIRequestError"
+    assert result["error_code"] == expected_code
+    assert "test-secret-key" not in result["error_detail"]
+    assert "[REDACTED]" in result["error_detail"]
+    assert result["failed_batch_index"] == 1
+    assert result["requests_made"] == 1
+    assert result["request_diagnostics"] == {
+        "timeout_seconds": 30.0,
+        "search_enabled": True,
+        "batch_size": 4,
+        "batch_count": 1,
+    }
+    assert result["candidates"] == []
+    assert not (tmp_path / "history.jsonl").exists()
 
 def test_build_cycle_candidates_merges_scout_filter_analyst_and_history(tmp_path):
     events = [
