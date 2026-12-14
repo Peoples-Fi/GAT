@@ -4,6 +4,21 @@ import json
 import pytest
 
 from agents import adaptive_policy, risk_guard
+from config import settings
+
+
+@pytest.fixture(autouse=True)
+def provide_offline_oos_evidence(monkeypatch, tmp_path):
+    report = {
+        "status": "TRAINED_OFFLINE_NOT_PROMOTED",
+        "independent_mints": 30,
+        "out_of_sample_validation_passed": True,
+        "trained_at": "2026-12-14T12:00:00+00:00",
+    }
+    path = tmp_path / "offline_model.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(settings, "BI_SIGNAL_MODEL_FILE", path)
+
 
 
 def make_validation_artifacts(tmp_path, comparison_id):
@@ -282,21 +297,16 @@ def test_filter_policy_critical_threshold_cannot_drop_below_minimum():
         risk_guard.validate_policy(policy)
 
 
-def test_filter_policy_can_tune_thresholds_inside_hard_envelope(tmp_path):
+def test_filter_policy_can_tune_one_threshold_inside_hard_envelope(tmp_path):
     path = tmp_path / "filter-policy.json"
     proposal = adaptive_policy.propose_policy(
         path,
-        {
-            "max_top_holder_pct": 18.0,
-            "max_top10_holders_pct": 45.0,
-            "critical_top10_pct": 65.0,
-            "min_lp_locked_pct": 55.0,
-            "min_meaningful_pool_usd": 1500.0,
-        },
-        "Ajuste respaldado por evidencia para régimen de mercado.",
+        {"max_top_holder_pct": 18.0},
+        "Ajuste respaldado por evidencia fuera de muestra.",
     )
     document = adaptive_policy.load_policy(path)
     assert proposal["policy"]["max_top_holder_pct"] == 18.0
+    assert proposal["policy"]["max_top10_holders_pct"] == 50.0
     assert document["active_policy"] == adaptive_policy.BASELINE_POLICY
     assert document["pending"]["proposal_id"] == proposal["proposal_id"]
 
@@ -370,4 +380,60 @@ def test_adaptive_policy_cannot_weaken_filter_baseline(tmp_path, changes):
             tmp_path / "strategy_policy.json",
             changes,
             "Intento de relajar el baseline anti-rug",
+        )
+
+
+
+def test_policy_proposal_rejects_multiple_parameters(tmp_path):
+    with pytest.raises(ValueError, match="exactamente un parámetro"):
+        adaptive_policy.propose_policy(
+            tmp_path / "strategy_policy.json",
+            {
+                "max_top_holder_pct": 18.0,
+                "max_top10_holders_pct": 45.0,
+            },
+            "No se permiten cambios agrupados.",
+        )
+
+
+def test_policy_proposal_requires_out_of_sample_evidence(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "insufficient_model.json"
+    path.write_text(
+        json.dumps({
+            "status": "INSUFFICIENT_SAMPLE",
+            "independent_mints": 29,
+            "out_of_sample_validation_passed": False,
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "BI_SIGNAL_MODEL_FILE", path)
+
+    with pytest.raises(ValueError, match="al menos 30 mints"):
+        adaptive_policy.propose_policy(
+            tmp_path / "strategy_policy.json",
+            {"risk_per_trade_pct": 0.75},
+            "Propuesta sin muestra suficiente.",
+        )
+
+
+def test_policy_proposals_are_limited_to_one_per_utc_week(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    first = adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 0.75},
+        "Primera propuesta semanal.",
+    )
+    adaptive_policy.activate_policy(
+        path,
+        first["proposal_id"],
+        make_validation_artifacts(tmp_path, "weekly-test"),
+    )
+
+    with pytest.raises(ValueError, match="máximo semanal"):
+        adaptive_policy.propose_policy(
+            path,
+            {"risk_per_trade_pct": 0.5},
+            "Segunda propuesta en la misma semana.",
         )
