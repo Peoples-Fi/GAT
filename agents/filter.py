@@ -8044,9 +8044,17 @@ def analyze_token(candidate):
             "fields": {},
         }
 
-    # 10. Independent Solana RPC holder verification
-
-    rpc_holders = get_rpc_holder_data(mint)
+    # 10. Independent Solana RPC holder verification.
+    # Exclude only pool PDAs and vault token accounts proven by on-chain
+    # protocol verification; never guess wallet addresses from labels.
+    holder_exclusions = collect_verified_pool_vault_exclusions(
+        lp_verification
+    )
+    rpc_holders = get_rpc_holder_data(
+        mint,
+        excluded_accounts=holder_exclusions["vault_accounts"],
+        excluded_authorities=holder_exclusions["pool_authorities"],
+    )
 
     if not isinstance(rpc_holders, dict):
 
@@ -8286,6 +8294,7 @@ def analyze_token(candidate):
             ),
             "holder_concentration": holder_data,
             "rpc_holder_data": rpc_holders,
+            "pool_vault_holder_exclusions": holder_exclusions,
             "rpc_account_concentration": rpc_account_concentration,
             "rpc_authority_concentration": rpc_authority_concentration,
             "authority_transaction_analysis": authority_transaction_analysis,
