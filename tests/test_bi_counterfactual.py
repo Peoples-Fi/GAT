@@ -36,6 +36,7 @@ def write_case_files(tmp_path, filter_status="REVIEW", mint=MINT):
     market = {
         "price_usd": 1.0,
         "price_observed_at": first.isoformat(),
+        "price_timestamp_quality": "PROVIDER",
         "liquidity_usd": 50_000,
         "volume_1h_usd": 60_000,
         "market_cap_usd": 150_000,
