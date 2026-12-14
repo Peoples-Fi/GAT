@@ -32,6 +32,11 @@ POLICY_PARAMETERS = Literal[
     "daily_loss_limit_pct",
     "max_total_exposure_pct",
     "max_open_positions",
+    "max_top_holder_pct",
+    "max_top10_holders_pct",
+    "critical_top10_pct",
+    "min_lp_locked_pct",
+    "min_meaningful_pool_usd",
 ]
 
 
@@ -129,7 +134,7 @@ class DirectorDecision(BaseModel):
     rationale: str = Field(min_length=1, max_length=2000)
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: list[Evidence] = Field(max_length=20)
-    policy_changes: list[PolicyChange] = Field(max_length=4)
+    policy_changes: list[PolicyChange] = Field(max_length=9)
     strategy_changes: list[StrategyChange] = Field(max_length=40)
     required_validation: list[ValidationGate] = Field(max_length=5)
 
@@ -270,7 +275,7 @@ DIRECTOR_JSON_SCHEMA = {
         },
         "policy_changes": {
             "type": "array",
-            "maxItems": 4,
+            "maxItems": 9,
             "items": {
                 "type": "object",
                 "properties": {
@@ -281,6 +286,11 @@ DIRECTOR_JSON_SCHEMA = {
                             "daily_loss_limit_pct",
                             "max_total_exposure_pct",
                             "max_open_positions",
+                            "max_top_holder_pct",
+                            "max_top10_holders_pct",
+                            "critical_top10_pct",
+                            "min_lp_locked_pct",
+                            "min_meaningful_pool_usd",
                         ],
                     },
                     "proposed_value": {"type": "number"},

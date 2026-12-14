@@ -1,8 +1,32 @@
+import hashlib
 import json
 
 import pytest
 
 from agents import adaptive_policy, risk_guard
+
+
+def make_validation_artifacts(tmp_path, comparison_id):
+    artifacts = []
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        payload = {
+            "gate": gate,
+            "comparison_id": comparison_id,
+            "passed": True,
+        }
+        raw = json.dumps(payload, sort_keys=True).encode("utf-8")
+        (tmp_path / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {
+        "passed": True,
+        "comparison_id": comparison_id,
+        "artifacts": artifacts,
+    }
 
 
 def test_baseline_preserves_current_configuration():
@@ -13,6 +37,11 @@ def test_baseline_preserves_current_configuration():
         "daily_loss_limit_pct": 3.0,
         "max_total_exposure_pct": 20.0,
         "max_open_positions": 3,
+        "max_top_holder_pct": 20.0,
+        "max_top10_holders_pct": 50.0,
+        "critical_top10_pct": 70.0,
+        "min_lp_locked_pct": 50.0,
+        "min_meaningful_pool_usd": 1000.0,
     }
     assert document["active_version"] == 0
 
@@ -84,11 +113,14 @@ def test_activation_requires_successful_comparison(tmp_path):
     activated = adaptive_policy.activate_policy(
         path,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "test-001"},
+        make_validation_artifacts(tmp_path, "test-001"),
     )
 
     assert activated["active_version"] == 1
     assert activated["active_policy"]["risk_per_trade_pct"] == 0.75
+    assert activated["history"][-1]["validation_artifacts"] == make_validation_artifacts(
+        tmp_path, "test-001"
+    )["artifacts"]
     assert activated["pending"] is None
 
 
@@ -102,7 +134,7 @@ def test_rollback_restores_previous_policy(tmp_path):
     adaptive_policy.activate_policy(
         path,
         proposal["proposal_id"],
-        {"passed": True, "comparison_id": "test-002"},
+        make_validation_artifacts(tmp_path, "test-002"),
     )
 
     rolled_back = adaptive_policy.rollback_policy(
@@ -206,6 +238,11 @@ def test_hard_limits_match_gat_risk_configuration():
         "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
         "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
         "max_open_positions": settings.MAX_OPEN_POSITIONS,
+        "max_top_holder_pct": 20.0,
+        "max_top10_holders_pct": 50.0,
+        "critical_top10_pct": 70.0,
+        "min_lp_locked_pct": 90.0,
+        "min_meaningful_pool_usd": 5000.0,
     }
 
 
@@ -215,4 +252,122 @@ def test_adaptive_policy_cannot_increase_baseline_risk_caps(tmp_path):
             tmp_path / "strategy_policy.json",
             {"risk_per_trade_pct": 1.01},
             "Propuesta fuera del límite de GAT",
+        )
+
+
+@pytest.mark.parametrize("key,value", [
+    ("max_top_holder_pct", 20.01),
+    ("max_top_holder_pct", 4.99),
+    ("max_top10_holders_pct", 50.01),
+    ("max_top10_holders_pct", 29.99),
+    ("critical_top10_pct", 70.01),
+    ("critical_top10_pct", 59.99),
+    ("min_lp_locked_pct", 49.99),
+    ("min_lp_locked_pct", 90.01),
+    ("min_meaningful_pool_usd", 499.99),
+    ("min_meaningful_pool_usd", 5000.01),
+])
+def test_filter_policy_rejects_values_outside_bounded_ranges(key, value):
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy[key] = value
+    with pytest.raises(ValueError):
+        risk_guard.validate_policy(policy)
+
+
+def test_filter_policy_critical_threshold_cannot_drop_below_minimum():
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy["max_top10_holders_pct"] = 50.0
+    policy["critical_top10_pct"] = 59.99
+    with pytest.raises(ValueError, match="FILTER no puede relajar"):
+        risk_guard.validate_policy(policy)
+
+
+def test_filter_policy_can_tune_thresholds_inside_hard_envelope(tmp_path):
+    path = tmp_path / "filter-policy.json"
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {
+            "max_top_holder_pct": 18.0,
+            "max_top10_holders_pct": 45.0,
+            "critical_top10_pct": 65.0,
+            "min_lp_locked_pct": 55.0,
+            "min_meaningful_pool_usd": 1500.0,
+        },
+        "Ajuste respaldado por evidencia para régimen de mercado.",
+    )
+    document = adaptive_policy.load_policy(path)
+    assert proposal["policy"]["max_top_holder_pct"] == 18.0
+    assert document["active_policy"] == adaptive_policy.BASELINE_POLICY
+    assert document["pending"]["proposal_id"] == proposal["proposal_id"]
+
+
+def test_activation_rejects_missing_or_tampered_validation_artifacts(tmp_path):
+    path = tmp_path / "strategy_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        path,
+        {"risk_per_trade_pct": 0.75},
+        "Propuesta para prueba de integridad.",
+    )
+    validation = make_validation_artifacts(tmp_path, "tamper-001")
+
+    with pytest.raises(ValueError, match="Faltan artefactos"):
+        adaptive_policy.activate_policy(
+            path,
+            proposal["proposal_id"],
+            {"passed": True, "comparison_id": "tamper-001"},
+        )
+
+    (tmp_path / validation["artifacts"][0]["file"]).write_text(
+        '{"gate":"BACKTEST","comparison_id":"tamper-001","passed":true}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="hash"):
+        adaptive_policy.activate_policy(
+            path, proposal["proposal_id"], validation
+        )
+
+
+def test_legacy_four_parameter_policy_expands_with_safe_filter_baseline():
+    document = adaptive_policy.default_document()
+    legacy = {
+        "risk_per_trade_pct": 1.0,
+        "daily_loss_limit_pct": 3.0,
+        "max_total_exposure_pct": 20.0,
+        "max_open_positions": 3,
+    }
+    document["active_policy"] = dict(legacy)
+    document["history"][0]["policy"] = dict(legacy)
+
+    migrated = adaptive_policy._validate_document(document)
+
+    assert migrated["active_policy"] == adaptive_policy.BASELINE_POLICY
+    assert migrated["history"][0]["policy"] == adaptive_policy.BASELINE_POLICY
+
+
+@pytest.mark.parametrize("key", [
+    "risk_per_trade_pct",
+    "daily_loss_limit_pct",
+    "max_total_exposure_pct",
+    "max_open_positions",
+])
+def test_risk_policy_rejects_zero_limits(key):
+    policy = dict(adaptive_policy.BASELINE_POLICY)
+    policy[key] = 0
+    with pytest.raises(ValueError):
+        risk_guard.validate_policy(policy)
+
+
+@pytest.mark.parametrize("changes", [
+    {"max_top_holder_pct": 20.01},
+    {"max_top10_holders_pct": 50.01},
+    {"critical_top10_pct": 70.01},
+    {"min_lp_locked_pct": 49.99},
+    {"min_meaningful_pool_usd": 999.99},
+])
+def test_adaptive_policy_cannot_weaken_filter_baseline(tmp_path, changes):
+    with pytest.raises(ValueError):
+        adaptive_policy.propose_policy(
+            tmp_path / "strategy_policy.json",
+            changes,
+            "Intento de relajar el baseline anti-rug",
         )

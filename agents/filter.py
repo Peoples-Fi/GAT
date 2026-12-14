@@ -8078,6 +8078,53 @@ def main():
     with OUTPUT_FILE.open("w", encoding="utf-8") as file:
         json.dump([], file)
 
+    # Load one validated policy snapshot per FILTER cycle. Invalid policy state
+    # blocks the cycle; FILTER never falls back to weaker static thresholds.
+    try:
+        from agents import adaptive_policy
+
+        policy_document = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )
+        active_policy = policy_document["active_policy"]
+        active_policy_version = policy_document["active_version"]
+        filter_policy_snapshot = {
+            key: active_policy[key]
+            for key in (
+                "max_top_holder_pct",
+                "max_top10_holders_pct",
+                "critical_top10_pct",
+                "min_lp_locked_pct",
+                "min_meaningful_pool_usd",
+            )
+        }
+        global MAX_TOP_HOLDER_PCT
+        global MAX_TOP10_HOLDERS_PCT
+        global CRITICAL_TOP10_PCT
+        global MIN_LP_LOCKED_PCT
+        global MIN_MEANINGFUL_POOL_USD
+
+        MAX_TOP_HOLDER_PCT = active_policy["max_top_holder_pct"]
+        MAX_TOP10_HOLDERS_PCT = active_policy["max_top10_holders_pct"]
+        CRITICAL_TOP10_PCT = active_policy["critical_top10_pct"]
+        MIN_LP_LOCKED_PCT = active_policy["min_lp_locked_pct"]
+        MIN_MEANINGFUL_POOL_USD = active_policy["min_meaningful_pool_usd"]
+        print(
+            "[FILTER POLICY] "
+            f"version={active_policy_version}; "
+            f"top1={MAX_TOP_HOLDER_PCT:g}%; "
+            f"top10={MAX_TOP10_HOLDERS_PCT:g}%; "
+            f"critical={CRITICAL_TOP10_PCT:g}%; "
+            f"lp_locked={MIN_LP_LOCKED_PCT:g}%; "
+            f"pool_usd={MIN_MEANINGFUL_POOL_USD:g}"
+        )
+    except Exception as exc:
+        print(
+            "[FILTER POLICY ERROR] Active policy unavailable; "
+            f"cycle blocked ({type(exc).__name__})."
+        )
+        return
+
     if not INPUT_FILE.exists():
 
         print("\nCandidates file not found.")
@@ -8180,6 +8227,8 @@ def main():
             result,
             candidate,
         )
+        result["filter_policy_version"] = active_policy_version
+        result["filter_policy_snapshot"] = dict(filter_policy_snapshot)
         results.append(result)
 
         print(f"Status: {result['status']}")

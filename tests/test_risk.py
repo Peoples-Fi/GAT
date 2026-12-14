@@ -1,4 +1,25 @@
+import hashlib
+import json
+
+import pytest
+
 from agents import risk
+
+
+def _policy_validation_artifacts(tmp_path, comparison_id):
+    artifacts = []
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        raw = json.dumps({
+            "gate": gate, "comparison_id": comparison_id, "passed": True,
+        }, sort_keys=True).encode("utf-8")
+        (tmp_path / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {"passed": True, "comparison_id": comparison_id, "artifacts": artifacts}
 
 
 def make_candidate(**overrides):
@@ -155,7 +176,6 @@ def test_main_removes_stale_output_when_input_loading_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(risk, "load_analyst_results", fail_loading)
 
-    import pytest
     with pytest.raises(FileNotFoundError):
         risk.main()
 
@@ -268,3 +288,44 @@ def test_conditional_flag_without_allowlisted_assessment_is_blocked():
 
     assert result["risk_status"] == "BLOCKED"
     assert result["simulation_allowed"] is False
+
+
+def test_risk_uses_active_adaptive_policy_for_simulation_budget(tmp_path, monkeypatch):
+    from agents import adaptive_policy
+
+    policy_path = tmp_path / "adaptive_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        policy_path,
+        {"risk_per_trade_pct": 0.5},
+        "Lower risk during a volatile regime.",
+    )
+    adaptive_policy.activate_policy(
+        policy_path,
+        proposal["proposal_id"],
+        _policy_validation_artifacts(tmp_path, "risk-test-001"),
+    )
+    monkeypatch.setattr(
+        risk.settings, "ADAPTIVE_POLICY_FILE", policy_path
+    )
+
+    result = risk.evaluate_candidate(make_candidate())
+
+    assert result["simulation_allowed"] is True
+    assert result["effective_risk_per_trade_pct"] == 0.5
+    assert result["risk_budget_usd"] == 0.2
+    assert result["active_policy_version"] == 1
+
+
+def test_risk_blocks_when_adaptive_policy_is_corrupt(tmp_path, monkeypatch):
+    policy_path = tmp_path / "adaptive_policy.json"
+    policy_path.write_text("{invalid", encoding="utf-8")
+    monkeypatch.setattr(
+        risk.settings, "ADAPTIVE_POLICY_FILE", policy_path
+    )
+
+    result = risk.evaluate_candidate(make_candidate())
+
+    assert result["risk_status"] == "BLOCKED"
+    assert result["simulation_allowed"] is False
+    assert "Active adaptive policy is unavailable or invalid" in result["reasons"]
+    assert result["effective_risk_per_trade_pct"] == 0.0

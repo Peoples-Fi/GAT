@@ -1,6 +1,7 @@
 """Versioned adaptive strategy policy; never executes trades."""
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -19,6 +20,11 @@ BASELINE_POLICY = {
     "daily_loss_limit_pct": settings.MAX_DAILY_LOSS_PCT,
     "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
     "max_open_positions": settings.MAX_OPEN_POSITIONS,
+    "max_top_holder_pct": settings.MAX_TOP_HOLDER_PCT,
+    "max_top10_holders_pct": settings.MAX_TOP10_HOLDERS_PCT,
+    "critical_top10_pct": settings.CRITICAL_TOP10_PCT,
+    "min_lp_locked_pct": settings.MIN_LP_LOCKED_PCT,
+    "min_meaningful_pool_usd": settings.MIN_MEANINGFUL_POOL_USD,
 }
 
 
@@ -53,6 +59,35 @@ def _validate_document(document):
     }
     if set(document) != required:
         raise ValueError("Estructura del documento de política inválida.")
+
+    # Backward-compatible expansion of v1 documents created before FILTER
+    # thresholds joined the policy. Only the exact legacy four-key shape is
+    # migrated; partial or unknown policy shapes remain invalid.
+    legacy_keys = {
+        "risk_per_trade_pct", "daily_loss_limit_pct",
+        "max_total_exposure_pct", "max_open_positions",
+    }
+    filter_defaults = {
+        key: BASELINE_POLICY[key]
+        for key in (
+            "max_top_holder_pct", "max_top10_holders_pct",
+            "critical_top10_pct", "min_lp_locked_pct",
+            "min_meaningful_pool_usd",
+        )
+    }
+
+    def expand_legacy(policy):
+        if isinstance(policy, dict) and set(policy) == legacy_keys:
+            policy.update(copy.deepcopy(filter_defaults))
+        return policy
+
+    expand_legacy(document.get("active_policy"))
+    for record in document.get("history", []):
+        if isinstance(record, dict):
+            expand_legacy(record.get("policy"))
+    pending_record = document.get("pending")
+    if isinstance(pending_record, dict):
+        expand_legacy(pending_record.get("policy"))
 
     schema = document["schema_version"]
     if isinstance(schema, bool) or schema != SCHEMA_VERSION:
@@ -231,6 +266,60 @@ def activate_policy(path, proposal_id, validation):
     if not isinstance(comparison_id, str) or not comparison_id.strip():
         raise ValueError("Falta identificador de comparación.")
 
+    # Activation requires three independently generated, hash-verified
+    # validation artifacts. A model assertion or bare passed=True is not proof.
+    required_gates = {"BACKTEST", "SHADOW", "PAPER_COMPARISON"}
+    artifacts = validation.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("Faltan artefactos verificables de validación.")
+
+    verified_gates = set()
+    root = Path(path).resolve().parent
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            raise ValueError("Referencia de artefacto inválida.")
+        gate = artifact.get("gate")
+        filename = artifact.get("file")
+        expected_hash = artifact.get("sha256")
+        if gate not in required_gates or gate in verified_gates:
+            raise ValueError("Gate de validación ausente, duplicado o no permitido.")
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or Path(filename).name != filename
+        ):
+            raise ValueError("Nombre de artefacto inválido.")
+        if (
+            not isinstance(expected_hash, str)
+            or len(expected_hash) != 64
+            or any(char not in "0123456789abcdef" for char in expected_hash)
+        ):
+            raise ValueError("SHA-256 de artefacto inválido.")
+
+        artifact_path = root / filename
+        if artifact_path.is_symlink() or not artifact_path.is_file():
+            raise ValueError("Artefacto de validación inexistente o no seguro.")
+        if artifact_path.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError("Artefacto de validación supera 5 MiB.")
+        raw = artifact_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise ValueError("El hash del artefacto de validación no coincide.")
+        try:
+            report = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("Artefacto de validación no es JSON válido.") from None
+        if (
+            not isinstance(report, dict)
+            or report.get("gate") != gate
+            or report.get("comparison_id") != comparison_id.strip()
+            or report.get("passed") is not True
+        ):
+            raise ValueError("El contenido del artefacto no acredita el gate.")
+        verified_gates.add(gate)
+
+    if verified_gates != required_gates:
+        raise ValueError("Se requieren BACKTEST, SHADOW y PAPER_COMPARISON verificados.")
+
     new_version = document["active_version"] + 1
     document["active_version"] = new_version
     document["active_policy"] = dict(pending["policy"])
@@ -241,6 +330,7 @@ def activate_policy(path, proposal_id, validation):
         "reason": pending["reason"],
         "created_at": _now(),
         "comparison_id": comparison_id.strip(),
+        "validation_artifacts": copy.deepcopy(artifacts),
         "action": "activate",
     })
     document["pending"] = None

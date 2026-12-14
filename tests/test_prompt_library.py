@@ -6,7 +6,7 @@ from agents.llm import prompt_library
 def test_all_registered_grokbots_prompts_are_available_and_nonempty():
     names = prompt_library.available_prompts()
 
-    assert len(names) == 10
+    assert len(names) == 13
     assert len(set(names)) == len(names)
 
     for name in names:
