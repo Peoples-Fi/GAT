@@ -97,6 +97,54 @@ def _wilson_interval(successes, total, z=1.959963984540054):
     return max(0.0, center - margin), min(1.0, center + margin)
 
 
+def _pessimistic_net_return_pct(entry, exit_):
+    """Fixed-size 24h return with two-sided fees and liquidity-sensitive costs."""
+    entry_price = entry.get("price_usd")
+    exit_price = exit_.get("price_usd")
+    entry_liquidity = entry.get("liquidity_usd")
+    exit_liquidity = exit_.get("liquidity_usd")
+    values = (entry_price, exit_price, entry_liquidity, exit_liquidity)
+    if any(
+        value is None or not math.isfinite(value) or value <= 0
+        for value in values
+    ):
+        return None, None
+
+    notional = float(settings.BI_REFERENCE_NOTIONAL_USD)
+    fee = float(settings.PAPER_COMMISSION_RATE)
+    base_slippage = float(settings.PAPER_SLIPPAGE_BPS)
+    impact_cap = float(settings.PAPER_LIQUIDITY_IMPACT_BPS)
+    extra = float(settings.PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS)
+    max_slippage = float(settings.PAPER_PESSIMISTIC_MAX_SLIPPAGE_BPS)
+
+    def slippage(liquidity, pessimistic):
+        impact = min(
+            impact_cap,
+            impact_cap * notional / liquidity,
+        )
+        value = base_slippage + impact
+        if pessimistic:
+            value = min(value + extra, max_slippage)
+        return min(value, 9999.0) / 10000.0
+
+    entry_nominal_slip = slippage(entry_liquidity, False)
+    exit_nominal_slip = slippage(exit_liquidity, False)
+    entry_pess_slip = slippage(entry_liquidity, True)
+    exit_pess_slip = slippage(exit_liquidity, True)
+
+    def compute(entry_slip, exit_slip):
+        buy_fill = entry_price * (1.0 + entry_slip)
+        quantity = notional / buy_fill
+        initial_cost = notional * (1.0 + fee)
+        exit_value = quantity * exit_price * (1.0 - exit_slip) * (1.0 - fee)
+        return (exit_value / initial_cost - 1.0) * 100.0
+
+    return (
+        compute(entry_nominal_slip, exit_nominal_slip),
+        compute(entry_pess_slip, exit_pess_slip),
+    )
+
+
 def _label_mint(
     mint,
     observations,
@@ -118,6 +166,25 @@ def _label_mint(
     base_liquidity = baseline["liquidity_usd"]
     reasons = []
     rug_event = None
+    times = [row["observed_at"] for row in window]
+    gaps = [
+        (right - left).total_seconds()
+        for left, right in zip(times, times[1:])
+    ]
+    horizon_end_gap = max(
+        0.0, (cutoff - window[-1]["observed_at"]).total_seconds()
+    )
+    temporal_coverage_reached = (
+        observations[-1]["observed_at"]
+        >= cutoff - timedelta(seconds=max_gap_seconds)
+    )
+    horizon_coverage_ok = (
+        temporal_coverage_reached
+        and len(window) >= 4
+        and bool(gaps)
+        and max(gaps) <= max_gap_seconds
+        and horizon_end_gap <= max_gap_seconds
+    )
 
     for row in window[1:]:
         price_rug = (
@@ -150,28 +217,10 @@ def _label_mint(
         label = None
         event_at = None
     else:
-        times = [row["observed_at"] for row in window]
-        gaps = [
-            (right - left).total_seconds()
-            for left, right in zip(times, times[1:])
-        ]
-        horizon_end_gap = max(
-            0.0, (cutoff - window[-1]["observed_at"]).total_seconds()
-        )
-        temporal_coverage_reached = (
-            observations[-1]["observed_at"] >= cutoff - timedelta(
-                seconds=max_gap_seconds
-            )
-        )
         if not temporal_coverage_reached:
             label_status = "PENDING_24H_WINDOW"
             label = None
-        elif (
-            len(window) >= 4
-            and bool(gaps)
-            and max(gaps) <= max_gap_seconds
-            and horizon_end_gap <= max_gap_seconds
-        ):
+        elif horizon_coverage_ok:
             label_status = "LABELED"
             label = "NOT_RUG_BY_24H"
         else:
@@ -180,6 +229,16 @@ def _label_mint(
         event_at = None
 
     end_sample = window[-1]
+    net_return_pct = None
+    pessimistic_net_return_pct = None
+    return_observed_at = None
+    if label_status == "LABELED" and horizon_coverage_ok:
+        net_return_pct, pessimistic_net_return_pct = (
+            _pessimistic_net_return_pct(baseline, end_sample)
+        )
+        if net_return_pct is not None:
+            return_observed_at = end_sample["observed_at"].isoformat()
+
     return {
         "schema_version": 1,
         "mint": mint,
@@ -195,7 +254,26 @@ def _label_mint(
             "observed_at": baseline["observed_at"].isoformat(),
             "price_usd": base_price,
             "liquidity_usd": base_liquidity,
+            "market_cap_usd": baseline.get("market_cap_usd"),
+            "volume_1h_usd": baseline.get("volume_1h_usd"),
+            "age_hours": baseline.get("age_hours"),
+            "buys_1h": baseline.get("buys_1h"),
+            "sells_1h": baseline.get("sells_1h"),
             "source": baseline["source"],
+        },
+        "net_return_pct": net_return_pct,
+        "pessimistic_net_return_pct": pessimistic_net_return_pct,
+        "return_observed_at": return_observed_at,
+        "return_horizon_hours": (
+            float(horizon_hours) if return_observed_at else None
+        ),
+        "return_cost_assumptions": {
+            "reference_notional_usd": settings.BI_REFERENCE_NOTIONAL_USD,
+            "commission_rate_per_side": settings.PAPER_COMMISSION_RATE,
+            "base_slippage_bps_per_side": settings.PAPER_SLIPPAGE_BPS,
+            "liquidity_impact_cap_bps": settings.PAPER_LIQUIDITY_IMPACT_BPS,
+            "pessimistic_extra_slippage_bps_per_side": settings.PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS,
+            "return_requires_full_horizon_coverage": True,
         },
         "last_observation_in_window": {
             "observed_at": end_sample["observed_at"].isoformat(),
@@ -271,6 +349,11 @@ def build_report(
             "price_usd": price,
             "liquidity_usd": liquidity,
             "source": str(raw.get("source") or "UNKNOWN"),
+            "market_cap_usd": _number(raw.get("market_cap_usd")),
+            "volume_1h_usd": _number(raw.get("volume_1h_usd")),
+            "age_hours": _number(raw.get("age_hours")),
+            "buys_1h": _number(raw.get("buys_1h")),
+            "sells_1h": _number(raw.get("sells_1h")),
         })
 
     sources = _source_map(scout_events)
