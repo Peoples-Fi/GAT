@@ -114,6 +114,24 @@ def test_stale_historical_valuation_is_excluded_and_counted():
     assert wallet["classification"] == "INSUFFICIENT_SAMPLE"
 
 
+def test_event_outside_declared_provider_coverage_invalidates_coverage():
+    opened = START - timedelta(days=1)
+    events = [
+        event("buy-1", "BUY", opened, 1, 10, 0),
+        event("sell-1", "SELL", opened + timedelta(hours=1), 1, 15, 0),
+    ]
+
+    wallet = report(
+        events,
+        min_closed_trades=1,
+        coverage=coverage(start=START, days=30),
+    )["wallets"][0]
+
+    assert wallet["coverage"]["status"] == "UNKNOWN_OR_PARTIAL"
+    assert wallet["classification"] == "INSUFFICIENT_SAMPLE"
+    assert wallet["eligible_for_smart_money"] is False
+
+
 def test_missing_fee_evidence_is_not_silently_assumed_zero():
     buy = event("buy-1", "BUY", START, 1, 10, 0)
     buy.pop("fee_source")
