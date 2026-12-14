@@ -818,6 +818,7 @@ def append_market_observation(metrics):
         "liquidity_usd": finite_number(metrics.get("liquidity")),
         "market_cap_usd": finite_number(metrics.get("market_cap")),
         "volume_1h_usd": finite_number(metrics.get("volume_1h")),
+        "age_hours": finite_number(metrics.get("age_hours")),
         "price_change_1h_pct": finite_number(
             metrics.get("price_change_1h")
         ),
