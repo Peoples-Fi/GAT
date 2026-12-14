@@ -102,6 +102,9 @@ def evaluate_candidate(candidate):
     if grok_status != "COMPLETED" or grok_decision != "APPROVE":
         reasons.append("GROK DIRECTOR approval for this cycle is required")
 
+    if candidate.get("grok_required_checks"):
+        reasons.append("GROK DIRECTOR requires additional security checks")
+
     if grok_security in {"CRITICAL", "INSUFFICIENT_DATA"}:
         reasons.append("GROK DIRECTOR security assessment blocks eligibility")
     elif grok_security == "ELEVATED" and not conditional_security:
