@@ -250,6 +250,16 @@ MAX_METEORA_POSITIONS_TO_PROCESS = 5000
 
 
 # ============================================================
+# OPPORTUNITY RANKING
+# ============================================================
+
+# Fuente única para ANALYST/RANKER/RISK.
+MIN_OPPORTUNITY_SCORE = _bounded_float_env(
+    "GAT_MIN_OPPORTUNITY_SCORE", 60.0, 0.0, 100.0
+)
+
+
+# ============================================================
 # RISK
 # ============================================================
 
@@ -268,6 +278,24 @@ MAX_OPEN_POSITIONS = 3
 PAPER_TRADING_ENABLED = _bool_env(
     "GAT_PAPER_TRADING_ENABLED",
     False,
+)
+
+# Gestión de salidas PAPER independiente de Grok y con pérdidas conservadoras.
+PAPER_INVALID_QUOTE_WRITE_OFF_CYCLES = min(
+    1000,
+    _positive_int_env("GAT_PAPER_INVALID_QUOTE_WRITE_OFF_CYCLES", 3),
+)
+PAPER_LIQUIDITY_COLLAPSE_RATIO = _bounded_float_env(
+    "GAT_PAPER_LIQUIDITY_COLLAPSE_RATIO", 0.10, 0.0, 0.50
+)
+PAPER_LIQUIDITY_IMPACT_BPS = _bounded_float_env(
+    "GAT_PAPER_LIQUIDITY_IMPACT_BPS", 2500.0, 0.0, 10000.0
+)
+PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS = _bounded_float_env(
+    "GAT_PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS", 300.0, 0.0, 5000.0
+)
+PAPER_PESSIMISTIC_MAX_SLIPPAGE_BPS = _bounded_float_env(
+    "GAT_PAPER_PESSIMISTIC_MAX_SLIPPAGE_BPS", 5000.0, 100.0, 10000.0
 )
 
 PAPER_INITIAL_CAPITAL = _positive_float_env(
@@ -404,7 +432,7 @@ GAT_GROK_SCOUT_SOURCE = os.getenv(
 # bloquearán candidatos mientras no exista una decisión válida de Grok.
 GAT_GROK_DIRECTOR_ENABLED = _bool_env(
     "GAT_GROK_DIRECTOR_ENABLED",
-    True,
+    False,
 )
 GAT_GROK_DIRECTOR_BATCH_SIZE = min(
     10,
