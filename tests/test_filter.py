@@ -1,4 +1,7 @@
 
+import hashlib
+import json
+
 import pytest
 
 from agents import filter as filter_agent
@@ -358,6 +361,122 @@ def test_decode_spl_token_account_rejects_non_bytes():
 
     with pytest.raises(ValueError, match="must be bytes"):
         filter_agent.decode_spl_token_account("invalid")
+
+
+def make_spl_mint_data(
+    mint_authority=None,
+    freeze_authority=None,
+    supply=1000,
+    decimals=6,
+    initialized=1,
+):
+    data = bytearray(82)
+
+    if mint_authority is not None:
+        data[0:4] = (1).to_bytes(4, "little")
+        data[4:36] = mint_authority
+
+    data[36:44] = supply.to_bytes(8, "little")
+    data[44] = decimals
+    data[45] = initialized
+
+    if freeze_authority is not None:
+        data[46:50] = (1).to_bytes(4, "little")
+        data[50:82] = freeze_authority
+
+    return bytes(data)
+
+
+def test_decode_mint_authorities_with_revoked_authorities():
+    result = filter_agent.decode_mint_authorities(
+        make_spl_mint_data()
+    )
+
+    assert result["mint_authority"] is None
+    assert result["freeze_authority"] is None
+    assert result["mint_authority_active"] is False
+    assert result["freeze_authority_active"] is False
+    assert result["supply"] == 1000
+    assert result["decimals"] == 6
+    assert result["initialized"] is True
+
+
+def test_decode_mint_authorities_with_active_authorities():
+    mint_authority = bytes([1]) * 32
+    freeze_authority = bytes([2]) * 32
+
+    result = filter_agent.decode_mint_authorities(
+        make_spl_mint_data(
+            mint_authority=mint_authority,
+            freeze_authority=freeze_authority,
+        )
+    )
+
+    assert result["mint_authority"] == filter_agent.base58_encode(
+        mint_authority
+    )
+    assert result["freeze_authority"] == filter_agent.base58_encode(
+        freeze_authority
+    )
+    assert result["mint_authority_active"] is True
+    assert result["freeze_authority_active"] is True
+
+
+@pytest.mark.parametrize(
+    ("mint_authority", "freeze_authority", "expected_mint", "expected_freeze"),
+    [
+        (bytes([1]) * 32, None, True, False),
+        (None, bytes([2]) * 32, False, True),
+    ],
+)
+def test_decode_mint_authorities_detects_each_authority_independently(
+    mint_authority,
+    freeze_authority,
+    expected_mint,
+    expected_freeze,
+):
+    result = filter_agent.decode_mint_authorities(
+        make_spl_mint_data(
+            mint_authority=mint_authority,
+            freeze_authority=freeze_authority,
+        )
+    )
+
+    assert result["mint_authority_active"] is expected_mint
+    assert result["freeze_authority_active"] is expected_freeze
+
+
+def test_decode_mint_authorities_rejects_invalid_mint_option():
+    data = bytearray(make_spl_mint_data())
+    data[0:4] = (2).to_bytes(4, "little")
+
+    with pytest.raises(ValueError, match="mint authority COption"):
+        filter_agent.decode_mint_authorities(bytes(data))
+
+
+def test_decode_mint_authorities_rejects_invalid_freeze_option():
+    data = bytearray(make_spl_mint_data())
+    data[46:50] = (2).to_bytes(4, "little")
+
+    with pytest.raises(ValueError, match="freeze authority COption"):
+        filter_agent.decode_mint_authorities(bytes(data))
+
+
+def test_decode_mint_authorities_rejects_uninitialized_mint():
+    data = make_spl_mint_data(initialized=0)
+
+    with pytest.raises(ValueError, match="not initialized"):
+        filter_agent.decode_mint_authorities(data)
+
+
+def test_decode_mint_authorities_rejects_incomplete_data():
+    with pytest.raises(ValueError, match="incomplete"):
+        filter_agent.decode_mint_authorities(bytes(81))
+
+
+def test_decode_mint_authorities_rejects_non_bytes():
+    with pytest.raises(ValueError, match="must be bytes"):
+        filter_agent.decode_mint_authorities("invalid")
 
 
 @pytest.mark.parametrize(
@@ -979,6 +1098,9 @@ def test_valid_transfer(monkeypatch):
 
 
 def test_wallet_history_aggregates_transfers(monkeypatch):
+    monkeypatch.setattr(filter_agent, "analyze_wallet_transaction_balance_changes", lambda *args, **kwargs: {"available": True, "complete": True, "token_deltas": []})
+    monkeypatch.setattr(filter_agent, "analyze_wallet_native_balance_changes", lambda *args, **kwargs: {"available": True, "complete": True, "native_balance_delta_lamports": 0, "delta_excluding_network_fee_lamports": 0, "fee_lamports": 0, "fee_payer": False})
+    monkeypatch.setattr(filter_agent, "extract_protocol_instruction_activity", lambda *args, **kwargs: {"available": True, "complete": True, "protocol_instructions": [], "protocol_instruction_count": 0, "swap_instruction_count": 0, "malformed_instruction_records": 0})
     monkeypatch.setattr(
         filter_agent,
         "get_transaction_signature_history",
@@ -1042,6 +1164,9 @@ def test_wallet_history_aggregates_transfers(monkeypatch):
     assert result["analysis_complete"] is True
     assert result["transfers"][0]["signature"] == "SIG_001"
     assert result["transfers"][1]["signature"] == "SIG_002"
+    monkeypatch.setattr(filter_agent, "analyze_wallet_transaction_balance_changes", lambda *args, **kwargs: {"available": True, "complete": True, "token_deltas": []})
+    monkeypatch.setattr(filter_agent, "analyze_wallet_native_balance_changes", lambda *args, **kwargs: {"available": True, "complete": True, "native_balance_delta_lamports": 0, "delta_excluding_network_fee_lamports": 0, "fee_lamports": 0, "fee_payer": False})
+    monkeypatch.setattr(filter_agent, "extract_protocol_instruction_activity", lambda *args, **kwargs: {"available": True, "complete": True, "protocol_instructions": [], "protocol_instruction_count": 0, "swap_instruction_count": 0, "malformed_instruction_records": 0})
 
 
 def test_wallet_history_detects_incomplete_instruction_analysis(monkeypatch):
@@ -1196,6 +1321,124 @@ def test_signature_history_handles_malformed_records(monkeypatch):
     assert result["signatures"][0]["signature"] == "SIG_VALID"
     assert result["malformed_records"] == 2
     assert result["complete"] is True
+
+def test_signature_history_preserves_cursor_at_signature_limit(monkeypatch):
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_signatures",
+        lambda *args, **kwargs: {
+            "available": True,
+            "signatures": [
+                {"signature": "SIG_001"},
+                {"signature": "SIG_002"},
+            ],
+            "malformed_records": 0,
+            "has_more": True,
+            "next_before": "SIG_002",
+            "error": None,
+        },
+    )
+
+    result = filter_agent.get_transaction_signature_history(
+        "TEST_WALLET",
+        max_signatures=2,
+        page_size=2,
+        max_pages=3,
+    )
+
+    assert result["available"] is True
+    assert result["signatures_received"] == 2
+    assert result["complete"] is False
+    assert result["has_more"] is True
+    assert result["next_before"] == "SIG_002"
+
+
+def test_signature_history_preserves_last_page_cursor(monkeypatch):
+    calls = []
+
+    def mock_page(address, limit=20, before=None):
+        calls.append({
+            "limit": limit,
+            "before": before,
+        })
+
+        if before is None:
+            return {
+                "available": True,
+                "signatures": [
+                    {"signature": "SIG_001"},
+                    {"signature": "SIG_002"},
+                ],
+                "malformed_records": 0,
+                "has_more": True,
+                "next_before": "SIG_002",
+                "error": None,
+            }
+
+        return {
+            "available": True,
+            "signatures": [
+                {"signature": "SIG_003"},
+            ],
+            "malformed_records": 0,
+            "has_more": True,
+            "next_before": "SIG_003",
+            "error": None,
+        }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_signatures",
+        mock_page,
+    )
+
+    result = filter_agent.get_transaction_signature_history(
+        "TEST_WALLET",
+        max_signatures=3,
+        page_size=2,
+        max_pages=3,
+    )
+
+    assert result["signatures_received"] == 3
+    assert result["complete"] is False
+    assert result["has_more"] is True
+    assert result["next_before"] == "SIG_003"
+
+    assert calls == [
+        {"limit": 2, "before": None},
+        {"limit": 1, "before": "SIG_002"},
+    ]
+
+
+def test_signature_history_marks_exact_end_as_complete(monkeypatch):
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_signatures",
+        lambda *args, **kwargs: {
+            "available": True,
+            "signatures": [
+                {"signature": "SIG_001"},
+                {"signature": "SIG_002"},
+            ],
+            "malformed_records": 0,
+            "has_more": False,
+            "next_before": None,
+            "error": None,
+        },
+    )
+
+    result = filter_agent.get_transaction_signature_history(
+        "TEST_WALLET",
+        max_signatures=2,
+        page_size=2,
+        max_pages=1,
+    )
+
+    assert result["signatures_received"] == 2
+    assert result["complete"] is True
+    assert result["has_more"] is False
+    assert result["next_before"] is None
+
 
 def test_top_authority_histories_analyzes_only_three(monkeypatch):
     calls = []
@@ -2064,13 +2307,65 @@ def test_decode_meteora_position_v2_does_not_interpret_lock_byte(
     assert result["lock_verified"] is False
 
 
-def make_pumpswap_lp_account_data(supply, decimals=6):
+def make_pumpswap_lp_account_data(
+    supply,
+    decimals=6,
+    mint_authority=None,
+    freeze_authority=None,
+):
     data = bytearray(82)
 
     data[36:44] = supply.to_bytes(8, "little")
     data[44] = decimals
+    data[45] = 1
+
+    if mint_authority is not None:
+        data[0:4] = (1).to_bytes(4, "little")
+        data[4:36] = mint_authority
+
+    if freeze_authority is not None:
+        data[46:50] = (1).to_bytes(4, "little")
+        data[50:82] = freeze_authority
 
     return bytes(data)
+
+def make_pumpswap_pool_identity():
+    program_id = filter_agent.Pubkey.from_string(
+        filter_agent.PUMPSWAP_PROGRAM
+    )
+    creator = filter_agent.Pubkey.from_bytes(bytes([11]) * 32)
+    base_mint = filter_agent.Pubkey.from_bytes(bytes([12]) * 32)
+    quote_mint = filter_agent.Pubkey.from_bytes(bytes([13]) * 32)
+    index = 0
+
+    pool_key, pool_bump = filter_agent.Pubkey.find_program_address(
+        [
+            b"pool",
+            index.to_bytes(2, "little"),
+            bytes(creator),
+            bytes(base_mint),
+            bytes(quote_mint),
+        ],
+        program_id,
+    )
+    lp_mint, _ = filter_agent.Pubkey.find_program_address(
+        [b"pool_lp_mint", bytes(pool_key)],
+        program_id,
+    )
+
+    pool = {
+        "pool_bump": pool_bump,
+        "index": index,
+        "creator": str(creator),
+        "base_mint": str(base_mint),
+        "quote_mint": str(quote_mint),
+        "lp_mint": str(lp_mint),
+        "pool_base_token_account": "BASE_VAULT",
+        "pool_quote_token_account": "QUOTE_VAULT",
+        "lp_supply": 1000,
+    }
+    return str(pool_key), str(lp_mint), pool
+
 
 @pytest.mark.parametrize(
     (
@@ -2153,28 +2448,21 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
     }
 
     lp_account = {
-        "owner": filter_agent.TOKEN_PROGRAM,
+        "owner": filter_agent.TOKEN_2022_PROGRAM,
         "data": "LP_ACCOUNT",
     }
 
-    pool = {
-        "base_mint": "TOKEN_MINT",
-        "quote_mint": "QUOTE_MINT",
-        "lp_mint": "LP_MINT",
-        "pool_base_token_account": "BASE_VAULT",
-        "pool_quote_token_account": "QUOTE_VAULT",
-        "lp_supply": 1000,
-    }
+    pool_address, lp_mint, pool = make_pumpswap_pool_identity()
 
     lp_raw = make_pumpswap_lp_account_data(
         current_supply
     )
 
     def mock_get_account_info(address):
-        if address == "POOL_ADDRESS":
+        if address == pool_address:
             return pool_account
 
-        if address == "LP_MINT":
+        if address == lp_mint:
             return lp_account
 
         return None
@@ -2234,9 +2522,9 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
     )
 
     result = filter_agent.verify_pumpswap_pool(
-        "TOKEN_MINT",
-        "POOL_ADDRESS",
-        "LP_MINT",
+        pool["base_mint"],
+        pool_address,
+        lp_mint,
     )
 
     assert result["available"] is True
@@ -2275,7 +2563,7 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
 
     else:
 
-        assert holder_calls == ["LP_MINT"]
+        assert holder_calls == [lp_mint]
 
     if expected_authority_available:
 
@@ -2294,6 +2582,148 @@ def test_verify_pumpswap_pool_classifies_lp_supply(
             "authority verification incomplete" in warning
             for warning in result["warnings"]
         )
+
+
+
+@pytest.mark.parametrize(
+    (
+        "mint_authority_kind",
+        "freeze_authority",
+        "expected_critical_count",
+        "expected_classification",
+    ),
+    [
+        ("revoked", None, 0, "REVOKED"),
+        ("pool", None, 0, "EXPECTED_PUMPSWAP_POOL_PDA"),
+        ("external", None, 1, "UNEXPECTED_ACTIVE_AUTHORITY"),
+        ("pool", bytes([2]) * 32, 1, "EXPECTED_PUMPSWAP_POOL_PDA"),
+        ("external", bytes([2]) * 32, 2, "UNEXPECTED_ACTIVE_AUTHORITY"),
+    ],
+)
+def test_verify_pumpswap_classifies_active_lp_mint_authorities(
+    monkeypatch,
+    mint_authority_kind,
+    freeze_authority,
+    expected_critical_count,
+    expected_classification,
+):
+    pool_address, lp_mint, pool = make_pumpswap_pool_identity()
+    pool_account = {
+        "owner": filter_agent.PUMPSWAP_PROGRAM,
+        "data": "POOL_ACCOUNT",
+    }
+    lp_account = {
+        "owner": filter_agent.TOKEN_2022_PROGRAM,
+        "data": "LP_ACCOUNT",
+    }
+
+    if mint_authority_kind == "pool":
+        mint_authority = bytes(filter_agent.Pubkey.from_string(pool_address))
+    elif mint_authority_kind == "external":
+        mint_authority = bytes([1]) * 32
+    else:
+        mint_authority = None
+
+    lp_raw = make_pumpswap_lp_account_data(
+        500,
+        mint_authority=mint_authority,
+        freeze_authority=freeze_authority,
+    )
+
+    def mock_get_account_info(address):
+        if address == pool_address:
+            return pool_account
+        if address == lp_mint:
+            return lp_account
+        return None
+
+    def mock_decode_account_data(account):
+        if account is pool_account:
+            return b"POOL_DATA"
+        if account is lp_account:
+            return lp_raw
+        raise ValueError("Unexpected account")
+
+    monkeypatch.setattr(filter_agent, "get_account_info", mock_get_account_info)
+    monkeypatch.setattr(filter_agent, "decode_account_data", mock_decode_account_data)
+    monkeypatch.setattr(filter_agent, "decode_pumpswap_pool", lambda data: pool)
+    monkeypatch.setattr(
+        filter_agent,
+        "verify_token_account",
+        lambda *args: {"verified": True},
+    )
+    monkeypatch.setattr(
+        filter_agent,
+        "get_token_supply",
+        lambda mint: {"amount": "500", "decimals": 6},
+    )
+    monkeypatch.setattr(filter_agent, "get_rpc_holder_data", lambda mint: None)
+
+    result = filter_agent.verify_pumpswap_pool(
+        pool["base_mint"],
+        pool_address,
+        lp_mint,
+    )
+
+    assert result["available"] is True
+    assert result["pool_pda_verified"] is True
+    assert result["lp_mint_pda_verified"] is True
+    assert result["mint_authority_active"] is (mint_authority_kind != "revoked")
+    assert result["freeze_authority_active"] is (freeze_authority is not None)
+    assert result["mint_authority_classification"] == expected_classification
+    assert result["mint_authority_matches_pool"] is (mint_authority_kind == "pool")
+    assert len(result["critical"]) == expected_critical_count
+
+    if mint_authority_kind == "external":
+        assert any(
+            "unexpected active mint authority" in finding
+            for finding in result["critical"]
+        )
+
+    if freeze_authority is not None:
+        assert any(
+            "active freeze authority" in finding
+            for finding in result["critical"]
+        )
+
+
+def test_pumpswap_pool_identity_rejects_invalid_pool_and_lp_pdas():
+    pool_address, lp_mint, pool = make_pumpswap_pool_identity()
+
+    verified = filter_agent._verify_pumpswap_pool_identity(
+        pool_address,
+        pool,
+    )
+    assert verified["pool_pda"] == pool_address
+    assert verified["lp_mint_pda"] == lp_mint
+
+    wrong_pool_bump = dict(pool)
+    wrong_pool_bump["pool_bump"] = (pool["pool_bump"] + 1) % 256
+    with pytest.raises(ValueError, match="pool bump"):
+        filter_agent._verify_pumpswap_pool_identity(
+            pool_address,
+            wrong_pool_bump,
+        )
+
+    wrong_lp_mint = dict(pool)
+    wrong_lp_mint["lp_mint"] = str(
+        filter_agent.Pubkey.from_bytes(bytes([99]) * 32)
+    )
+    with pytest.raises(ValueError, match="LP mint does not match"):
+        filter_agent._verify_pumpswap_pool_identity(
+            pool_address,
+            wrong_lp_mint,
+        )
+
+    wrong_pool_address = str(
+        filter_agent.Pubkey.from_bytes(bytes([98]) * 32)
+    )
+    with pytest.raises(ValueError, match="pool address does not match"):
+        filter_agent._verify_pumpswap_pool_identity(
+            wrong_pool_address,
+            pool,
+        )
+
 
 def test_verify_liquidity_markets_checks_low_liquidity_raydium_pool(
     monkeypatch,
@@ -2353,3 +2783,1577 @@ def test_verify_liquidity_markets_checks_low_liquidity_raydium_pool(
     assert market["structural_verification"]["lock_verified"] is False
 
     assert result["meaningful_markets_checked"] == 0
+
+
+def test_analyze_token_rejects_critical_lp_finding(monkeypatch):
+
+    report = {
+        "token": {},
+        "tokenMeta": {
+            "mutable": False,
+        },
+        "risks": [],
+        "insiderNetworks": [],
+        "mintAuthority": None,
+        "freezeAuthority": None,
+        "score_normalised": 1,
+        "markets": [],
+        "lockers": {},
+        "lockerOwners": {},
+        "tokenProgram": TOKEN_PROGRAM,
+        "creator": None,
+        "creatorTokens": [],
+    }
+
+    rpc_holders = {
+        "available": True,
+        "top1_account_pct": 1,
+        "authority_analysis_available": True,
+        "top1_authority_pct": 1,
+        "top20_authorities_pct": 2,
+        "authorities": [
+            {
+                "authority": "AUTHORITY_A",
+                "balance_pct": 2,
+                "token_accounts": 1,
+                "token_programs": [TOKEN_PROGRAM],
+            }
+        ],
+    }
+
+    authority_analysis = {
+        "available": True,
+        "authorities_analyzed": 1,
+        "authorities": [],
+        "analysis_complete": False,
+        "warnings": [
+            "History incomplete for AUTHORITY_A",
+        ],
+        "reason": None,
+    }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "get_rugcheck_report",
+        lambda mint: report,
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "calculate_holder_concentration",
+        lambda report: {
+            "available": True,
+            "top_holder_pct": 1,
+            "top10_pct": 2,
+        },
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "verify_liquidity_markets",
+        lambda mint, markets: {
+            "available": True,
+            "markets": [],
+            "warnings": [],
+            "critical": ["LP mint authority is still active"],
+        },
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_token_2022_extensions",
+        lambda report: {
+            "available": True,
+            "warnings": [],
+            "critical": [],
+        },
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "get_rpc_holder_data",
+        lambda mint: rpc_holders,
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_top_authority_histories",
+        lambda holders: authority_analysis,
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_creator_history",
+        lambda creator, tokens: {
+            "warnings": [],
+        },
+    )
+
+    result = filter_agent.analyze_token({
+        "mint": "TEST_MINT",
+        "symbol": "TEST",
+    })
+
+    assert result["status"] == "REJECTED"
+
+    assert (
+        result["checks"]["authority_transaction_analysis"]
+        == authority_analysis
+    )
+
+    assert any(
+        "Independent LP verification: LP mint authority is still active"
+        in reason
+        for reason in result["reasons"]
+    )
+
+
+def test_get_rpc_holder_data_stops_retry_when_refreshed_supply_fails(
+    monkeypatch,
+):
+    mint_bytes = bytes([1]) * 32
+    mint = filter_agent.base58_encode(mint_bytes)
+
+    raw_account = bytearray(165)
+    raw_account[0:32] = mint_bytes
+    raw_account[32:64] = bytes([2]) * 32
+    raw_account[64:72] = (99).to_bytes(8, "little")
+
+    calls = {
+        "getTokenSupply": 0,
+        "getTokenLargestAccounts": 0,
+        "getMultipleAccounts": 0,
+    }
+
+    def mock_rpc_call(method, params):
+
+        calls[method] = calls.get(method, 0) + 1
+
+        if method == "getTokenSupply":
+
+            if calls[method] == 1:
+                return {
+                    "value": {
+                        "amount": "1000",
+                        "decimals": 0,
+                    },
+                }
+
+            filter_agent._last_rpc_errors[
+                "getTokenSupply"
+            ] = "Simulated RPC failure"
+
+            return None
+
+        if method == "getTokenLargestAccounts":
+
+            return {
+                "value": [
+                    {
+                        "address": "ACCOUNT_1",
+                        "amount": "100",
+                    },
+                ],
+            }
+
+        if method == "getMultipleAccounts":
+
+            return {
+                "value": [
+                    {
+                        "owner": TOKEN_PROGRAM,
+                        "data": "ignored",
+                    },
+                ],
+            }
+
+        raise AssertionError(
+            f"Unexpected RPC method: {method}"
+        )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "_last_rpc_errors",
+        {},
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "rpc_call",
+        mock_rpc_call,
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "decode_account_data",
+        lambda account: bytes(raw_account),
+    )
+
+    result = filter_agent.get_rpc_holder_data(mint)
+
+    assert calls["getTokenSupply"] == 2
+    assert calls["getTokenLargestAccounts"] == 1
+    assert calls["getMultipleAccounts"] == 1
+
+    assert result["available"] is True
+    assert result["authority_analysis_available"] is False
+
+    assert result["top1_account_pct"] == 10.0
+    assert result["total_supply"] == 1000.0
+
+    assert (
+        "refreshed getTokenSupply unavailable"
+        in result["authority_analysis_reason"]
+    )
+
+    assert result["authority_analysis_errors"]
+
+
+def test_malformed_inner_instruction_group_is_detected(monkeypatch):
+
+    transaction = make_transaction([])
+    transaction["meta"]["innerInstructions"] = [None]
+
+    result = filter_agent.extract_token_transfers(transaction)
+
+    assert result["available"] is True
+    assert result["malformed_instruction_records"] == 1
+    assert result["instruction_analysis_complete"] is False
+
+
+def test_malformed_inner_instruction_list_is_detected(monkeypatch):
+
+    transaction = make_transaction([])
+    transaction["meta"]["innerInstructions"] = [
+        {
+            "index": 0,
+            "instructions": "invalid",
+        }
+    ]
+
+    result = filter_agent.extract_token_transfers(transaction)
+
+    assert result["available"] is True
+    assert result["malformed_instruction_records"] == 1
+    assert result["instruction_analysis_complete"] is False
+
+
+def test_malformed_inner_instruction_record_is_detected(monkeypatch):
+
+    transaction = make_transaction([])
+    transaction["meta"]["innerInstructions"] = [
+        {
+            "index": 0,
+            "instructions": [None],
+        }
+    ]
+
+    result = filter_agent.extract_token_transfers(transaction)
+
+    assert result["available"] is True
+    assert result["malformed_instruction_records"] == 1
+    assert result["instruction_analysis_complete"] is False
+
+
+def test_malformed_outer_instruction_record_is_detected(monkeypatch):
+
+    transaction = make_transaction([None])
+
+    result = filter_agent.extract_token_transfers(transaction)
+
+    assert result["available"] is True
+    assert result["malformed_instruction_records"] == 1
+    assert result["instruction_analysis_complete"] is False
+
+def make_balance_transaction(pre, post):
+    return {
+        "available": True,
+        "transaction": {
+            "message": {
+                "accountKeys": [
+                    {"pubkey": "WALLET_A"},
+                    {"pubkey": "TOKEN_ACCOUNT_A"},
+                    {"pubkey": "TOKEN_ACCOUNT_B"},
+                ]
+            }
+        },
+        "meta": {
+            "err": None,
+            "preTokenBalances": pre,
+            "postTokenBalances": post,
+        },
+    }
+
+
+def make_balance_record(index, mint, amount, owner="WALLET_A"):
+    return {
+        "accountIndex": index,
+        "mint": mint,
+        "owner": owner,
+        "uiTokenAmount": {
+            "amount": str(amount),
+            "decimals": 6,
+        },
+    }
+
+
+def test_wallet_balance_changes_detects_positive_delta():
+    transaction = make_balance_transaction(
+        [],
+        [make_balance_record(1, "MINT_A", 150)],
+    )
+
+    result = filter_agent.analyze_wallet_transaction_balance_changes(
+        "WALLET_A",
+        transaction,
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is True
+    assert result["token_deltas"][0]["delta_amount_raw"] == "150"
+
+
+def test_wallet_balance_changes_detects_negative_delta():
+    transaction = make_balance_transaction(
+        [make_balance_record(1, "MINT_A", 250)],
+        [],
+    )
+
+    result = filter_agent.analyze_wallet_transaction_balance_changes(
+        "WALLET_A",
+        transaction,
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is True
+    assert result["token_deltas"][0]["delta_amount_raw"] == "-250"
+
+
+def test_wallet_balance_changes_aggregates_token_accounts():
+    transaction = make_balance_transaction(
+        [
+            make_balance_record(1, "MINT_A", 10),
+            make_balance_record(2, "MINT_A", 20),
+        ],
+        [
+            make_balance_record(1, "MINT_A", 40),
+            make_balance_record(2, "MINT_A", 60),
+        ],
+    )
+
+    result = filter_agent.analyze_wallet_transaction_balance_changes(
+        "WALLET_A",
+        transaction,
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is True
+    assert result["token_deltas"][0]["pre_amount_raw"] == "30"
+    assert result["token_deltas"][0]["post_amount_raw"] == "100"
+    assert result["token_deltas"][0]["delta_amount_raw"] == "70"
+    assert result["token_deltas"][0]["account_count"] == 2
+
+
+def test_wallet_balance_changes_rejects_duplicate_account_index():
+    transaction = make_balance_transaction(
+        [
+            make_balance_record(1, "MINT_A", 10),
+            make_balance_record(1, "MINT_A", 20),
+        ],
+        [
+            make_balance_record(1, "MINT_A", 40),
+        ],
+    )
+
+    result = filter_agent.analyze_wallet_transaction_balance_changes(
+        "WALLET_A",
+        transaction,
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is False
+    assert result["malformed_balance_records"] == 1
+
+    # El segundo registro duplicado no debe inflar el saldo.
+    assert result["token_deltas"][0]["pre_amount_raw"] == "10"
+    assert result["token_deltas"][0]["post_amount_raw"] == "40"
+    assert result["token_deltas"][0]["delta_amount_raw"] == "30"
+    assert result["token_deltas"][0]["account_count"] == 1
+
+
+def test_wallet_balance_changes_rejects_missing_owner():
+    transaction = make_balance_transaction(
+        [],
+        [make_balance_record(1, "MINT_A", 150, owner=None)],
+    )
+
+    result = filter_agent.analyze_wallet_transaction_balance_changes(
+        "WALLET_A",
+        transaction,
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is False
+    assert result["malformed_balance_records"] == 1
+    assert result["token_deltas"] == []
+
+
+def test_wallet_native_balance_changes_excludes_fee_for_payer():
+    transaction_data = {
+        "available": True,
+        "transaction": {
+            "message": {
+                "accountKeys": ["TEST_WALLET", "OTHER_WALLET"]
+            }
+        },
+        "meta": {
+            "err": None,
+            "preBalances": [1_000_000_000, 500_000_000],
+            "postBalances": [899_995_000, 600_000_000],
+            "fee": 5_000,
+        },
+    }
+
+    result = filter_agent.analyze_wallet_native_balance_changes(
+        "TEST_WALLET",
+        transaction_data,
+    )
+
+    assert result["available"] is True
+    assert result["fee_payer"] is True
+    assert result["native_balance_delta_lamports"] == -100_005_000
+    assert result["delta_excluding_network_fee_lamports"] == -100_000_000
+    assert result["complete"] is True
+
+
+def test_wallet_native_balance_changes_does_not_adjust_non_payer():
+    transaction_data = {
+        "available": True,
+        "transaction": {
+            "message": {
+                "accountKeys": ["FEE_PAYER", "TEST_WALLET"]
+            }
+        },
+        "meta": {
+            "err": None,
+            "preBalances": [1_000_000_000, 500_000_000],
+            "postBalances": [999_995_000, 450_000_000],
+            "fee": 5_000,
+        },
+    }
+
+    result = filter_agent.analyze_wallet_native_balance_changes(
+        "TEST_WALLET",
+        transaction_data,
+    )
+
+    assert result["available"] is True
+    assert result["fee_payer"] is False
+    assert result["native_balance_delta_lamports"] == -50_000_000
+    assert result["delta_excluding_network_fee_lamports"] == -50_000_000
+
+
+def test_wallet_native_balance_changes_supports_parsed_account_keys():
+    transaction_data = {
+        "available": True,
+        "transaction": {
+            "message": {
+                "accountKeys": [
+                    {
+                        "pubkey": "TEST_WALLET",
+                        "signer": True,
+                        "writable": True,
+                    },
+                    {
+                        "pubkey": "OTHER_WALLET",
+                        "signer": False,
+                        "writable": True,
+                    },
+                ]
+            }
+        },
+        "meta": {
+            "err": None,
+            "preBalances": [100, 200],
+            "postBalances": [150, 150],
+            "fee": 0,
+        },
+    }
+
+    result = filter_agent.analyze_wallet_native_balance_changes(
+        "TEST_WALLET",
+        transaction_data,
+    )
+
+    assert result["available"] is True
+    assert result["account_index"] == 0
+    assert result["native_balance_delta_lamports"] == 50
+    assert result["complete"] is True
+
+
+def test_wallet_native_balance_changes_rejects_malformed_balances():
+    transaction_data = {
+        "available": True,
+        "transaction": {
+            "message": {
+                "accountKeys": ["TEST_WALLET"]
+            }
+        },
+        "meta": {
+            "err": None,
+            "preBalances": [100],
+            "postBalances": [True],
+            "fee": 0,
+        },
+    }
+
+    result = filter_agent.analyze_wallet_native_balance_changes(
+        "TEST_WALLET",
+        transaction_data,
+    )
+
+    assert result["available"] is False
+    assert result["complete"] is False
+    assert "Malformed native SOL balance" in result["error"]
+
+
+def test_wallet_native_balance_changes_rejects_duplicate_wallet_keys():
+    transaction_data = {
+        "available": True,
+        "transaction": {
+            "message": {
+                "accountKeys": ["TEST_WALLET", "TEST_WALLET"]
+            }
+        },
+        "meta": {
+            "err": None,
+            "preBalances": [100, 200],
+            "postBalances": [100, 200],
+            "fee": 0,
+        },
+    }
+
+    result = filter_agent.analyze_wallet_native_balance_changes(
+        "TEST_WALLET",
+        transaction_data,
+    )
+
+    assert result["available"] is False
+    assert result["complete"] is False
+    assert "more than once" in result["error"]
+
+
+def test_wrapped_sol_mint_constant():
+    assert (
+        filter_agent.WRAPPED_SOL_MINT
+        == "So11111111111111111111111111111111111111112"
+    )
+
+
+def test_protocol_activity_detects_outer_pumpswap_instruction():
+    transaction = make_transaction([
+        {
+            "programId": filter_agent.PUMPSWAP_PROGRAM,
+            "accounts": ["POOL", "USER"],
+            "data": "encoded_instruction",
+        }
+    ])
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is True
+    assert result["protocol_instruction_count"] == 1
+    record = result["protocol_instructions"][0]
+    assert record["protocol"] == "PUMPSWAP"
+    assert record["instruction_location"] == ("outer", 0)
+    assert record["decoded"] is False
+
+
+def test_protocol_activity_detects_inner_meteora_instruction():
+    transaction = make_transaction([])
+    transaction["meta"]["innerInstructions"] = [
+        {
+            "index": 0,
+            "instructions": [
+                {
+                    "programId": filter_agent.METEORA_DLMM_PROGRAM,
+                    "accounts": ["POOL", "USER"],
+                    "data": "encoded_instruction",
+                }
+            ],
+        }
+    ]
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is True
+    assert result["protocol_instruction_count"] == 1
+    record = result["protocol_instructions"][0]
+    assert record["protocol"] == "METEORA_DLMM"
+    assert record["instruction_location"] == ("inner", 0, 0)
+
+
+def test_protocol_activity_excludes_raydium_lock_program():
+    transaction = make_transaction([
+        {
+            "programId": filter_agent.RAYDIUM_LOCK_PROGRAM,
+            "accounts": ["LOCK"],
+            "data": "encoded_instruction",
+        }
+    ])
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["available"] is True
+    assert result["protocol_instruction_count"] == 0
+    assert result["complete"] is True
+
+
+def test_protocol_activity_marks_malformed_inner_groups_incomplete():
+    transaction = make_transaction([])
+    transaction["meta"]["innerInstructions"] = [
+        {"index": True, "instructions": []}
+    ]
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["available"] is True
+    assert result["complete"] is False
+    assert result["malformed_instruction_records"] == 1
+
+
+def test_protocol_activity_rejects_unavailable_metadata():
+    result = filter_agent.extract_protocol_instruction_activity({
+        "available": False,
+        "error": "RPC unavailable",
+    })
+
+    assert result["available"] is False
+    assert result["complete"] is False
+    assert result["protocol_instructions"] == []
+
+
+def _test_anchor_base58_instruction_data(name):
+    import hashlib
+
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    raw = hashlib.sha256(
+        f"global:{name}".encode("utf-8")
+    ).digest()[:8]
+
+    leading_zeros = len(raw) - len(raw.lstrip(b"\\x00"))
+    number = int.from_bytes(raw, "big")
+    encoded = ""
+
+    while number:
+        number, remainder = divmod(number, 58)
+        encoded = alphabet[remainder] + encoded
+
+    return ("1" * leading_zeros) + (encoded or ("" if leading_zeros else "1"))
+
+
+def test_swap_decoder_identifies_pumpswap_buy():
+    instruction = {
+        "data": _test_anchor_base58_instruction_data("buy")
+    }
+    result = filter_agent.identify_protocol_swap_instruction(
+        filter_agent.PUMPSWAP_PROGRAM,
+        instruction,
+    )
+
+    assert result["is_swap"] is True
+    assert result["protocol"] == "PUMPSWAP"
+    assert result["instruction_name"] == "buy"
+    assert result["trade_direction"] == "BUY"
+    assert result["evidence"] == "OFFICIAL_IDL_DISCRIMINATOR"
+
+
+def test_swap_decoder_identifies_pumpswap_sell_v2():
+    instruction = {
+        "data": _test_anchor_base58_instruction_data("sell_v2")
+    }
+    result = filter_agent.identify_protocol_swap_instruction(
+        filter_agent.PUMPSWAP_PROGRAM,
+        instruction,
+    )
+
+    assert result["is_swap"] is True
+    assert result["instruction_name"] == "sell_v2"
+    assert result["trade_direction"] == "SELL"
+
+
+def test_swap_decoder_identifies_meteora_dlmm_swap():
+    instruction = {
+        "data": _test_anchor_base58_instruction_data("swap2")
+    }
+    result = filter_agent.identify_protocol_swap_instruction(
+        filter_agent.METEORA_DLMM_PROGRAM,
+        instruction,
+    )
+
+    assert result["is_swap"] is True
+    assert result["protocol"] == "METEORA_DLMM"
+    assert result["trade_direction"] == "UNKNOWN"
+
+
+def test_swap_decoder_identifies_raydium_clmm_swap_v2():
+    instruction = {
+        "data": _test_anchor_base58_instruction_data("swap_v2")
+    }
+    result = filter_agent.identify_protocol_swap_instruction(
+        filter_agent.RAYDIUM_CLMM_PROGRAM,
+        instruction,
+    )
+
+    assert result["is_swap"] is True
+    assert result["protocol"] == "RAYDIUM_CLMM"
+    assert result["instruction_name"] == "swap_v2"
+    assert result["trade_direction"] == "UNKNOWN"
+
+
+def test_swap_decoder_rejects_non_swap_instruction():
+    instruction = {
+        "data": _test_anchor_base58_instruction_data("open_position")
+    }
+    result = filter_agent.identify_protocol_swap_instruction(
+        filter_agent.RAYDIUM_CLMM_PROGRAM,
+        instruction,
+    )
+
+    assert result["recognized_protocol"] is True
+    assert result["is_swap"] is False
+    assert result["trade_direction"] == "UNKNOWN"
+
+
+def test_swap_decoder_rejects_malformed_data():
+    result = filter_agent.identify_protocol_swap_instruction(
+        filter_agent.PUMPSWAP_PROGRAM,
+        {"data": "0OIl-invalid"},
+    )
+
+    assert result["recognized_protocol"] is True
+    assert result["is_swap"] is False
+    assert result["instruction_name"] is None
+
+
+def test_protocol_activity_includes_pumpswap_buy_analysis():
+    transaction = make_transaction([{
+        "programId": filter_agent.PUMPSWAP_PROGRAM,
+        "data": _test_anchor_base58_instruction_data("buy"),
+        "accounts": [],
+    }])
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["available"] is True
+    assert result["protocol_instruction_count"] == 1
+    assert result["swap_instruction_count"] == 1
+
+    analysis = result["protocol_instructions"][0]["swap_analysis"]
+    assert analysis["is_swap"] is True
+    assert analysis["instruction_name"] == "buy"
+    assert analysis["trade_direction"] == "BUY"
+
+
+def test_protocol_activity_includes_meteora_unknown_direction():
+    transaction = make_transaction([{
+        "programId": filter_agent.METEORA_DLMM_PROGRAM,
+        "data": _test_anchor_base58_instruction_data("swap2"),
+        "accounts": [],
+    }])
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["swap_instruction_count"] == 1
+    analysis = result["protocol_instructions"][0]["swap_analysis"]
+    assert analysis["is_swap"] is True
+    assert analysis["trade_direction"] == "UNKNOWN"
+
+
+def test_protocol_activity_rejects_malformed_program_id():
+    transaction = make_transaction([{
+        "programId": {"unexpected": "object"},
+        "accounts": [],
+    }])
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["available"] is True
+    assert result["protocol_instruction_count"] == 0
+    assert result["malformed_instruction_records"] == 1
+    assert result["complete"] is False
+
+
+def test_protocol_activity_does_not_mark_non_swap_as_swap():
+    transaction = make_transaction([{
+        "programId": filter_agent.RAYDIUM_CLMM_PROGRAM,
+        "data": _test_anchor_base58_instruction_data("open_position"),
+        "accounts": [],
+    }])
+
+    result = filter_agent.extract_protocol_instruction_activity(
+        transaction
+    )
+
+    assert result["protocol_instruction_count"] == 1
+    assert result["swap_instruction_count"] == 0
+
+    analysis = result["protocol_instructions"][0]["swap_analysis"]
+    assert analysis["is_swap"] is False
+    assert analysis["trade_direction"] == "UNKNOWN"
+
+
+def _test_base58_encode_raw_bytes(raw):
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    number = int.from_bytes(raw, "big")
+    encoded = ""
+
+    while number:
+        number, remainder = divmod(number, 58)
+        encoded = alphabet[remainder] + encoded
+
+    leading_zeros = len(raw) - len(raw.lstrip(b"\\x00"))
+    return ("1" * leading_zeros) + (
+        encoded or ("" if leading_zeros else "1")
+    )
+
+
+def test_pumpswap_official_idl_discriminators():
+    vectors = [
+        ("buy", "66063d1201daebea", "BUY"),
+        ("buy_exact_quote_in", "c62e1552b4d9e870", "BUY"),
+        ("sell", "33e685a4017f83ad", "SELL"),
+        ("buy_v2", "b817ee6167c5d33d", "BUY"),
+        ("buy_exact_quote_in_v2", "c2ab1c46684d5b2f", "BUY"),
+        ("sell_v2", "5df6823ce7e940b2", "SELL"),
+    ]
+
+    for name, expected_hex, direction in vectors:
+        raw = bytes.fromhex(expected_hex)
+
+        instruction = {
+            "data": _test_base58_encode_raw_bytes(raw),
+        }
+
+        result = filter_agent.identify_protocol_swap_instruction(
+            filter_agent.PUMPSWAP_PROGRAM,
+            instruction,
+        )
+
+        assert result["is_swap"] is True, name
+        assert result["instruction_name"] == name
+        assert result["trade_direction"] == direction
+        assert result["evidence"] == "OFFICIAL_IDL_DISCRIMINATOR"
+
+
+def test_raydium_clmm_official_discriminator_vectors():
+    vectors = [
+        ("swap", "f8c69e91e17587c8"),
+        ("swap_v2", "2b04ed0b1ac91e62"),
+        ("swap_router_base_in", "457d73daf5baf2c4"),
+    ]
+
+    for name, expected_hex in vectors:
+        instruction = {
+            "data": _test_base58_encode_raw_bytes(
+                bytes.fromhex(expected_hex)
+            ),
+        }
+
+        result = filter_agent.identify_protocol_swap_instruction(
+            filter_agent.RAYDIUM_CLMM_PROGRAM,
+            instruction,
+        )
+
+        assert result["recognized_protocol"] is True, name
+        assert result["is_swap"] is True, name
+        assert result["instruction_name"] == name
+        assert result["trade_direction"] == "UNKNOWN"
+        assert result["evidence"] == "OFFICIAL_SOURCE_ANCHOR_DERIVED"
+
+
+def test_meteora_dlmm_official_idl_discriminator_vectors():
+    vectors = [
+        ("swap", "f8c69e91e17587c8"),
+        ("swap2", "414b3f4ceb5b5b88"),
+        ("swap_exact_out", "fa49652126cf4bb8"),
+        ("swap_exact_out2", "2bd7f784893cf351"),
+        ("swap_with_price_impact", "38ade6d0ade49ccd"),
+        ("swap_with_price_impact2", "4a62c0d6b1334b33"),
+    ]
+
+    for name, expected_hex in vectors:
+        instruction = {
+            "data": _test_base58_encode_raw_bytes(
+                bytes.fromhex(expected_hex)
+            )
+        }
+
+        result = filter_agent.identify_protocol_swap_instruction(
+            filter_agent.METEORA_DLMM_PROGRAM,
+            instruction,
+        )
+
+        assert result["recognized_protocol"] is True
+        assert result["protocol"] == "METEORA_DLMM"
+        assert result["is_swap"] is True
+        assert result["instruction_name"] == name
+        assert result["trade_direction"] == "UNKNOWN"
+        assert result["evidence"] == "OFFICIAL_IDL_DISCRIMINATOR"
+
+
+def test_meteora_damm_v2_official_idl_discriminator_vectors():
+    vectors = [
+        ("swap", "f8c69e91e17587c8"),
+        ("swap2", "414b3f4ceb5b5b88"),
+    ]
+
+    for name, expected_hex in vectors:
+        instruction = {
+            "data": _test_base58_encode_raw_bytes(
+                bytes.fromhex(expected_hex)
+            )
+        }
+
+        result = filter_agent.identify_protocol_swap_instruction(
+            filter_agent.METEORA_DAMM_V2_PROGRAM,
+            instruction,
+        )
+
+        assert result["recognized_protocol"] is True
+        assert result["protocol"] == "METEORA_DAMM_V2"
+        assert result["is_swap"] is True
+        assert result["instruction_name"] == name
+        assert result["trade_direction"] == "UNKNOWN"
+        assert result["evidence"] == "OFFICIAL_IDL_DISCRIMINATOR"
+
+
+def test_wallet_history_integrates_balance_and_protocol_analysis(monkeypatch):
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_signature_history",
+        lambda *args, **kwargs: {
+            "available": True,
+            "signatures": [{"signature": "SIG_INTEGRATION", "err": None}],
+            "complete": True,
+            "pages_fetched": 1,
+            "malformed_records": 0,
+            "has_more": False,
+            "error": None,
+        },
+    )
+
+    details = {
+        "available": True,
+        "slot": 123,
+        "block_time": 1700000000,
+        "transaction": {
+            "message": {
+                "accountKeys": [
+                    {"pubkey": "TEST_WALLET", "signer": True, "writable": True},
+                    {"pubkey": "TOKEN_ACCOUNT_A"},
+                ],
+                "instructions": [],
+            }
+        },
+        "meta": {
+            "err": None,
+            "innerInstructions": [],
+            "preTokenBalances": [],
+            "postTokenBalances": [
+                {
+                    "accountIndex": 1,
+                    "mint": "MINT_A",
+                    "owner": "TEST_WALLET",
+                    "uiTokenAmount": {
+                        "amount": "250",
+                        "decimals": 6,
+                    },
+                }
+            ],
+            "preBalances": [1000, 500],
+            "postBalances": [1100, 400],
+            "fee": 0,
+        },
+    }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_details",
+        lambda signature: details,
+    )
+
+    result = filter_agent.analyze_wallet_transaction_history(
+        "TEST_WALLET",
+        max_transactions=1,
+    )
+
+    assert result["transactions_analyzed"] == 1
+    assert result["transfer_analysis_failures"] == 0
+    assert result["token_balance_analysis_failures"] == 0
+    assert result["native_balance_analysis_failures"] == 0
+    assert result["protocol_analysis_failures"] == 0
+
+    assert len(result["transactions"]) == 1
+    assert result["transactions"][0]["signature"] == "SIG_INTEGRATION"
+
+    assert len(result["token_deltas"]) == 1
+    assert result["token_deltas"][0]["mint"] == "MINT_A"
+    assert result["token_deltas"][0]["delta_amount_raw"] == "250"
+
+    native = result["transactions"][0]["native_balance_analysis"]
+    assert native["native_balance_delta_lamports"] == 100
+
+    assert result["protocol_instruction_count"] == 0
+    assert result["swap_instruction_count"] == 0
+    assert result["analysis_complete"] is True
+
+
+def test_wallet_history_aggregates_token_and_native_balances(monkeypatch):
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_signature_history",
+        lambda *args, **kwargs: {
+            "available": True,
+            "signatures": [
+                {"signature": "SIG_AGG_001", "err": None},
+                {"signature": "SIG_AGG_002", "err": None},
+            ],
+            "complete": True,
+            "pages_fetched": 1,
+            "malformed_records": 0,
+            "has_more": False,
+            "error": None,
+        },
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_details",
+        lambda signature: {
+            "available": True,
+            "slot": 100,
+            "block_time": 1700000000,
+        },
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "extract_token_transfers",
+        lambda details: {
+            "available": True,
+            "transfers": [],
+            "unresolved_mints": 0,
+            "inconsistent_mints": 0,
+            "token_instructions_seen": 0,
+            "unparsed_token_instructions": 0,
+            "malformed_transfer_instructions": 0,
+            "instruction_analysis_complete": True,
+        },
+    )
+
+    token_deltas_by_signature = {
+        "SIG_AGG_001": [
+            {
+                "mint": "MINT_AGG",
+                "delta_amount_raw": "100",
+                "decimals": 6,
+            }
+        ],
+        "SIG_AGG_002": [
+            {
+                "mint": "MINT_AGG",
+                "delta_amount_raw": "-40",
+                "decimals": 6,
+            }
+        ],
+    }
+
+    native_by_signature = {
+        "SIG_AGG_001": {
+            "available": True,
+            "complete": True,
+            "native_balance_delta_lamports": -10,
+            "delta_excluding_network_fee_lamports": -5,
+            "fee_lamports": 5,
+            "fee_payer": True,
+        },
+        "SIG_AGG_002": {
+            "available": True,
+            "complete": True,
+            "native_balance_delta_lamports": 30,
+            "delta_excluding_network_fee_lamports": 35,
+            "fee_lamports": 5,
+            "fee_payer": False,
+        },
+    }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_wallet_transaction_balance_changes",
+        lambda wallet, details: {
+            "available": True,
+            "complete": True,
+            "token_deltas": token_deltas_by_signature[
+                "SIG_AGG_001" if details["slot"] == 100 else "SIG_AGG_002"
+            ],
+        },
+    )
+
+    # Cada llamada recibe el mismo fixture de detalles; se utiliza el orden
+    # de ejecución para asociar los dos resultados de forma determinista.
+    token_call_index = {"value": 0}
+
+    def token_analyzer(wallet, details):
+        index = token_call_index["value"]
+        token_call_index["value"] += 1
+        signature = ("SIG_AGG_001", "SIG_AGG_002")[index]
+        return {
+            "available": True,
+            "complete": True,
+            "token_deltas": token_deltas_by_signature[signature],
+        }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_wallet_transaction_balance_changes",
+        token_analyzer,
+    )
+
+    native_call_index = {"value": 0}
+
+    def native_analyzer(wallet, details):
+        index = native_call_index["value"]
+        native_call_index["value"] += 1
+        signature = ("SIG_AGG_001", "SIG_AGG_002")[index]
+        return native_by_signature[signature]
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_wallet_native_balance_changes",
+        native_analyzer,
+    )
+
+    monkeypatch.setattr(
+        filter_agent,
+        "extract_protocol_instruction_activity",
+        lambda *args, **kwargs: {
+            "available": True,
+            "complete": True,
+            "protocol_instructions": [],
+            "protocol_instruction_count": 0,
+            "swap_instruction_count": 0,
+            "malformed_instruction_records": 0,
+        },
+    )
+
+    result = filter_agent.analyze_wallet_transaction_history(
+        "TEST_WALLET",
+        max_transactions=2,
+    )
+
+    assert result["transactions_analyzed"] == 2
+    assert len(result["token_deltas"]) == 2
+    assert len(result["token_delta_totals"]) == 1
+
+    token_total = result["token_delta_totals"][0]
+    assert token_total["mint"] == "MINT_AGG"
+    assert token_total["delta_amount_raw"] == "60"
+    assert token_total["decimals"] == 6
+    assert token_total["transactions_count"] == 2
+    assert token_total["signatures"] == [
+        "SIG_AGG_001",
+        "SIG_AGG_002",
+    ]
+
+    native_total = result["native_balance_totals"]
+    assert native_total["native_balance_delta_lamports"] == 20
+    assert native_total["delta_excluding_network_fee_lamports"] == 30
+    assert native_total["wallet_fee_lamports"] == 5
+    assert native_total["network_fee_lamports_observed"] == 10
+    assert native_total["transactions_count"] == 2
+    assert native_total["fee_payer_transactions"] == 1
+    assert native_total["complete"] is True
+
+    assert result["token_delta_aggregation_complete"] is True
+    assert result["native_balance_aggregation_complete"] is True
+    assert result["analysis_complete"] is True
+
+
+    # Una respuesta SPL incompleta invalida también la completitud
+    # del agregado, aunque los deltas recibidos tengan formato válido.
+    token_call_index["value"] = 0
+    native_call_index["value"] = 0
+
+    def incomplete_token_analyzer(wallet, details):
+        index = token_call_index["value"]
+        token_call_index["value"] += 1
+        signature = ("SIG_AGG_001", "SIG_AGG_002")[index]
+        return {
+            "available": True,
+            "complete": False,
+            "token_deltas": token_deltas_by_signature[signature],
+        }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_wallet_transaction_balance_changes",
+        incomplete_token_analyzer,
+    )
+
+    partial_result = filter_agent.analyze_wallet_transaction_history(
+        "TEST_WALLET",
+        max_transactions=2,
+    )
+
+    assert partial_result["token_delta_totals"][0]["delta_amount_raw"] == "60"
+    assert partial_result["token_delta_aggregation_complete"] is False
+    assert partial_result["analysis_complete"] is False
+
+
+def test_wallet_history_failed_transaction_invalidates_analysis_complete(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        filter_agent,
+        "get_transaction_signature_history",
+        lambda *args, **kwargs: {
+            "available": True,
+            "signatures": [
+                {
+                    "signature": "SIG_FAILED",
+                    "err": {"InstructionError": [0, "Custom"]},
+                }
+            ],
+            "complete": True,
+            "pages_fetched": 1,
+            "malformed_records": 0,
+            "has_more": False,
+            "error": None,
+        },
+    )
+
+    result = filter_agent.analyze_wallet_transaction_history(
+        "TEST_WALLET",
+        max_transactions=1,
+    )
+
+    assert result["available"] is True
+    assert result["failed_transactions"] == 1
+    assert result["successful_transactions"] == 0
+    assert result["history_complete"] is True
+    assert result["analysis_complete"] is False
+
+
+def test_get_transaction_signatures_keeps_cursor_when_last_metadata_is_malformed(
+    monkeypatch,
+):
+    monkeypatch.setattr(filter_agent, "_last_rpc_errors", {})
+
+    def mock_rpc_call(method, params):
+        assert method == "getSignaturesForAddress"
+        assert params[0] == "TEST_WALLET"
+        assert params[1]["limit"] == 2
+
+        return [
+            {
+                "signature": "SIG_001",
+                "blockTime": 1700000000,
+                "slot": 100,
+                "err": None,
+            },
+            {
+                "signature": "SIG_002",
+                "blockTime": "INVALID",
+                "slot": 101,
+                "err": None,
+            },
+        ]
+
+    monkeypatch.setattr(filter_agent, "rpc_call", mock_rpc_call)
+
+    result = filter_agent.get_transaction_signatures(
+        "TEST_WALLET",
+        limit=2,
+    )
+
+    assert result["available"] is True
+    assert result["signatures_received"] == 1
+    assert result["signatures"][0]["signature"] == "SIG_001"
+    assert result["malformed_records"] == 1
+    assert result["has_more"] is True
+    assert result["next_before"] == "SIG_002"
+
+
+def test_get_transaction_signatures_rejects_whitespace_signature(
+    monkeypatch,
+):
+    monkeypatch.setattr(filter_agent, "_last_rpc_errors", {})
+
+    def mock_rpc_call(method, params):
+        return [
+            {
+                "signature": "SIG_001",
+                "blockTime": 1700000000,
+                "slot": 100,
+                "err": None,
+            },
+            {
+                "signature": "   ",
+                "blockTime": 1700000001,
+                "slot": 101,
+                "err": None,
+            },
+        ]
+
+    monkeypatch.setattr(filter_agent, "rpc_call", mock_rpc_call)
+
+    result = filter_agent.get_transaction_signatures(
+        "TEST_WALLET",
+        limit=2,
+    )
+
+    assert result["available"] is True
+    assert result["signatures_received"] == 1
+    assert result["malformed_records"] == 1
+    assert result["has_more"] is True
+    assert result["next_before"] is None
+
+
+def test_signature_history_stops_when_rpc_last_cursor_is_unusable(
+    monkeypatch,
+):
+    monkeypatch.setattr(filter_agent, "_last_rpc_errors", {})
+
+    def mock_rpc_call(method, params):
+        return [
+            {
+                "signature": "SIG_001",
+                "blockTime": 1700000000,
+                "slot": 100,
+                "err": None,
+            },
+            {
+                "signature": "   ",
+                "blockTime": 1700000001,
+                "slot": 101,
+                "err": None,
+            },
+        ]
+
+    monkeypatch.setattr(filter_agent, "rpc_call", mock_rpc_call)
+
+    result = filter_agent.get_transaction_signature_history(
+        "TEST_WALLET",
+        max_signatures=10,
+        page_size=2,
+        max_pages=3,
+    )
+
+    assert result["available"] is True
+    assert result["signatures_received"] == 1
+    assert result["signatures"][0]["signature"] == "SIG_001"
+    assert result["pages_fetched"] == 1
+    assert result["complete"] is False
+    assert result["has_more"] is True
+    assert result["next_before"] is None
+    assert result["error"] == "Pagination cursor unavailable"
+
+
+def test_main_writes_filter_statuses_and_fails_closed(
+    tmp_path, monkeypatch
+):
+    import json
+    from agents import filter as filter_agent
+
+    input_file = tmp_path / "scout_candidates.json"
+    output_file = tmp_path / "filter_results.json"
+
+    candidates = [
+        {"mint": "SyntheticMintPassed123", "symbol": "PASS"},
+        {"mint": "SyntheticMintReview123", "symbol": "REVIEW"},
+        {"mint": "SyntheticMintRejected123", "symbol": "REJECT"},
+        {"mint": "SyntheticMintError123", "symbol": "ERROR"},
+    ]
+
+    input_file.write_text(
+        json.dumps(candidates),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(filter_agent, "INPUT_FILE", input_file)
+    monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_file)
+
+    # Evita esperas entre candidatos.
+    monkeypatch.setattr(
+        filter_agent.time,
+        "sleep",
+        lambda *args, **kwargs: None,
+    )
+
+    expected_statuses = {
+        "SyntheticMintPassed123": "PASSED",
+        "SyntheticMintReview123": "REVIEW",
+        "SyntheticMintRejected123": "REJECTED",
+    }
+
+    def fake_analyze_token(candidate):
+        mint = candidate["mint"]
+
+        if mint == "SyntheticMintError123":
+            raise RuntimeError("Synthetic analysis failure")
+
+        return {
+            "mint": mint,
+            "symbol": candidate["symbol"],
+            "status": expected_statuses[mint],
+            "reasons": [],
+        }
+
+    monkeypatch.setattr(
+        filter_agent,
+        "analyze_token",
+        fake_analyze_token,
+    )
+
+    filter_agent.main()
+
+    assert output_file.exists()
+
+    results = json.loads(
+        output_file.read_text(encoding="utf-8")
+    )
+
+    assert len(results) == 4
+
+    by_mint = {
+        result["mint"]: result
+        for result in results
+    }
+
+    assert by_mint["SyntheticMintPassed123"]["status"] == "PASSED"
+    assert by_mint["SyntheticMintReview123"]["status"] == "REVIEW"
+    assert by_mint["SyntheticMintRejected123"]["status"] == "REJECTED"
+
+    # Los errores inesperados deben fallar de forma segura.
+    error_result = by_mint["SyntheticMintError123"]
+
+    assert error_result["status"] == "REVIEW"
+    assert error_result["checks"]["locker_verified"] is False
+    assert error_result["checks"]["lp_verification"]["available"] is False
+    assert "Synthetic analysis failure" in error_result["error"]
+
+
+def _policy_validation_artifacts(tmp_path, comparison_id):
+    artifacts = []
+    for gate in ("BACKTEST", "SHADOW", "PAPER_COMPARISON"):
+        filename = f"{gate.lower()}-report.json"
+        raw = json.dumps({
+            "gate": gate, "comparison_id": comparison_id, "passed": True,
+        }, sort_keys=True).encode("utf-8")
+        (tmp_path / filename).write_bytes(raw)
+        artifacts.append({
+            "gate": gate,
+            "file": filename,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return {"passed": True, "comparison_id": comparison_id, "artifacts": artifacts}
+
+
+def test_filter_loads_versioned_adaptive_thresholds(tmp_path, monkeypatch):
+    from agents import adaptive_policy
+
+    policy_path = tmp_path / "adaptive_policy.json"
+    proposal = adaptive_policy.propose_policy(
+        policy_path,
+        {
+            "max_top_holder_pct": 17.0,
+            "max_top10_holders_pct": 42.0,
+            "critical_top10_pct": 66.0,
+            "min_lp_locked_pct": 58.0,
+            "min_meaningful_pool_usd": 1750.0,
+        },
+        "Verified FILTER policy test.",
+    )
+    adaptive_policy.activate_policy(
+        policy_path,
+        proposal["proposal_id"],
+        _policy_validation_artifacts(tmp_path, "filter-test-001"),
+    )
+
+    input_path = tmp_path / "scout_candidates.json"
+    output_path = tmp_path / "filter_results.json"
+    input_path.write_text(
+        json.dumps([{"mint": "MintA", "symbol": "TEST"}]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(filter_agent, "analyze_token", lambda candidate: {
+        "mint": candidate["mint"],
+        "symbol": candidate["symbol"],
+        "status": "PASSED",
+        "reasons": [],
+    })
+    monkeypatch.setattr(filter_agent, "DELAY_SECONDS", 0)
+    monkeypatch.setattr(filter_agent, "INPUT_FILE", input_path)
+    monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_path)
+    monkeypatch.setattr(filter_agent, "MAX_TOP_HOLDER_PCT", 20.0)
+    monkeypatch.setattr(filter_agent, "MAX_TOP10_HOLDERS_PCT", 50.0)
+    monkeypatch.setattr(filter_agent, "CRITICAL_TOP10_PCT", 70.0)
+    monkeypatch.setattr(filter_agent, "MIN_LP_LOCKED_PCT", 50.0)
+    monkeypatch.setattr(filter_agent, "MIN_MEANINGFUL_POOL_USD", 1000.0)
+    monkeypatch.setattr(
+        filter_agent.settings, "ADAPTIVE_POLICY_FILE", policy_path
+    )
+
+    filter_agent.main()
+
+    assert filter_agent.MAX_TOP_HOLDER_PCT == 17.0
+    assert filter_agent.MAX_TOP10_HOLDERS_PCT == 42.0
+    assert filter_agent.CRITICAL_TOP10_PCT == 66.0
+    assert filter_agent.MIN_LP_LOCKED_PCT == 58.0
+    assert filter_agent.MIN_MEANINGFUL_POOL_USD == 1750.0
+
+    results = json.loads(output_path.read_text(encoding="utf-8"))
+    assert results[0]["filter_policy_version"] == 1
+    assert results[0]["filter_policy_snapshot"] == {
+        "max_top_holder_pct": 17.0,
+        "max_top10_holders_pct": 42.0,
+        "critical_top10_pct": 66.0,
+        "min_lp_locked_pct": 58.0,
+        "min_meaningful_pool_usd": 1750.0,
+    }
+
+
+def test_filter_fails_closed_on_corrupt_adaptive_policy(tmp_path, monkeypatch):
+    policy_path = tmp_path / "adaptive_policy.json"
+    policy_path.write_text("{invalid", encoding="utf-8")
+    input_path = tmp_path / "scout_candidates.json"
+    output_path = tmp_path / "filter_results.json"
+    input_path.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(filter_agent, "INPUT_FILE", input_path)
+    monkeypatch.setattr(filter_agent, "OUTPUT_FILE", output_path)
+    monkeypatch.setattr(
+        filter_agent.settings, "ADAPTIVE_POLICY_FILE", policy_path
+    )
+
+    filter_agent.main()
+
+    assert output_path.read_text(encoding="utf-8") == "[]"

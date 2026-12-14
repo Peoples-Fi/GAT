@@ -1,6 +1,8 @@
+import math
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +15,158 @@ load_dotenv(ROOT / ".env")
 # SOLANA RPC
 # ============================================================
 
-SOLANA_RPC_URL = os.getenv("SOLANA_RPC_URL", "").strip()
+def _build_solana_rpc_url(helius_api_key, fallback_url):
+    """Build a Helius URL, preserving an explicitly configured Helius host."""
+    api_key = (
+        helius_api_key.strip()
+        if isinstance(helius_api_key, str)
+        else ""
+    )
+    configured_url = (
+        fallback_url.strip()
+        if isinstance(fallback_url, str)
+        else ""
+    )
+
+    if api_key:
+        if configured_url:
+            try:
+                parsed = urlsplit(configured_url)
+                hostname = (parsed.hostname or "").lower()
+                is_helius_host = (
+                    hostname == "helius-rpc.com"
+                    or hostname.endswith(".helius-rpc.com")
+                )
+                has_unsafe_authority = (
+                    parsed.username is not None
+                    or parsed.password is not None
+                    or parsed.port is not None
+                    or bool(parsed.fragment)
+                )
+            except ValueError:
+                raise ValueError(
+                    "SOLANA_RPC_URL de Helius contiene una URL inválida."
+                ) from None
+
+            if is_helius_host:
+                if parsed.scheme != "https" or has_unsafe_authority:
+                    raise ValueError(
+                        "SOLANA_RPC_URL de Helius debe usar HTTPS "
+                        "sin credenciales, puerto ni fragmento."
+                    )
+
+                query = parse_qsl(parsed.query, keep_blank_values=True)
+                configured_keys = [
+                    value for key, value in query if key == "api-key"
+                ]
+                if len(configured_keys) > 1:
+                    raise ValueError(
+                        "SOLANA_RPC_URL contiene parámetros api-key duplicados."
+                    )
+                if configured_keys and configured_keys[0] != api_key:
+                    raise ValueError(
+                        "HELIUS_API_KEY no coincide con la clave de SOLANA_RPC_URL."
+                    )
+                if not configured_keys:
+                    query.append(("api-key", api_key))
+
+                return urlunsplit((
+                    "https",
+                    parsed.netloc,
+                    parsed.path or "/",
+                    urlencode(query),
+                    "",
+                ))
+
+        return (
+            "https://mainnet.helius-rpc.com/?"
+            + urlencode({"api-key": api_key})
+        )
+
+    return configured_url
+
+
+HELIUS_API_KEY = os.getenv("HELIUS_API_KEY", "").strip()
+SOLANA_RPC_URL = _build_solana_rpc_url(
+    HELIUS_API_KEY,
+    os.getenv("SOLANA_RPC_URL", ""),
+)
+SOLANA_WS_URL = os.getenv("SOLANA_WS_URL", "").strip()
+
+
+def _positive_float_env(name, default):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    return value if value > 0 and math.isfinite(value) else default
+
+
+def _positive_int_env(name, default):
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    return value if value >= 1 else default
+
+
+def _bounded_float_env(name, default, minimum, maximum):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+    if not math.isfinite(value):
+        return default
+
+    return value if minimum <= value <= maximum else default
+
+
+def _bool_env(name, default=False):
+    value = os.getenv(name)
+
+    if value is None:
+        return default
+
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# ============================================================
+# CONTINUOUS LISTENER SERVICE
+# ============================================================
+
+# Desactivado por defecto para evitar consumo WebSocket global accidental.
+GAT_LISTENER_ENABLED = (
+    os.getenv("GAT_LISTENER_ENABLED", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+
+GAT_CYCLE_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_CYCLE_INTERVAL_SECONDS",
+    300.0,
+)
+
+GAT_LISTENER_BATCH_WINDOW_SECONDS = _positive_float_env(
+    "GAT_LISTENER_BATCH_WINDOW_SECONDS",
+    3.0,
+)
+
+GAT_LISTENER_EVENT_QUEUE_SIZE = _positive_int_env(
+    "GAT_LISTENER_EVENT_QUEUE_SIZE",
+    1000,
+)
+
+GAT_LISTENER_MAX_BATCH_SIZE = _positive_int_env(
+    "GAT_LISTENER_MAX_BATCH_SIZE",
+    100,
+)
+
+GAT_LISTENER_WORKER_COUNT = min(
+    32,
+    _positive_int_env("GAT_LISTENER_WORKER_COUNT", 4),
+)
 
 try:
     RPC_MAX_HTTP_REQUESTS = max(
@@ -83,6 +236,16 @@ RPC_MIN_INTERVAL_SECONDS = 0.5
 RPC_MAX_ATTEMPTS = 4
 RPC_MAX_RETRY_WAIT = 20
 
+# Helius Free allowance is 1M credits/month; keep 10% headroom by default.
+HELIUS_RPC_MONTHLY_CREDIT_LIMIT = min(
+    1_000_000,
+    _positive_int_env("GAT_HELIUS_MONTHLY_CREDIT_LIMIT", 900_000),
+)
+HELIUS_RPC_CREDIT_CYCLE_START_DAY = min(
+    31,
+    _positive_int_env("GAT_HELIUS_CREDIT_CYCLE_START_DAY", 1),
+)
+
 MAX_METEORA_POSITIONS_TO_PROCESS = 5000
 
 
@@ -98,6 +261,284 @@ MAX_OPEN_POSITIONS = 3
 
 
 # ============================================================
+# PAPER TRADING
+# ============================================================
+
+# Desactivado por defecto: se habilitará después de validar el motor.
+PAPER_TRADING_ENABLED = _bool_env(
+    "GAT_PAPER_TRADING_ENABLED",
+    False,
+)
+
+PAPER_INITIAL_CAPITAL = _positive_float_env(
+    "GAT_PAPER_INITIAL_CAPITAL",
+    INITIAL_CAPITAL,
+)
+
+# Costes asumidos por lado, no tarifas garantizadas de un DEX.
+PAPER_COMMISSION_RATE = _bounded_float_env(
+    "GAT_PAPER_COMMISSION_RATE",
+    0.003,
+    0.0,
+    0.05,
+)
+
+PAPER_SLIPPAGE_BPS = _bounded_float_env(
+    "GAT_PAPER_SLIPPAGE_BPS",
+    100.0,
+    0.0,
+    5000.0,
+)
+
+PAPER_STOP_LOSS_PCT = _bounded_float_env(
+    "GAT_PAPER_STOP_LOSS_PCT",
+    15.0,
+    0.1,
+    95.0,
+)
+
+PAPER_TAKE_PROFIT_PCT = _bounded_float_env(
+    "GAT_PAPER_TAKE_PROFIT_PCT",
+    30.0,
+    0.1,
+    1000.0,
+)
+
+PAPER_MAX_HOLD_HOURS = _positive_float_env(
+    "GAT_PAPER_MAX_HOLD_HOURS",
+    24.0,
+)
+
+PAPER_MAX_PRICE_AGE_SECONDS = _positive_float_env(
+    "GAT_PAPER_MAX_PRICE_AGE_SECONDS",
+    60.0,
+)
+
+PAPER_REENTRY_COOLDOWN_SECONDS = _positive_int_env(
+    "GAT_PAPER_REENTRY_COOLDOWN_SECONDS",
+    3600,
+)
+
+PAPER_MIN_POSITION_USD = _positive_float_env(
+    "GAT_PAPER_MIN_POSITION_USD",
+    1.0,
+)
+
+PAPER_STATE_FILE = DATA_DIR / "paper_trading_state.json"
+PAPER_OUTPUT_FILE = DATA_DIR / "paper_trading_results.json"
+ADAPTIVE_POLICY_FILE = DATA_DIR / "adaptive_strategy_policy.json"
+
+
+# ============================================================
+# GROK / xAI LLM ADAPTER
+# ============================================================
+
+GAT_LLM_ENABLED = _bool_env("GAT_LLM_ENABLED", False)
+
+# Secret: nunca registrar ni imprimir este valor.
+XAI_API_KEY = os.getenv("XAI_API_KEY", "").strip()
+
+XAI_BASE_URL = os.getenv(
+    "XAI_BASE_URL",
+    "https://api.x.ai/v1",
+).strip().rstrip("/")
+
+XAI_MODEL = os.getenv("XAI_MODEL", "grok-4.7").strip()
+
+GAT_LLM_TIMEOUT_SECONDS = _bounded_float_env(
+    "GAT_LLM_TIMEOUT_SECONDS",
+    30.0,
+    1.0,
+    120.0,
+)
+
+# Grok Director performs structured decisions and optional X/Web searches.
+# Keep its longer timeout isolated from other LLM integrations.
+# xAI recommends streaming and >=900s for agentic reasoning requests.
+GAT_GROK_DIRECTOR_TIMEOUT_SECONDS = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS",
+    900.0,
+    1.0,
+    900.0,
+)
+
+GAT_LLM_MAX_OUTPUT_TOKENS = min(
+    8192,
+    _positive_int_env("GAT_LLM_MAX_OUTPUT_TOKENS", 1200),
+)
+
+GAT_LLM_MAX_INPUT_CHARS = min(
+    100000,
+    _positive_int_env("GAT_LLM_MAX_INPUT_CHARS", 30000),
+)
+
+GAT_LLM_TOOLS_ENABLED = _bool_env(
+    "GAT_LLM_TOOLS_ENABLED",
+    False,
+)
+
+GAT_LLM_MAX_TOOL_CALLS = min(
+    10,
+    _positive_int_env("GAT_LLM_MAX_TOOL_CALLS", 3),
+)
+
+# False evita almacenar las respuestas de GAT en xAI por defecto.
+GAT_LLM_STORE_RESPONSES = _bool_env(
+    "GAT_LLM_STORE_RESPONSES",
+    False,
+)
+
+# Descubrimiento autónomo de tokens mediante búsquedas server-side de xAI.
+# Requiere activación independiente; no habilita herramientas del Director.
+GAT_GROK_SCOUT_ENABLED = _bool_env(
+    "GAT_GROK_SCOUT_ENABLED",
+    False,
+)
+GAT_GROK_SCOUT_SOURCE = os.getenv(
+    "GAT_GROK_SCOUT_SOURCE",
+    "x_search",
+).strip().lower()
+
+# Grok Director es la inteligencia analítica obligatoria de cada ciclo.
+# Se puede deshabilitar explícitamente para diagnóstico, pero RANKER/RISK
+# bloquearán candidatos mientras no exista una decisión válida de Grok.
+GAT_GROK_DIRECTOR_ENABLED = _bool_env(
+    "GAT_GROK_DIRECTOR_ENABLED",
+    True,
+)
+GAT_GROK_DIRECTOR_BATCH_SIZE = min(
+    10,
+    _positive_int_env("GAT_GROK_DIRECTOR_BATCH_SIZE", 10),
+)
+GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY = min(
+    10000,
+    _positive_int_env("GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY", 2000),
+)
+GAT_GROK_DIRECTOR_SEARCH_ENABLED = _bool_env(
+    "GAT_GROK_DIRECTOR_SEARCH_ENABLED",
+    True,
+)
+GAT_GROK_DIRECTOR_OUTPUT_FILE = DATA_DIR / "grok_director_results.json"
+GAT_GROK_DIRECTOR_USAGE_FILE = DATA_DIR / "grok_director_usage.json"
+GAT_GROK_DIRECTOR_HISTORY_FILE = DATA_DIR / "grok_director_history.jsonl"
+
+
+
+# ============================================================
+# BI HISTORICAL MARKET DATA (READ ONLY)
+# ============================================================
+
+BI_MARKET_DATA_ENABLED = _bool_env(
+    "GAT_BI_MARKET_DATA_ENABLED",
+    True,
+)
+
+BI_MARKET_DATA_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_BI_MARKET_DATA_INTERVAL_SECONDS",
+    300.0,
+)
+
+BI_MARKET_DATA_FILE = DATA_DIR / "market_ohlcv.jsonl"
+
+GECKOTERMINAL_BASE_URL = (
+    "https://api.geckoterminal.com/api/v2"
+)
+GECKOTERMINAL_NETWORK = "solana"
+GECKOTERMINAL_TIMEOUT = _positive_float_env(
+    "GAT_GECKOTERMINAL_TIMEOUT",
+    20.0,
+)
+# Margen conservador frente al límite público variable de GeckoTerminal.
+GECKOTERMINAL_MIN_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_GECKOTERMINAL_MIN_INTERVAL_SECONDS",
+    7.0,
+)
+GECKOTERMINAL_MAX_RETRIES = min(
+    5,
+    _positive_int_env("GAT_GECKOTERMINAL_MAX_RETRIES", 3),
+)
+GECKOTERMINAL_MAX_PAGES = min(
+    10,
+    _positive_int_env("GAT_GECKOTERMINAL_MAX_PAGES", 3),
+)
+
+# GMGN solo utiliza la API Key normal para consultas de mercado.
+# Nunca se carga ni se requiere GMGN_PRIVATE_KEY.
+GMGN_API_KEY = os.getenv("GMGN_API_KEY", "").strip()
+GMGN_CLI_PATH = os.getenv("GMGN_CLI_PATH", "gmgn-cli").strip()
+GMGN_TIMEOUT = _positive_float_env(
+    "GAT_GMGN_TIMEOUT",
+    30.0,
+)
+BI_GMGN_ENABLED = _bool_env(
+    "GAT_BI_GMGN_ENABLED",
+    False,
+)
+
+BI_MARKET_DATA_MAX_REQUESTS_PER_CYCLE = min(
+    20,
+    _positive_int_env(
+        "GAT_BI_MARKET_DATA_MAX_REQUESTS_PER_CYCLE",
+        4,
+    ),
+)
+
+# ============================================================
+# WALLET INTELLIGENCE (READ ONLY; DISABLED BY DEFAULT)
+# ============================================================
+
+GAT_WALLET_INTELLIGENCE_ENABLED = _bool_env(
+    "GAT_WALLET_INTELLIGENCE_ENABLED",
+    False,
+)
+# Operator attestation only; no automatic Helius account-quota API is called.
+GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED = _bool_env(
+    "GAT_WALLET_INTELLIGENCE_QUOTA_CONFIRMED",
+    False,
+)
+GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS",
+    86400.0,
+)
+WALLET_INTELLIGENCE_TIMEOUT_SECONDS = min(
+    15.0,
+    _positive_float_env("GAT_WALLET_INTELLIGENCE_TIMEOUT_SECONDS", 10.0),
+)
+WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE = min(
+    9,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_REQUESTS_PER_CYCLE", 9),
+)
+WALLET_INTELLIGENCE_PARSED_SCAN_MAX_TRANSACTIONS = min(
+    1000,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_PARSED_SCAN_MAX_TRANSACTIONS", 1000),
+)
+WALLET_INTELLIGENCE_MAX_TRANSACTIONS = min(
+    100,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_TRANSACTIONS", 100),
+)
+WALLET_INTELLIGENCE_MAX_EARLY_WALLETS = min(
+    5,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_EARLY_WALLETS", 5),
+)
+WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY = min(
+    150,
+    _positive_int_env("GAT_WALLET_INTELLIGENCE_MAX_CREDITS_PER_DAY", 150),
+)
+WALLET_INTELLIGENCE_CACHE_SECONDS = _positive_float_env(
+    "GAT_WALLET_INTELLIGENCE_CACHE_SECONDS",
+    86400.0,
+)
+def _wallet_intelligence_rpc_url(explicit_url):
+    """Require a separate explicit endpoint for plan-gated wallet research."""
+    return explicit_url.strip() if isinstance(explicit_url, str) else ""
+
+
+WALLET_INTELLIGENCE_RPC_URL = _wallet_intelligence_rpc_url(
+    os.getenv("GAT_WALLET_INTELLIGENCE_RPC_URL", "")
+)
+
+
+# ============================================================
 # LP VERIFIER
 # ============================================================
 
@@ -109,14 +550,20 @@ LP_VERIFIER_TIMEOUT = 20
 # ============================================================
 
 SCOUT_INPUT = DATA_DIR / "scout_candidates.json"
+SCOUT_EVALUATIONS_FILE = DATA_DIR / "scout_evaluations.jsonl"
+SCOUT_WATCHLIST_OUTPUT = DATA_DIR / "scout_watchlist.json"
+OPPORTUNITY_RANKER_OUTPUT = DATA_DIR / "opportunity_rankings.json"
 FILTER_OUTPUT = DATA_DIR / "filter_results.json"
 ANALYST_INPUT = FILTER_OUTPUT
 ANALYST_OUTPUT = DATA_DIR / "analyst_results.json"
-RISK_INPUT = ANALYST_OUTPUT
+RISK_INPUT = OPPORTUNITY_RANKER_OUTPUT
 RISK_OUTPUT = DATA_DIR / "risk_results.json"
 EXECUTOR_INPUT = RISK_OUTPUT
 EXECUTOR_OUTPUT = DATA_DIR / "execution_results.json"
 LOGGER_OUTPUT = DATA_DIR / "gat_history.jsonl"
+WALLET_INTELLIGENCE_OUTPUT = DATA_DIR / "wallet_intelligence_report.json"
+WALLET_INTELLIGENCE_BUDGET_FILE = DATA_DIR / "wallet_intelligence_budget.json"
+HELIUS_RPC_MONTHLY_BUDGET_FILE = DATA_DIR / "helius_rpc_monthly_budget.json"
 
 
 # ============================================================

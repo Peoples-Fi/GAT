@@ -1,50 +1,651 @@
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
 from agents import scout
 from agents import filter as filter_agent
 from agents import analyst
 from agents import risk
 from agents import executor
+from agents import paper_trader
 from agents import logger
+from agents import listener
+from agents import bi_market_data
+from agents import bi_wallet_intelligence
+from agents import wallet_intelligence
+from agents import opportunity_ranker
+from agents.llm.director import GrokDirector
+from config import settings
+from ops.wallet_intelligence_preflight import build_preflight_report
 
 
-def main():
+def main(listener_tokens=None):
+    started_at = datetime.now(timezone.utc).isoformat()
+
+    # Capturar el inicio del archivo SCOUT para no mezclar
+    # evaluaciones de ciclos anteriores.
+    try:
+        scout_event_path = Path(scout.SCOUT_EVALUATIONS_FILE)
+        scout_event_offset = (
+            scout_event_path.stat().st_size
+            if scout_event_path.exists()
+            else 0
+        )
+    except OSError:
+        scout_event_offset = 0
+
+    cycle = {
+        "cycle_id": str(uuid4()),
+        "started_at": started_at,
+        "scout_evaluations_offset": scout_event_offset,
+        "pipeline_status": "RUNNING",
+        "failed_agent": None,
+        "error": None,
+        "agents": [
+            {"agent": name, "status": "PENDING"}
+            for name in (
+                "SCOUT", "FILTER", "ANALYST", "GROK_DIRECTOR",
+                "OPPORTUNITY_RANKER", "RISK", "EXECUTOR", "PAPER_TRADER",
+            )
+        ],
+    }
+
     print("=" * 60)
     print("GAT | GROK AUTONOMOUS TRADER")
+    print(f"Cycle ID: {cycle['cycle_id']}")
     print(
-        "Pipeline: SCOUT -> FILTER -> ANALYST -> "
-        "RISK -> EXECUTOR -> LOGGER"
+        "Pipeline: SCOUT -> FILTER -> ANALYST -> GROK DIRECTOR -> "
+        "OPPORTUNITY RANKER -> RISK -> EXECUTOR -> PAPER TRADER -> LOGGER"
     )
     print("Trading execution: DISABLED")
     print("=" * 60)
 
-    # Fase 1: descubrimiento de tokens.
-    print("\n[1/6] Starting SCOUT...")
-    scout.main()
+    agents = [
+        ("SCOUT", scout),
+        ("FILTER", filter_agent),
+        ("ANALYST", analyst),
+        ("GROK_DIRECTOR", GrokDirector),
+        ("OPPORTUNITY_RANKER", opportunity_ranker),
+        ("RISK", risk),
+        ("EXECUTOR", executor),
+        ("PAPER_TRADER", paper_trader),
+    ]
 
-    # Fase 2: análisis de seguridad.
-    print("\n[2/6] Starting FILTER...")
-    filter_agent.main()
+    grok_result = None
 
-    # Fase 3: análisis de oportunidades.
-    print("\n[3/6] Starting ANALYST...")
-    analyst.main()
+    try:
+        for index, (name, agent) in enumerate(agents, start=1):
+            agent_state = cycle["agents"][index - 1]
+            agent_state["status"] = "RUNNING"
 
-    # Fase 4: evaluación de riesgo.
-    print("\n[4/6] Starting RISK...")
-    risk.main()
+            print(f"\n[{index}/8] Starting {name}...")
+            if name == "SCOUT" and listener_tokens is not None:
+                agent_result = agent.main(
+                    listener_tokens=listener_tokens
+                )
+            elif name == "GROK_DIRECTOR":
+                agent_result = agent.run_cycle(
+                    cycle_id=cycle["cycle_id"],
+                    scout_evaluations_offset=scout_event_offset,
+                )
+                if (
+                    not isinstance(agent_result, dict)
+                    or agent_result.get("status") != "COMPLETED"
+                    or not isinstance(agent_result.get("portfolio_directive"), dict)
+                    or not isinstance(agent_result.get("candidates"), list)
+                    or len(agent_result["candidates"])
+                    != agent_result.get("candidate_count")
+                ):
+                    raise RuntimeError(
+                        "GROK_DIRECTOR_REQUIRED: Grok no completó "
+                        "la evaluación de este ciclo."
+                    )
+                grok_result = agent_result
+                cycle["grok_director"] = {
+                    "status": agent_result["status"],
+                    "candidate_count": agent_result["candidate_count"],
+                    "requests_made": agent_result.get("requests_made", 0),
+                    "portfolio_directive": agent_result["portfolio_directive"],
+                    "usage": agent_result.get("usage", {}),
+                }
+            elif name == "PAPER_TRADER":
+                agent_result = agent.main(
+                    cycle_id=cycle["cycle_id"],
+                    grok_result=grok_result,
+                )
+            else:
+                agent_result = agent.main()
 
-    # Fase 5: autorización de simulación.
-    print("\n[5/6] Starting EXECUTOR...")
-    executor.main()
+            if name == "OPPORTUNITY_RANKER":
+                cycle["opportunity_ranker"] = (
+                    agent_result
+                    if isinstance(agent_result, dict)
+                    else {"status": "COMPLETED"}
+                )
 
-    # Fase 6: registro histórico.
-    print("\n[6/6] Starting LOGGER...")
-    logger.main()
+            if (
+                name == "PAPER_TRADER"
+                and isinstance(agent_result, dict)
+                and agent_result.get("status") == "DISABLED"
+            ):
+                agent_state["status"] = "DISABLED"
+            else:
+                agent_state["status"] = "COMPLETED"
+
+    except Exception as error:
+        cycle["pipeline_status"] = "FAILED"
+        cycle["failed_agent"] = name
+        cycle["error"] = f"{type(error).__name__}: {error}"
+        agent_state["status"] = "FAILED"
+
+        print(f"\nPIPELINE FAILED: {name}")
+
+        try:
+            print("\n[8/8] Starting LOGGER after failure...")
+            logger.main(cycle)
+        except Exception as logger_error:
+            print(f"LOGGER ALSO FAILED: {logger_error}")
+
+        raise
+
+    cycle["pipeline_status"] = "COMPLETED"
+
+    print("\n[8/8] Starting LOGGER...")
+    logger.main(cycle)
 
     print("\n" + "=" * 60)
     print("GAT | PIPELINE COMPLETED")
+    print(f"Cycle ID: {cycle['cycle_id']}")
     print("Trading execution: DISABLED")
     print("=" * 60)
 
+    return cycle
+
+
+
+
+async def run_service(
+    cycle_interval_seconds=None,
+    batch_window_seconds=None,
+    event_queue_size=None,
+    max_batch_size=None,
+    max_cycles=None,
+):
+    """Run the pipeline while the Solana Listener remains connected.
+
+    New mint events trigger an early pipeline cycle after a short batching
+    window. A periodic cycle also runs when no new mint events arrive.
+    The bounded event queue applies backpressure instead of dropping events.
+    """
+    import asyncio
+    import math
+
+    cycle_interval_seconds = (
+        settings.GAT_CYCLE_INTERVAL_SECONDS
+        if cycle_interval_seconds is None
+        else cycle_interval_seconds
+    )
+
+    batch_window_seconds = (
+        settings.GAT_LISTENER_BATCH_WINDOW_SECONDS
+        if batch_window_seconds is None
+        else batch_window_seconds
+    )
+
+    bi_market_data_interval_seconds = (
+        settings.BI_MARKET_DATA_INTERVAL_SECONDS
+    )
+    wallet_intelligence_interval_seconds = (
+        settings.GAT_WALLET_INTELLIGENCE_INTERVAL_SECONDS
+    )
+
+    event_queue_size = (
+        settings.GAT_LISTENER_EVENT_QUEUE_SIZE
+        if event_queue_size is None
+        else event_queue_size
+    )
+
+    max_batch_size = (
+        settings.GAT_LISTENER_MAX_BATCH_SIZE
+        if max_batch_size is None
+        else max_batch_size
+    )
+
+    worker_count = settings.GAT_LISTENER_WORKER_COUNT
+    listener_enabled = settings.GAT_LISTENER_ENABLED
+
+    for name, value in (
+        ("cycle_interval_seconds", cycle_interval_seconds),
+        ("batch_window_seconds", batch_window_seconds),
+        (
+            "bi_market_data_interval_seconds",
+            bi_market_data_interval_seconds,
+        ),
+        (
+            "wallet_intelligence_interval_seconds",
+            wallet_intelligence_interval_seconds,
+        ),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError(f"{name} debe ser un número positivo.")
+
+    for name, value in (
+        ("event_queue_size", event_queue_size),
+        ("max_batch_size", max_batch_size),
+        ("worker_count", worker_count),
+    ):
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 1
+        ):
+            raise ValueError(f"{name} debe ser un entero positivo.")
+
+    if max_cycles is not None and (
+        not isinstance(max_cycles, int)
+        or isinstance(max_cycles, bool)
+        or max_cycles < 1
+    ):
+        raise ValueError("max_cycles debe ser un entero positivo.")
+
+    if listener_enabled:
+        if not settings.SOLANA_RPC_URL:
+            raise RuntimeError(
+                "SOLANA_RPC_URL no está configurada. "
+                "El Listener necesita RPC para resolver los mints."
+            )
+
+        # Solo validar el endpoint cuando el Listener esté habilitado.
+        listener.resolve_websocket_endpoint(
+            rpc_url=settings.SOLANA_RPC_URL,
+            ws_url=settings.SOLANA_WS_URL or None,
+        )
+
+    event_queue = asyncio.Queue(maxsize=event_queue_size)
+
+    async def on_mint(record):
+        if not isinstance(record, dict):
+            return
+
+        mint = record.get("mint")
+
+        if not isinstance(mint, str) or not mint.strip():
+            return
+
+        # Si la cola está llena, esperamos. No descartamos el evento.
+        await event_queue.put(record)
+
+    listener_task = None
+
+    if listener_enabled:
+        listener_task = asyncio.create_task(
+            listener.run_listener(
+                on_mint=on_mint,
+                rpc_url=settings.SOLANA_RPC_URL,
+                ws_url=settings.SOLANA_WS_URL or None,
+                queue_size=event_queue_size,
+                worker_count=worker_count,
+            ),
+            name="gat-continuous-solana-listener",
+        )
+
+    def ensure_listener_running():
+        if listener_task is None:
+            return
+
+        if not listener_task.done():
+            return
+
+        if listener_task.cancelled():
+            raise RuntimeError("El Listener fue cancelado inesperadamente.")
+
+        error = listener_task.exception()
+
+        if error is not None:
+            raise RuntimeError(
+                "El Listener terminó debido a un error."
+            ) from error
+
+        raise RuntimeError(
+            "El Listener terminó inesperadamente."
+        )
+
+    async def execute_cycle(batch):
+        # El pipeline síncrono se ejecuta en un hilo para no bloquear
+        # la recepción de eventos WebSocket.
+        pipeline_task = asyncio.create_task(
+            asyncio.to_thread(main, listener_tokens=batch)
+        )
+
+        try:
+            await asyncio.shield(pipeline_task)
+        except asyncio.CancelledError:
+            # Evita dejar un ciclo de escritura ejecutándose en segundo plano.
+            await pipeline_task
+            raise
+
+    async def run_bi_market_data_worker():
+        """Recolecta OHLCV fuera del pipeline y sin solapar consultas."""
+        while True:
+            await asyncio.sleep(bi_market_data_interval_seconds)
+
+            collection_task = asyncio.create_task(
+                asyncio.to_thread(
+                    bi_market_data.collect_pending_market_data
+                ),
+                name="gat-bi-market-data-collection",
+            )
+
+            try:
+                result = await asyncio.shield(collection_task)
+
+            except asyncio.CancelledError:
+                # asyncio.to_thread no detiene el hilo al cancelar su tarea.
+                # Esperamos su terminación para evitar escrituras pendientes.
+                try:
+                    await collection_task
+                except Exception:
+                    pass
+                raise
+
+            except Exception as exc:
+                # No imprimir mensajes del proveedor ni posibles URLs internas.
+                print(
+                    "[BI] Collection failed; "
+                    f"error_type={type(exc).__name__}"
+                )
+                continue
+
+            if not isinstance(result, dict):
+                print("[BI] Collection returned an invalid result.")
+                continue
+
+            print(
+                "[BI] Collection completed: "
+                f"status={result.get('status', 'UNKNOWN')}, "
+                f"tokens_checked={result.get('tokens_checked', 0)}, "
+                f"requests_used={result.get('requests_used', 0)}, "
+                f"candles_added={result.get('candles_added', 0)}"
+            )
+
+            # Wallet signal evaluation is local/read-only and runs only after
+            # a wallet report exists; it never blocks the main pipeline.
+            if Path(settings.WALLET_INTELLIGENCE_OUTPUT).exists():
+                wallet_evaluation_task = asyncio.create_task(
+                    asyncio.to_thread(
+                        bi_wallet_intelligence.generate_wallet_signal_report
+                    ),
+                    name="gat-bi-wallet-signal-evaluation",
+                )
+                try:
+                    wallet_bi = await asyncio.shield(wallet_evaluation_task)
+                except asyncio.CancelledError:
+                    # Wait for the non-cancellable thread before shutdown.
+                    try:
+                        await wallet_evaluation_task
+                    except Exception:
+                        pass
+                    raise
+                except Exception as exc:
+                    print(
+                        "[BI][WALLET] Evaluation failed; "
+                        f"error_type={type(exc).__name__}"
+                    )
+                else:
+                    if isinstance(wallet_bi, dict):
+                        summary = wallet_bi.get("summary", {})
+                        print(
+                            "[BI][WALLET] Signal evaluation: "
+                            f"status={wallet_bi.get('status', 'UNKNOWN')}, "
+                            f"tokens={summary.get('tokens_total', 0)}, "
+                            f"with_market_anchor="
+                            f"{summary.get('tokens_with_market_anchor', 0)}"
+                        )
+
+    bi_worker_task = None
+    wallet_intelligence_worker_task = None
+    wallet_worker_activation_checked = False
+    completed_cycles = 0
+
+    async def run_wallet_intelligence_worker():
+        """Collect wallet evidence independently from the trading pipeline."""
+        while True:
+            collection_task = asyncio.create_task(
+                asyncio.to_thread(
+                    wallet_intelligence.collect_pending_wallet_intelligence
+                ),
+                name="gat-wallet-intelligence-collection",
+            )
+            try:
+                result = await asyncio.shield(collection_task)
+            except asyncio.CancelledError:
+                try:
+                    await collection_task
+                except Exception:
+                    pass
+                raise
+            except Exception as exc:
+                print(
+                    "[WALLET] Collection failed; "
+                    f"error_type={type(exc).__name__}"
+                )
+            else:
+                if not isinstance(result, dict):
+                    print("[WALLET] Collection returned an invalid result.")
+                else:
+                    print(
+                        "[WALLET] Collection completed: "
+                        f"status={result.get('status', 'UNKNOWN')}, "
+                        f"tokens_checked={result.get('tokens_checked', 0)}, "
+                        f"requests_used={result.get('requests_used', 0)}, "
+                        f"credits_estimated={result.get('credits_estimated', 0)}"
+                    )
+            await asyncio.sleep(wallet_intelligence_interval_seconds)
+    loop = asyncio.get_running_loop()
+    last_cycle_at = loop.time()
+    first_cycle = True
+
+    print("=" * 60)
+    print("GAT | CONTINUOUS SERVICE")
+    print(
+        f"Listener: {'ACTIVE' if listener_enabled else 'DISABLED'}"
+    )
+    print(
+        f"Periodic cycle: {cycle_interval_seconds:g} seconds"
+    )
+    if listener_enabled:
+        print(
+            f"Listener batch window: {batch_window_seconds:g} seconds"
+        )
+    else:
+        print("Discovery: PERIODIC SCOUT")
+    print("Trading execution: DISABLED")
+    print("=" * 60)
+
+    try:
+        # Dar oportunidad al Listener de iniciar antes del primer ciclo.
+        await asyncio.sleep(0)
+
+        while True:
+            ensure_listener_running()
+            batch = []
+
+            if first_cycle:
+                # Primer ciclo inmediato. Se incluyen eventos que hayan
+                # llegado durante el arranque.
+                first_cycle = False
+
+                while len(batch) < max_batch_size:
+                    try:
+                        batch.append(event_queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+
+            else:
+                # Esperar un evento nuevo o el vencimiento del ciclo
+                # periódico. Se comprueba el Listener como máximo cada
+                # segundo para detectar fallos sin esperar todo el intervalo.
+                next_periodic_cycle = (
+                    last_cycle_at + cycle_interval_seconds
+                )
+
+                while not batch and listener_enabled:
+                    ensure_listener_running()
+
+                    remaining = next_periodic_cycle - loop.time()
+
+                    if remaining <= 0:
+                        break
+
+                    try:
+                        event = await asyncio.wait_for(
+                            event_queue.get(),
+                            timeout=min(remaining, 1.0),
+                        )
+                    except asyncio.TimeoutError:
+                        continue
+
+                    batch = [event]
+
+                    # Agrupar eventos cercanos para reducir ciclos repetidos.
+                    deadline = loop.time() + batch_window_seconds
+
+                    while len(batch) < max_batch_size:
+                        ensure_listener_running()
+
+                        remaining_batch = deadline - loop.time()
+
+                        if remaining_batch <= 0:
+                            break
+
+                        try:
+                            event = await asyncio.wait_for(
+                                event_queue.get(),
+                                timeout=remaining_batch,
+                            )
+                        except asyncio.TimeoutError:
+                            break
+
+                        batch.append(event)
+
+                if not listener_enabled:
+                    remaining = next_periodic_cycle - loop.time()
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+
+            ensure_listener_running()
+
+            print(
+                f"\n[SERVICE] Starting pipeline cycle "
+                f"{completed_cycles + 1}; "
+                f"Listener mints: {len(batch)}"
+            )
+
+            await execute_cycle(batch)
+
+            completed_cycles += 1
+            last_cycle_at = loop.time()
+
+            # BI es independiente: se inicia después del primer ciclo
+            # y nunca se espera desde el pipeline operativo.
+            if (
+                bi_worker_task is None
+                and settings.BI_MARKET_DATA_ENABLED
+                and (
+                    max_cycles is None
+                    or completed_cycles < max_cycles
+                )
+            ):
+                bi_worker_task = asyncio.create_task(
+                    run_bi_market_data_worker(),
+                    name="gat-bi-market-data-worker",
+                )
+                print(
+                    "[BI] Background worker started: "
+                    f"interval={bi_market_data_interval_seconds:g}s"
+                )
+
+            # Wallet research is opt-in and fail-closed behind a local preflight.
+            if (
+                not wallet_worker_activation_checked
+                and settings.GAT_WALLET_INTELLIGENCE_ENABLED
+                and (
+                    max_cycles is None
+                    or completed_cycles < max_cycles
+                )
+            ):
+                wallet_worker_activation_checked = True
+                try:
+                    wallet_preflight = build_preflight_report()
+                except Exception as exc:
+                    wallet_preflight = {
+                        "activation_allowed": False,
+                        "activation_blocker": (
+                            f"PREFLIGHT_ERROR_{type(exc).__name__}"
+                        ),
+                    }
+
+                if wallet_preflight.get("activation_allowed") is True:
+                    wallet_intelligence_worker_task = asyncio.create_task(
+                        run_wallet_intelligence_worker(),
+                        name="gat-wallet-intelligence-worker",
+                    )
+                    print(
+                        "[WALLET] Background worker started: "
+                        f"interval={wallet_intelligence_interval_seconds:g}s"
+                    )
+                else:
+                    blocker = (
+                        wallet_preflight.get("activation_blocker")
+                        or "CONFIGURATION_INVALID"
+                    )
+                    print(
+                        "[WALLET] Background worker blocked: "
+                        f"activation_blocker={blocker}"
+                    )
+
+            if (
+                max_cycles is not None
+                and completed_cycles >= max_cycles
+            ):
+                break
+
+    finally:
+        if wallet_intelligence_worker_task is not None:
+            wallet_intelligence_worker_task.cancel()
+            await asyncio.gather(
+                wallet_intelligence_worker_task,
+                return_exceptions=True,
+            )
+            print("[WALLET] Background worker shutdown complete.")
+
+        if bi_worker_task is not None:
+            bi_worker_task.cancel()
+            await asyncio.gather(
+                bi_worker_task,
+                return_exceptions=True,
+            )
+            print("[BI] Background worker shutdown complete.")
+
+        if listener_task is not None:
+            listener_task.cancel()
+            await asyncio.gather(
+                listener_task,
+                return_exceptions=True,
+            )
+            print("[SERVICE] Listener shutdown complete.")
+        else:
+            print("[SERVICE] Listener shutdown skipped (disabled).")
+
+    print("[SERVICE] Continuous service stopped.")
+    return completed_cycles
+
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(run_service())

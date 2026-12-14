@@ -31,6 +31,8 @@ SOLANA_RPC = settings.SOLANA_RPC_URL
 
 TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
+
 SYSTEM_PROGRAM = "11111111111111111111111111111111"
 
 PUMPSWAP_PROGRAM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
@@ -133,10 +135,27 @@ _last_rpc_errors = {}
 # ============================================================
 
 
-def request_json(method, url, payload=None):
+class SolanaRPCRequestError(RuntimeError):
+    """Error HTTP de Solana RPC con clasificación de reintento."""
 
+    def __init__(
+        self,
+        message,
+        *,
+        retryable=False,
+        status_code=None,
+        retry_after=None,
+    ):
+        super().__init__(message)
+        self.retryable = retryable
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+def request_json(method, url, payload=None):
     global _rpc_http_requests
     global _rpc_budget_exhausted
+    global _last_rpc_request_time
 
     is_solana_rpc = (
         isinstance(url, str)
@@ -144,31 +163,81 @@ def request_json(method, url, payload=None):
         and url.rstrip("/") == SOLANA_RPC.rstrip("/")
     )
 
+    if is_solana_rpc:
+        if _rpc_http_requests >= RPC_MAX_HTTP_REQUESTS:
+            _rpc_budget_exhausted = True
+            print(
+                "[RPC BUDGET] HTTP request limit reached: "
+                f"{_rpc_http_requests}/{RPC_MAX_HTTP_REQUESTS}"
+            )
+            return None
+
+        _rpc_http_requests += 1
+
+        try:
+            from agents.solana_rpc import (
+                HeliusMonthlyBudgetError,
+                request_with_shared_limit,
+            )
+
+            response = request_with_shared_limit(
+                requests.request,
+                method,
+                url,
+                json=payload,
+                headers={"Accept": "application/json"},
+                timeout=TIMEOUT,
+                module="filter",
+                min_interval_seconds=RPC_MIN_INTERVAL_SECONDS,
+            )
+        except HeliusMonthlyBudgetError:
+            raise SolanaRPCRequestError(
+                "Helius monthly credit budget blocked the request",
+                retryable=False,
+            ) from None
+        except requests.RequestException as exc:
+            # No incluir exc: puede contener la URL y credenciales.
+            raise SolanaRPCRequestError(
+                "Solana RPC transport failure",
+                retryable=True,
+            ) from exc
+
+        status = response.status_code
+        if status >= 400:
+            from agents.solana_rpc import get_retry_after_seconds
+
+            retry_after = get_retry_after_seconds(response)
+
+            raise SolanaRPCRequestError(
+                f"Solana RPC HTTP status {status}",
+                retryable=status in {408, 429, 500, 502, 503, 504},
+                status_code=status,
+                retry_after=retry_after,
+            )
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise SolanaRPCRequestError(
+                "Solana RPC returned invalid JSON",
+                retryable=False,
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise SolanaRPCRequestError(
+                "Solana RPC returned a non-object JSON response",
+                retryable=False,
+            )
+
+        return data
+
+    # RugCheck conserva su política HTTP independiente.
     max_attempts = 4
     retry_status_codes = {429, 500, 502, 503, 504}
 
-
     for attempt in range(1, max_attempts + 1):
-
-        if is_solana_rpc:
-
-            if _rpc_http_requests >= RPC_MAX_HTTP_REQUESTS:
-
-                _rpc_budget_exhausted = True
-
-                print(
-                    "[RPC BUDGET] HTTP request limit reached: "
-                    f"{_rpc_http_requests}/{RPC_MAX_HTTP_REQUESTS}"
-                )
-
-                return None
-
-            _rpc_http_requests += 1
-
         try:
-
             response = requests.request(
-
                 method,
                 url,
                 json=payload,
@@ -177,56 +246,39 @@ def request_json(method, url, payload=None):
             )
 
             if response.status_code in retry_status_codes:
-
                 if attempt < max_attempts:
-
                     retry_after = response.headers.get("Retry-After")
-
                     try:
                         wait_seconds = float(retry_after)
                     except (TypeError, ValueError):
                         wait_seconds = 2 ** attempt
 
-                    wait_seconds = max(
-                        0,
-                        min(wait_seconds, 30),
-                    )
-
+                    wait_seconds = max(0, min(wait_seconds, 30))
                     print(
                         f"[FILTER RETRY] HTTP {response.status_code}. "
                         f"Intento {attempt}/{max_attempts}. "
                         f"Esperando {wait_seconds}s..."
                     )
-
                     time.sleep(wait_seconds)
                     continue
 
             response.raise_for_status()
-
             return response.json()
 
         except requests.RequestException as exc:
-
             if attempt < max_attempts:
-
-                wait_seconds = min(
-                    2 ** attempt,
-                    30,
-                )
-
+                wait_seconds = min(2 ** attempt, 30)
                 print(
-                    f"[FILTER RETRY] Error temporal. "
+                    "[FILTER RETRY] Error temporal en API externa. "
                     f"Intento {attempt}/{max_attempts}: {exc}"
                 )
-
                 time.sleep(wait_seconds)
                 continue
 
-            print(f"[FILTER API ERROR] {url}: {exc}")
+            print("[FILTER API ERROR] API externa no disponible.")
 
         except ValueError:
-
-            print(f"[FILTER API ERROR] Invalid JSON: {url}")
+            print("[FILTER API ERROR] Invalid JSON from external API.")
             return None
 
     return None
@@ -258,20 +310,14 @@ def get_rugcheck_insider_graph(mint):
 # ============================================================
 
 def rpc_call(method, params):
-
-    global _last_rpc_request_time
     global _last_rpc_errors
 
     _last_rpc_errors[method] = None
 
     if not SOLANA_RPC:
-
         reason = "SOLANA_RPC_URL is not configured in .env"
-
         _last_rpc_errors[method] = reason
-
         print(f"[RPC ERROR] {reason}")
-
         return None
 
     payload = {
@@ -294,98 +340,58 @@ def rpc_call(method, params):
     )
 
     for attempt in range(1, RPC_MAX_ATTEMPTS + 1):
+        try:
+            data = request_json(
+                "POST",
+                SOLANA_RPC,
+                payload,
+            )
 
-        # ----------------------------------------------------
-        # REQUEST RATE CONTROL
-        # ----------------------------------------------------
+        except SolanaRPCRequestError as exc:
+            reason = str(exc)
+            _last_rpc_errors[method] = reason
 
-        elapsed = (
-            time.monotonic() - _last_rpc_request_time
-        )
+            if exc.retryable and attempt < RPC_MAX_ATTEMPTS:
+                if exc.retry_after is not None:
+                    wait_seconds = min(exc.retry_after, 30)
+                else:
+                    wait_seconds = min(
+                        2 ** attempt,
+                        RPC_MAX_RETRY_WAIT,
+                    )
 
-        remaining = (
-            RPC_MIN_INTERVAL_SECONDS - elapsed
-        )
+                print(
+                    f"[RPC RETRY] {method}: {reason}. "
+                    f"Intento {attempt}/{RPC_MAX_ATTEMPTS}. "
+                    f"Esperando {wait_seconds}s..."
+                )
+                time.sleep(wait_seconds)
+                continue
 
-        if remaining > 0:
-            time.sleep(remaining)
-
-        _last_rpc_request_time = time.monotonic()
-
-        # ----------------------------------------------------
-        # SEND REQUEST
-        # ----------------------------------------------------
-
-
-        data = request_json(
-            "POST",
-            SOLANA_RPC,
-            payload,
-        )
+            print(f"[RPC ERROR] {method}: {reason}")
+            return None
 
         if _rpc_budget_exhausted:
-
             reason = (
                 "Solana RPC HTTP request budget exhausted: "
                 f"{_rpc_http_requests}/{RPC_MAX_HTTP_REQUESTS}"
             )
-
             _last_rpc_errors[method] = reason
-
             print(f"[RPC ERROR] {method}: {reason}")
-
             return None
 
         if not isinstance(data, dict):
-            reason = (
-                "HTTP handler returned no valid JSON-RPC response. "
-                "Check preceding FILTER API ERROR messages."
-            )
-
+            reason = "No valid JSON-RPC response received"
             _last_rpc_errors[method] = reason
-
-            if attempt < RPC_MAX_ATTEMPTS:
-
-                wait_seconds = min(
-                    2 ** attempt,
-                    RPC_MAX_RETRY_WAIT,
-                )
-
-                print(
-                    f"[RPC RETRY] {method}: "
-                    f"{reason} "
-                    f"Intento {attempt}/{RPC_MAX_ATTEMPTS}. "
-                    f"Esperando {wait_seconds}s..."
-                )
-
-                time.sleep(wait_seconds)
-                continue
-
-            print(
-                f"[RPC ERROR] {method}: "
-                f"{reason}"
-            )
-
+            print(f"[RPC ERROR] {method}: {reason}")
             return None
 
-        # ----------------------------------------------------
-        # JSON-RPC ERROR HANDLING
-        # ----------------------------------------------------
-
         error = data.get("error")
-
         if error:
-
             if isinstance(error, dict):
-
                 error_code = error.get("code")
-
-                error_message = str(
-                    error.get("message", "")
-                )
-
+                error_message = str(error.get("message", ""))
             else:
-
                 error_code = None
                 error_message = str(error)
 
@@ -393,66 +399,43 @@ def rpc_call(method, params):
                 f"JSON-RPC error "
                 f"(code={error_code}): {error_message}"
             )
-
             _last_rpc_errors[method] = reason
 
             normalized_message = error_message.lower()
-
             retryable = any(
                 message in normalized_message
                 for message in retryable_messages
             )
 
             if retryable and attempt < RPC_MAX_ATTEMPTS:
-
                 wait_seconds = min(
                     2 ** attempt,
                     RPC_MAX_RETRY_WAIT,
                 )
-
                 print(
-                    f"[RPC RETRY] {method}: "
-                    f"{reason}. "
+                    f"[RPC RETRY] {method}: {reason}. "
                     f"Intento {attempt}/{RPC_MAX_ATTEMPTS}. "
                     f"Esperando {wait_seconds}s..."
                 )
-
                 time.sleep(wait_seconds)
                 continue
 
-            print(
-                f"[RPC ERROR] {method}: {reason}"
-            )
-
+            print(f"[RPC ERROR] {method}: {reason}")
             return None
 
-        # ----------------------------------------------------
-        # RESULT VALIDATION
-        # ----------------------------------------------------
-
         if "result" not in data:
-
-            reason = (
-                "JSON-RPC response does not contain result"
-            )
-
+            reason = "JSON-RPC response does not contain result"
             _last_rpc_errors[method] = reason
-
-            print(
-                f"[RPC ERROR] {method}: {reason}"
-            )
-
+            print(f"[RPC ERROR] {method}: {reason}")
             return None
 
         _last_rpc_errors[method] = None
-
         return data["result"]
 
     reason = "Maximum RPC attempts exceeded"
-
     _last_rpc_errors[method] = reason
-
     return None
+
 
 def get_account_info(address):
 
@@ -724,6 +707,65 @@ def decode_spl_token_account(data):
     }
 
 # ============================================================
+
+def decode_mint_authorities(data):
+
+    if not isinstance(data, bytes):
+        raise ValueError(
+            "SPL Mint account data must be bytes"
+        )
+
+    if len(data) < 82:
+        raise ValueError(
+            "SPL Mint account data is incomplete"
+        )
+
+    mint_authority_option = int.from_bytes(
+        data[0:4],
+        byteorder="little",
+    )
+
+    freeze_authority_option = int.from_bytes(
+        data[46:50],
+        byteorder="little",
+    )
+
+    if mint_authority_option not in (0, 1):
+        raise ValueError(
+            "Invalid mint authority COption"
+        )
+
+    if freeze_authority_option not in (0, 1):
+        raise ValueError(
+            "Invalid freeze authority COption"
+        )
+
+    initialized = data[45]
+
+    if initialized != 1:
+        raise ValueError(
+            "SPL Mint account is not initialized"
+        )
+
+    mint_authority = None
+    freeze_authority = None
+
+    if mint_authority_option == 1:
+        mint_authority = base58_encode(data[4:36])
+
+    if freeze_authority_option == 1:
+        freeze_authority = base58_encode(data[50:82])
+
+    return {
+        "mint_authority": mint_authority,
+        "freeze_authority": freeze_authority,
+        "mint_authority_active": mint_authority is not None,
+        "freeze_authority_active": freeze_authority is not None,
+        "supply": int.from_bytes(data[36:44], byteorder="little"),
+        "decimals": data[44],
+        "initialized": True,
+    }
+
 # BASE58 ENCODING
 # ============================================================
 
@@ -1338,6 +1380,69 @@ def verify_token_account(
     }
 
 
+def _verify_pumpswap_pool_identity(pool_address, pool):
+    """Verify the PumpSwap Pool PDA and its Token-2022 LP mint PDA."""
+    if not isinstance(pool, dict):
+        raise ValueError("PumpSwap pool state is invalid")
+
+    index = pool.get("index")
+    if (
+        isinstance(index, bool)
+        or not isinstance(index, int)
+        or not 0 <= index <= 65535
+    ):
+        raise ValueError("PumpSwap pool index is invalid")
+
+    try:
+        program_id = Pubkey.from_string(PUMPSWAP_PROGRAM)
+        creator = Pubkey.from_string(pool["creator"])
+        base_mint = Pubkey.from_string(pool["base_mint"])
+        quote_mint = Pubkey.from_string(pool["quote_mint"])
+        pool_key = Pubkey.from_string(pool_address)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("PumpSwap pool PDA inputs are invalid") from None
+
+    derived_pool, derived_bump = Pubkey.find_program_address(
+        [
+            b"pool",
+            index.to_bytes(2, "little"),
+            bytes(creator),
+            bytes(base_mint),
+            bytes(quote_mint),
+        ],
+        program_id,
+    )
+
+    if derived_pool != pool_key:
+        raise ValueError("PumpSwap pool address does not match its PDA")
+
+    pool_bump = pool.get("pool_bump")
+    if (
+        isinstance(pool_bump, bool)
+        or not isinstance(pool_bump, int)
+        or pool_bump != derived_bump
+    ):
+        raise ValueError("PumpSwap pool bump does not match its PDA")
+
+    derived_lp_mint, _ = Pubkey.find_program_address(
+        [b"pool_lp_mint", bytes(derived_pool)],
+        program_id,
+    )
+
+    try:
+        recorded_lp_mint = Pubkey.from_string(pool["lp_mint"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("PumpSwap LP mint address is invalid") from None
+
+    if derived_lp_mint != recorded_lp_mint:
+        raise ValueError("PumpSwap LP mint does not match its PDA")
+
+    return {
+        "pool_pda": str(derived_pool),
+        "lp_mint_pda": str(derived_lp_mint),
+    }
+
+
 # ============================================================
 # PUMPSWAP LP VERIFIER
 # ============================================================
@@ -1355,10 +1460,15 @@ def verify_pumpswap_pool(
         "pool_verified": False,
         "pair_verified": False,
         "lp_mint_verified": False,
+        "pool_pda_verified": False,
+        "lp_mint_pda_verified": False,
         "vaults_verified": False,
+        "mint_authority_classification": "UNVERIFIED",
+        "mint_authority_matches_pool": False,
         "lock_verified": False,
         "status": "UNVERIFIED",
         "warnings": [],
+        "critical": [],
     }
 
     try:
@@ -1373,8 +1483,11 @@ def verify_pumpswap_pool(
 
         pool_data = decode_account_data(pool_account)
         pool = decode_pumpswap_pool(pool_data)
+        _verify_pumpswap_pool_identity(pool_address, pool)
 
         result["pool_verified"] = True
+        result["pool_pda_verified"] = True
+        result["lp_mint_pda_verified"] = True
 
         if token_mint not in (pool["base_mint"], pool["quote_mint"]):
             raise ValueError("Analyzed token does not match pool mints")
@@ -1407,16 +1520,14 @@ def verify_pumpswap_pool(
 
         lp_owner = lp_account.get("owner")
 
-        if lp_owner not in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM):
-            raise ValueError("LP mint has an unexpected token program")
+        if lp_owner != TOKEN_2022_PROGRAM:
+            raise ValueError("PumpSwap LP mint must be owned by Token-2022")
 
         lp_raw = decode_account_data(lp_account)
+        lp_mint_data = decode_mint_authorities(lp_raw)
 
-        if len(lp_raw) < 82:
-            raise ValueError("LP mint account data is incomplete")
-
-        raw_supply = int.from_bytes(lp_raw[36:44], "little")
-        raw_decimals = lp_raw[44]
+        raw_supply = lp_mint_data["supply"]
+        raw_decimals = lp_mint_data["decimals"]
 
         supply_info = get_token_supply(pool["lp_mint"])
 
@@ -1431,6 +1542,29 @@ def verify_pumpswap_pool(
 
         if raw_decimals != rpc_decimals:
             raise ValueError("LP mint decimals mismatch between account data and RPC")
+
+        mint_authority_matches_pool = (
+            lp_mint_data["mint_authority_active"]
+            and lp_mint_data["mint_authority"] == pool_address
+        )
+
+        if not lp_mint_data["mint_authority_active"]:
+            mint_authority_classification = "REVOKED"
+        elif mint_authority_matches_pool:
+            # PumpSwap uses the verified Pool PDA to mint LP tokens on deposits.
+            mint_authority_classification = "EXPECTED_PUMPSWAP_POOL_PDA"
+        else:
+            mint_authority_classification = "UNEXPECTED_ACTIVE_AUTHORITY"
+            result["critical"].append(
+                "PumpSwap LP mint has unexpected active mint authority: "
+                + lp_mint_data["mint_authority"]
+            )
+
+        if lp_mint_data["freeze_authority_active"]:
+            result["critical"].append(
+                "PumpSwap LP mint has active freeze authority: "
+                + lp_mint_data["freeze_authority"]
+            )
 
         original_supply = int(pool["lp_supply"])
 
@@ -1453,6 +1587,12 @@ def verify_pumpswap_pool(
             "burn_status": burn_status,
             "lp_mint": pool["lp_mint"],
             "lp_owner": lp_owner,
+            "mint_authority": lp_mint_data["mint_authority"],
+            "mint_authority_classification": mint_authority_classification,
+            "mint_authority_matches_pool": mint_authority_matches_pool,
+            "freeze_authority": lp_mint_data["freeze_authority"],
+            "mint_authority_active": lp_mint_data["mint_authority_active"],
+            "freeze_authority_active": lp_mint_data["freeze_authority_active"],
             "base_mint": pool["base_mint"],
             "quote_mint": pool["quote_mint"],
             "original_lp_supply": original_supply,
@@ -2454,6 +2594,7 @@ def verify_liquidity_markets(
 
     results = []
     warnings = []
+    critical = []
 
     if not isinstance(markets, list):
 
@@ -2463,6 +2604,7 @@ def verify_liquidity_markets(
             "warnings": [
                 "Market information unavailable for LP verification"
             ],
+            "critical": [],
         }
 
     for index, market in enumerate(markets):
@@ -2522,6 +2664,7 @@ def verify_liquidity_markets(
                 "status": "IGNORED_LOW_LIQUIDITY",
                 "market_liquidity_usd": market_liquidity,
                 "warnings": [],
+                "critical": [],
             }
 
             if market_type in (
@@ -2547,6 +2690,26 @@ def verify_liquidity_markets(
                     warnings.append(
                         f"{market_type} {pool_address}: {warning}"
                     )
+
+                for finding in structural_verification.get(
+                    "critical", []
+                ):
+
+                    critical.append(
+                        f"{market_type} {pool_address}: {finding}"
+                    )
+
+            else:
+
+                warning = (
+                    "Low-liquidity market was not independently "
+                    "verified structurally"
+                )
+
+                low_liquidity_item["warnings"].append(warning)
+                warnings.append(
+                    f"{market_type} {pool_address}: {warning}"
+                )
 
             results.append(low_liquidity_item)
 
@@ -2634,6 +2797,12 @@ def verify_liquidity_markets(
 
         results.append(item)
 
+        for finding in item.get("critical", []):
+
+            critical.append(
+                f"{market_type} {pool_address}: {finding}"
+            )
+
         for warning in item.get("warnings", []):
 
             warnings.append(
@@ -2644,6 +2813,7 @@ def verify_liquidity_markets(
         "available": bool(results),
         "markets": results,
         "warnings": warnings,
+        "critical": critical,
         "meaningful_markets_checked": sum(
             item.get("status") != "IGNORED_LOW_LIQUIDITY"
             for item in results
@@ -2773,9 +2943,11 @@ def get_transaction_signatures(address, limit=20, before=None):
 
         signature = item.get("signature")
 
-        if not isinstance(signature, str) or not signature:
+        if not isinstance(signature, str) or not signature.strip():
             malformed_records += 1
             continue
+
+        signature = signature.strip()
 
         block_time = item.get("blockTime")
         slot = item.get("slot")
@@ -2814,8 +2986,11 @@ def get_transaction_signatures(address, limit=20, before=None):
 
             last_signature = last_item.get("signature")
 
-            if isinstance(last_signature, str) and last_signature:
-                next_before = last_signature
+            if (
+                isinstance(last_signature, str)
+                and last_signature.strip()
+            ):
+                next_before = last_signature.strip()
 
     return {
         "available": True,
@@ -2848,6 +3023,8 @@ def get_transaction_signature_history(
             "signatures_received": 0,
             "pages_fetched": 0,
             "complete": False,
+            "has_more": False,
+            "next_before": None,
             "error": "Invalid maximum signatures",
         }
 
@@ -2864,6 +3041,8 @@ def get_transaction_signature_history(
             "signatures_received": 0,
             "pages_fetched": 0,
             "complete": False,
+            "has_more": False,
+            "next_before": None,
             "error": "Invalid page size",
         }
 
@@ -2880,6 +3059,8 @@ def get_transaction_signature_history(
             "signatures_received": 0,
             "pages_fetched": 0,
             "complete": False,
+            "has_more": False,
+            "next_before": None,
             "error": "Invalid maximum pages",
         }
 
@@ -2908,13 +3089,15 @@ def get_transaction_signature_history(
             before=cursor,
         )
 
-        if not page.get("available"):
-
-            error = page.get("error") or "Signature page unavailable"
+        if not isinstance(page, dict) or page.get("available") is not True:
+            error = (
+                page.get("error")
+                if isinstance(page, dict)
+                else None
+            ) or "Signature page unavailable"
             break
 
         pages_fetched += 1
-
 
         page_malformed_records = page.get(
             "malformed_records",
@@ -2929,8 +3112,14 @@ def get_transaction_signature_history(
             page_malformed_records = 0
 
         malformed_records_detected = 0
+        page_signatures = page.get("signatures")
 
-        for item in page.get("signatures", []):
+        if not isinstance(page_signatures, list):
+            error = "Invalid signature records response"
+            malformed_records += page_malformed_records
+            break
+
+        for item in page_signatures:
 
             if not isinstance(item, dict):
                 malformed_records_detected += 1
@@ -2956,11 +3145,15 @@ def get_transaction_signature_history(
             malformed_records_detected,
         )
 
-        if len(signatures) >= max_signatures:
+        page_has_more = page.get("has_more")
+
+        if not isinstance(page_has_more, bool):
+            error = "Invalid pagination continuation status"
             break
 
-        if not page.get("has_more"):
+        if not page_has_more:
             complete = True
+            cursor = None
             break
 
         next_cursor = page.get("next_before")
@@ -2976,15 +3169,10 @@ def get_transaction_signature_history(
         seen_cursors.add(next_cursor)
         cursor = next_cursor
 
-    has_more = (
-        pages_fetched > 0
-        and not complete
-        and (
-            error is not None
-            or pages_fetched >= max_pages
-            or len(signatures) >= max_signatures
-        )
-    )
+        if len(signatures) >= max_signatures:
+            break
+
+    has_more = pages_fetched > 0 and not complete
 
     return {
         "available": pages_fetched > 0,
@@ -2998,6 +3186,7 @@ def get_transaction_signature_history(
         "next_before": cursor,
         "error": error,
     }
+
 
 def get_transaction_details(signature):
 
@@ -3017,7 +3206,7 @@ def get_transaction_details(signature):
             {
                 "encoding": "jsonParsed",
                 "commitment": "confirmed",
-                "maxSupportedTransactionVersion": 0,
+                "maxSupportedTransactionVersion": 1,
             },
         ],
     )
@@ -3078,6 +3267,659 @@ def get_transaction_details(signature):
         "failed": False,
         "error": None,
     }
+
+
+def analyze_wallet_native_balance_changes(
+    wallet,
+    transaction_data,
+):
+    """Extract native SOL balance movement without classifying trades."""
+
+    def unavailable(error):
+        return {
+            "available": False,
+            "wallet": wallet,
+            "account_index": None,
+            "pre_balance_lamports": None,
+            "post_balance_lamports": None,
+            "native_balance_delta_lamports": None,
+            "fee_lamports": None,
+            "fee_payer": None,
+            "delta_excluding_network_fee_lamports": None,
+            "complete": False,
+            "error": error,
+        }
+
+    if not isinstance(wallet, str) or not wallet.strip():
+        return unavailable("Invalid wallet address")
+
+    wallet = wallet.strip()
+
+    if not isinstance(transaction_data, dict):
+        return unavailable("Invalid transaction details")
+
+    if transaction_data.get("available") is not True:
+        return unavailable("Transaction details unavailable")
+
+    transaction = transaction_data.get("transaction")
+    meta = transaction_data.get("meta")
+
+    if not isinstance(transaction, dict) or not isinstance(meta, dict):
+        return unavailable("Transaction or metadata unavailable")
+
+    if meta.get("err") is not None:
+        return unavailable("Transaction execution failed")
+
+    message = transaction.get("message")
+
+    if not isinstance(message, dict):
+        return unavailable("Transaction message unavailable")
+
+    account_keys = message.get("accountKeys")
+    pre_balances = meta.get("preBalances")
+    post_balances = meta.get("postBalances")
+    fee = meta.get("fee")
+
+    if not isinstance(account_keys, list) or not account_keys:
+        return unavailable("Transaction account keys unavailable")
+
+    if not isinstance(pre_balances, list):
+        return unavailable("Pre-SOL balances unavailable")
+
+    if not isinstance(post_balances, list):
+        return unavailable("Post-SOL balances unavailable")
+
+    if len(account_keys) != len(pre_balances):
+        return unavailable("Pre-SOL balance count does not match account keys")
+
+    if len(account_keys) != len(post_balances):
+        return unavailable("Post-SOL balance count does not match account keys")
+
+    if (
+        not isinstance(fee, int)
+        or isinstance(fee, bool)
+        or fee < 0
+    ):
+        return unavailable("Invalid transaction fee")
+
+    normalized_keys = []
+
+    for key in account_keys:
+        if isinstance(key, str) and key:
+            normalized_keys.append(key)
+            continue
+
+        if isinstance(key, dict):
+            pubkey = key.get("pubkey")
+            if isinstance(pubkey, str) and pubkey:
+                normalized_keys.append(pubkey)
+                continue
+
+        return unavailable("Malformed transaction account key")
+
+    wallet_indices = [
+        index
+        for index, key in enumerate(normalized_keys)
+        if key == wallet
+    ]
+
+    if not wallet_indices:
+        return unavailable("Wallet not present in transaction account keys")
+
+    if len(wallet_indices) != 1:
+        return unavailable("Wallet appears more than once in account keys")
+
+    account_index = wallet_indices[0]
+
+    pre_balance = pre_balances[account_index]
+    post_balance = post_balances[account_index]
+
+    for value in (pre_balance, post_balance):
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 0
+        ):
+            return unavailable("Malformed native SOL balance")
+
+    fee_payer = account_index == 0
+    native_delta = post_balance - pre_balance
+
+    adjusted_delta = (
+        native_delta + fee
+        if fee_payer
+        else native_delta
+    )
+
+    return {
+        "available": True,
+        "wallet": wallet,
+        "account_index": account_index,
+        "pre_balance_lamports": pre_balance,
+        "post_balance_lamports": post_balance,
+        "native_balance_delta_lamports": native_delta,
+        "fee_lamports": fee,
+        "fee_payer": fee_payer,
+        "delta_excluding_network_fee_lamports": adjusted_delta,
+        "complete": True,
+        "error": None,
+    }
+
+
+def analyze_wallet_transaction_balance_changes(
+    wallet,
+    transaction_data,
+):
+    """Aggregate confirmed token balance deltas for one wallet."""
+
+    def unavailable(error):
+        return {
+            "available": False,
+            "wallet": wallet,
+            "token_deltas": [],
+            "token_mints_analyzed": 0,
+            "malformed_balance_records": 0,
+            "complete": False,
+            "error": error,
+        }
+
+    if not isinstance(wallet, str) or not wallet.strip():
+        return unavailable("Invalid wallet address")
+
+    if not isinstance(transaction_data, dict):
+        return unavailable("Invalid transaction details")
+
+    if transaction_data.get("available") is not True:
+        return unavailable("Transaction details unavailable")
+
+    transaction = transaction_data.get("transaction")
+    meta = transaction_data.get("meta")
+
+    if not isinstance(transaction, dict) or not isinstance(meta, dict):
+        return unavailable("Transaction or metadata unavailable")
+
+    if meta.get("err") is not None:
+        return unavailable("Transaction execution failed")
+
+    message = transaction.get("message")
+
+    if not isinstance(message, dict):
+        return unavailable("Transaction message unavailable")
+
+    account_keys = message.get("accountKeys")
+    pre_balances = meta.get("preTokenBalances")
+    post_balances = meta.get("postTokenBalances")
+
+    if not isinstance(account_keys, list):
+        return unavailable("Account keys unavailable")
+
+    if not isinstance(pre_balances, list):
+        return unavailable("Pre-token balances unavailable")
+
+    if not isinstance(post_balances, list):
+        return unavailable("Post-token balances unavailable")
+
+    if not account_keys:
+        return unavailable("Transaction account keys are empty")
+
+    totals = {
+        "pre": {},
+        "post": {},
+    }
+
+    account_counts = {}
+    seen_account_indices = {
+        "pre": set(),
+        "post": set(),
+    }
+    malformed_records = 0
+    inconsistent_decimals = set()
+
+    for side, records in (
+        ("pre", pre_balances),
+        ("post", post_balances),
+    ):
+        for record in records:
+
+            if not isinstance(record, dict):
+                malformed_records += 1
+                continue
+
+            owner = record.get("owner")
+
+            if not isinstance(owner, str) or not owner:
+                malformed_records += 1
+                continue
+
+            if owner != wallet.strip():
+                continue
+
+            account_index = record.get("accountIndex")
+            mint = record.get("mint")
+            token_amount = record.get("uiTokenAmount")
+
+            if (
+                not isinstance(account_index, int)
+                or isinstance(account_index, bool)
+                or account_index < 0
+                or account_index >= len(account_keys)
+            ):
+                malformed_records += 1
+                continue
+
+            if not isinstance(mint, str) or not mint:
+                malformed_records += 1
+                continue
+
+            if not isinstance(token_amount, dict):
+                malformed_records += 1
+                continue
+
+            amount = token_amount.get("amount")
+            decimals = token_amount.get("decimals")
+
+            if (
+                not isinstance(amount, str)
+                or not amount.isdigit()
+            ):
+                malformed_records += 1
+                continue
+
+            if (
+                not isinstance(decimals, int)
+                or isinstance(decimals, bool)
+                or decimals < 0
+                or decimals > 255
+            ):
+                malformed_records += 1
+                continue
+
+            if account_index in seen_account_indices[side]:
+                malformed_records += 1
+                continue
+
+            seen_account_indices[side].add(account_index)
+
+            existing = totals[side].get(mint)
+
+            if existing is None:
+                totals[side][mint] = {
+                    "amount": 0,
+                    "decimals": decimals,
+                }
+
+            elif existing["decimals"] != decimals:
+                inconsistent_decimals.add(mint)
+                continue
+
+            totals[side][mint]["amount"] += int(amount)
+
+            account_counts.setdefault(mint, set()).add(
+                account_index
+            )
+
+    token_deltas = []
+
+    all_mints = set(totals["pre"]) | set(totals["post"])
+
+    for mint in sorted(all_mints):
+
+        if mint in inconsistent_decimals:
+            continue
+
+        before = totals["pre"].get(mint)
+        after = totals["post"].get(mint)
+
+        before_amount = before["amount"] if before else 0
+        after_amount = after["amount"] if after else 0
+
+        before_decimals = before["decimals"] if before else None
+        after_decimals = after["decimals"] if after else None
+
+        if (
+            before_decimals is not None
+            and after_decimals is not None
+            and before_decimals != after_decimals
+        ):
+            inconsistent_decimals.add(mint)
+            continue
+
+        decimals = (
+            after_decimals
+            if after_decimals is not None
+            else before_decimals
+        )
+
+        delta = after_amount - before_amount
+
+        if delta == 0:
+            continue
+
+        token_deltas.append({
+            "mint": mint,
+            "pre_amount_raw": str(before_amount),
+            "post_amount_raw": str(after_amount),
+            "delta_amount_raw": str(delta),
+            "decimals": decimals,
+            "account_count": len(account_counts.get(mint, set())),
+        })
+
+    return {
+        "available": True,
+        "wallet": wallet.strip(),
+        "token_deltas": token_deltas,
+        "token_mints_analyzed": len(all_mints),
+        "malformed_balance_records": malformed_records,
+        "inconsistent_decimals": sorted(inconsistent_decimals),
+        "complete": (
+            malformed_records == 0
+            and len(inconsistent_decimals) == 0
+        ),
+        "error": None,
+    }
+
+
+
+
+def identify_protocol_swap_instruction(program_id, instruction):
+    """Decode known Anchor swap instructions; never infer direction from balances."""
+
+    import hashlib
+
+    protocols = {
+        PUMPSWAP_PROGRAM: {
+            "name": "PUMPSWAP",
+            "instructions": {
+                "buy": "BUY",
+                "buy_exact_quote_in": "BUY",
+                "sell": "SELL",
+                "buy_v2": "BUY",
+                "buy_exact_quote_in_v2": "BUY",
+                "sell_v2": "SELL",
+            },
+        },
+        RAYDIUM_CLMM_PROGRAM: {
+            "name": "RAYDIUM_CLMM",
+            "instructions": {
+                "swap": None,
+                "swap_v2": None,
+                "swap_router_base_in": None,
+            },
+        },
+        METEORA_DLMM_PROGRAM: {
+            "name": "METEORA_DLMM",
+            "instructions": {
+                "swap": None,
+                "swap2": None,
+                "swap_exact_out": None,
+                "swap_exact_out2": None,
+                "swap_with_price_impact": None,
+                "swap_with_price_impact2": None,
+            },
+        },
+        METEORA_DAMM_V2_PROGRAM: {
+            "name": "METEORA_DAMM_V2",
+            "instructions": {
+                "swap": None,
+                "swap2": None,
+            },
+        },
+    }
+
+    protocol = protocols.get(program_id)
+
+    result = {
+        "recognized_protocol": protocol is not None,
+        "protocol": protocol["name"] if protocol else None,
+        "is_swap": False,
+        "instruction_name": None,
+        "trade_direction": "UNKNOWN",
+        "evidence": None,
+    }
+
+    if protocol is None or not isinstance(instruction, dict):
+        return result
+
+    known = protocol["instructions"]
+
+    # Discriminadores contrastados con el IDL oficial pump_amm.json.
+    verified_discriminators = {
+        PUMPSWAP_PROGRAM: {
+            "buy": bytes.fromhex("66063d1201daebea"),
+            "buy_exact_quote_in": bytes.fromhex("c62e1552b4d9e870"),
+            "sell": bytes.fromhex("33e685a4017f83ad"),
+            "buy_v2": bytes.fromhex("b817ee6167c5d33d"),
+            "buy_exact_quote_in_v2": bytes.fromhex("c2ab1c46684d5b2f"),
+            "sell_v2": bytes.fromhex("5df6823ce7e940b2"),
+        },
+        # Raydium: bytes derivados de instrucciones del código oficial.
+        RAYDIUM_CLMM_PROGRAM: {
+            "swap": bytes.fromhex("f8c69e91e17587c8"),
+            "swap_v2": bytes.fromhex("2b04ed0b1ac91e62"),
+            "swap_router_base_in": bytes.fromhex("457d73daf5baf2c4"),
+        },
+        # Meteora DLMM: discriminadores contrastados directamente
+        # con MeteoraAg/dlmm-sdk/idls/dlmm.json.
+        METEORA_DLMM_PROGRAM: {
+            "swap": bytes.fromhex("f8c69e91e17587c8"),
+            "swap2": bytes.fromhex("414b3f4ceb5b5b88"),
+            "swap_exact_out": bytes.fromhex("fa49652126cf4bb8"),
+            "swap_exact_out2": bytes.fromhex("2bd7f784893cf351"),
+            "swap_with_price_impact": bytes.fromhex("38ade6d0ade49ccd"),
+            "swap_with_price_impact2": bytes.fromhex("4a62c0d6b1334b33"),
+        },
+        # Meteora DAMM v2: discriminadores contrastados directamente
+        # con MeteoraAg/damm-v2-sdk/src/idl/cp_amm.json.
+        METEORA_DAMM_V2_PROGRAM: {
+            "swap": bytes.fromhex("f8c69e91e17587c8"),
+            "swap2": bytes.fromhex("414b3f4ceb5b5b88"),
+        },
+    }
+
+    parsed = instruction.get("parsed")
+    if isinstance(parsed, dict):
+        parsed_name = parsed.get("type")
+        if isinstance(parsed_name, str) and parsed_name in known:
+            result.update({
+                "is_swap": True,
+                "instruction_name": parsed_name,
+                "trade_direction": known[parsed_name] or "UNKNOWN",
+                "evidence": "PARSED_INSTRUCTION_TYPE",
+            })
+            return result
+
+    encoded = instruction.get("data")
+    if not isinstance(encoded, str) or not encoded:
+        return result
+
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    values = {char: index for index, char in enumerate(alphabet)}
+
+    number = 0
+    try:
+        for char in encoded:
+            number = number * 58 + values[char]
+    except KeyError:
+        return result
+
+    decoded = (
+        (b"\\x00" * (len(encoded) - len(encoded.lstrip("1"))))
+        + (number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b"")
+    )
+
+    if len(decoded) < 8:
+        return result
+
+    discriminator = decoded[:8]
+
+    official = verified_discriminators.get(program_id, {})
+
+    for instruction_name, direction in known.items():
+        expected = official.get(instruction_name)
+
+        if expected is not None:
+            evidence = (
+                "OFFICIAL_SOURCE_ANCHOR_DERIVED"
+                if program_id == RAYDIUM_CLMM_PROGRAM
+                else "OFFICIAL_IDL_DISCRIMINATOR"
+            )
+        else:
+            expected = hashlib.sha256(
+                f"global:{instruction_name}".encode("utf-8")
+            ).digest()[:8]
+            evidence = "ANCHOR_DISCRIMINATOR_DERIVED"
+
+        if discriminator == expected:
+            result.update({
+                "is_swap": True,
+                "instruction_name": instruction_name,
+                "trade_direction": direction or "UNKNOWN",
+                "evidence": evidence,
+            })
+            return result
+
+    return result
+
+
+def extract_protocol_instruction_activity(transaction_data):
+    """Inventory known swap-capable protocol activity without classifying trades."""
+
+    def unavailable(error):
+        return {
+            "available": False,
+            "protocol_instructions": [],
+            "protocol_instruction_count": 0,
+            "swap_instruction_count": 0,
+            "malformed_instruction_records": 0,
+            "complete": False,
+            "error": error,
+        }
+
+    if not isinstance(transaction_data, dict):
+        return unavailable("Invalid transaction data")
+
+    if transaction_data.get("available") is False:
+        return unavailable("Transaction details unavailable")
+
+    transaction = transaction_data.get("transaction")
+    meta = transaction_data.get("meta")
+
+    if not isinstance(transaction, dict) or not isinstance(meta, dict):
+        return unavailable("Transaction or metadata unavailable")
+
+    if meta.get("err") is not None:
+        return unavailable("Transaction execution failed")
+
+    message = transaction.get("message")
+    if not isinstance(message, dict):
+        return unavailable("Transaction message unavailable")
+
+    outer = message.get("instructions")
+    inner_groups = meta.get("innerInstructions")
+
+    if not isinstance(outer, list):
+        return unavailable("Invalid outer instructions structure")
+
+    if not isinstance(inner_groups, list):
+        return unavailable("Inner instructions unavailable or malformed")
+
+    protocols = {
+        PUMPSWAP_PROGRAM: "PUMPSWAP",
+        RAYDIUM_CLMM_PROGRAM: "RAYDIUM_CLMM",
+        METEORA_DLMM_PROGRAM: "METEORA_DLMM",
+        METEORA_DAMM_V2_PROGRAM: "METEORA_DAMM_V2",
+    }
+
+    records = []
+    malformed = 0
+
+    def inspect_instruction(instruction, location):
+        nonlocal malformed
+
+        if not isinstance(instruction, dict):
+            malformed += 1
+            return
+
+        program_id = instruction.get("programId")
+
+        if not isinstance(program_id, str):
+            malformed += 1
+            return
+
+        protocol = protocols.get(program_id)
+
+        if protocol is None:
+            return
+
+        parsed = instruction.get("parsed")
+        parsed_type = None
+
+        if isinstance(parsed, dict):
+            candidate = parsed.get("type")
+            if isinstance(candidate, str):
+                parsed_type = candidate
+
+        accounts = instruction.get("accounts")
+        account_count = len(accounts) if isinstance(accounts, list) else None
+
+        data = instruction.get("data")
+        has_encoded_data = isinstance(data, str) and bool(data)
+        swap_analysis = identify_protocol_swap_instruction(
+            program_id,
+            instruction,
+        )
+
+        records.append({
+            "protocol": protocol,
+            "program_id": program_id,
+            "instruction_location": location,
+            "parsed_type": parsed_type,
+            "decoded": parsed_type is not None,
+            "account_count": account_count,
+            "has_encoded_data": has_encoded_data,
+            "swap_analysis": swap_analysis,
+        })
+
+    for index, instruction in enumerate(outer):
+        inspect_instruction(instruction, ("outer", index))
+
+    for group in inner_groups:
+        if not isinstance(group, dict):
+            malformed += 1
+            continue
+
+        outer_index = group.get("index")
+        instructions = group.get("instructions")
+
+        if (
+            not isinstance(outer_index, int)
+            or isinstance(outer_index, bool)
+            or outer_index < 0
+            or not isinstance(instructions, list)
+        ):
+            malformed += 1
+            continue
+
+        for inner_index, instruction in enumerate(instructions):
+            inspect_instruction(
+                instruction,
+                ("inner", outer_index, inner_index),
+            )
+
+    return {
+        "available": True,
+        "protocol_instructions": records,
+        "protocol_instruction_count": len(records),
+        "swap_instruction_count": sum(
+            1
+            for record in records
+            if record["swap_analysis"]["is_swap"] is True
+        ),
+        "malformed_instruction_records": malformed,
+        "complete": malformed == 0,
+        "error": None,
+    }
+
 
 def extract_token_transfers(transaction_data):
 
@@ -3174,8 +4016,14 @@ def extract_token_transfers(transaction_data):
     }
 
     all_instructions = []
+    malformed_instruction_records = 0
 
     for index, instruction in enumerate(instructions):
+
+        if not isinstance(instruction, dict):
+            malformed_instruction_records += 1
+            continue
+
         all_instructions.append({
             "instruction": instruction,
             "location": ("outer", index),
@@ -3184,16 +4032,31 @@ def extract_token_transfers(transaction_data):
     for group in inner_groups:
 
         if not isinstance(group, dict):
+            malformed_instruction_records += 1
             continue
 
-        group_instructions = group.get("instructions", [])
+        group_instructions = group.get("instructions")
 
         if not isinstance(group_instructions, list):
+            malformed_instruction_records += 1
             continue
 
         outer_index = group.get("index")
 
+        if (
+            not isinstance(outer_index, int)
+            or isinstance(outer_index, bool)
+            or outer_index < 0
+        ):
+            malformed_instruction_records += 1
+            continue
+
         for inner_index, instruction in enumerate(group_instructions):
+
+            if not isinstance(instruction, dict):
+                malformed_instruction_records += 1
+                continue
+
             all_instructions.append({
                 "instruction": instruction,
                 "location": ("inner", outer_index, inner_index),
@@ -3424,8 +4287,11 @@ def extract_token_transfers(transaction_data):
         "unparsed_token_instructions": unparsed_token_instructions,
         "malformed_transfer_instructions": malformed_transfer_instructions,
 
+        "malformed_instruction_records": malformed_instruction_records,
+
         "instruction_analysis_complete": (
-            unparsed_token_instructions == 0
+            malformed_instruction_records == 0
+            and unparsed_token_instructions == 0
             and malformed_transfer_instructions == 0
         ),
 
@@ -3471,317 +4337,1164 @@ def extract_token_transfers(transaction_data):
     }
 
 def analyze_wallet_transaction_history(
+
     address,
+
     max_transactions=20,
+
 ):
 
     if not isinstance(address, str) or not address.strip():
+
         return {
+
             "available": False,
+
             "address": address,
+
             "transactions_requested": max_transactions,
+
             "transactions_analyzed": 0,
+
             "successful_transactions": 0,
+
             "failed_transactions": 0,
+
             "unavailable_transactions": 0,
+
             "transfer_analysis_failures": 0,
+
+            "token_balance_analysis_failures": 0,
+
+            "native_balance_analysis_failures": 0,
+
+            "protocol_analysis_failures": 0,
+
             "transfers": [],
+
             "transfer_count": 0,
+
+            "transactions": [],
+
+            "token_deltas": [],
+
+            "protocol_instructions": [],
+
+            "protocol_instruction_count": 0,
+
+            "swap_instruction_count": 0,
+
+            "malformed_protocol_instruction_records": 0,
+
             "unresolved_mints": 0,
+
             "inconsistent_mints": 0,
+
             "history_complete": False,
+
             "analysis_complete": False,
+
             "error": "Invalid account address",
+
         }
+
+
 
     address = address.strip()
 
+
+
     if (
+
         not isinstance(max_transactions, int)
+
         or isinstance(max_transactions, bool)
+
         or max_transactions < 1
+
         or max_transactions > 100
+
     ):
+
         return {
+
             "available": False,
+
             "address": address,
+
             "transactions_requested": max_transactions,
+
             "transactions_analyzed": 0,
+
             "successful_transactions": 0,
+
             "failed_transactions": 0,
+
             "unavailable_transactions": 0,
+
             "transfer_analysis_failures": 0,
+
+            "token_balance_analysis_failures": 0,
+
+            "native_balance_analysis_failures": 0,
+
+            "protocol_analysis_failures": 0,
+
             "transfers": [],
+
             "transfer_count": 0,
+
+            "transactions": [],
+
+            "token_deltas": [],
+
+            "protocol_instructions": [],
+
+            "protocol_instruction_count": 0,
+
+            "swap_instruction_count": 0,
+
+            "malformed_protocol_instruction_records": 0,
+
             "unresolved_mints": 0,
+
             "inconsistent_mints": 0,
+
             "history_complete": False,
+
             "analysis_complete": False,
+
             "error": "Invalid transaction limit (must be 1-100)",
+
         }
+
+
 
     page_size = min(50, max_transactions)
 
-    max_pages = (
-        max_transactions + page_size - 1
-    ) // page_size
+    max_pages = (max_transactions + page_size - 1) // page_size
+
+
 
     history = get_transaction_signature_history(
+
         address,
+
         max_signatures=max_transactions,
+
         page_size=page_size,
+
         max_pages=max_pages,
+
     )
+
+
 
     if not isinstance(history, dict) or not history.get("available"):
 
         return {
+
             "available": False,
+
             "address": address,
+
             "transactions_requested": max_transactions,
+
             "transactions_analyzed": 0,
+
             "successful_transactions": 0,
+
             "failed_transactions": 0,
+
             "unavailable_transactions": 0,
+
             "transfer_analysis_failures": 0,
+
+            "token_balance_analysis_failures": 0,
+
+            "native_balance_analysis_failures": 0,
+
+            "protocol_analysis_failures": 0,
+
             "transfers": [],
+
             "transfer_count": 0,
+
+            "transactions": [],
+
+            "token_deltas": [],
+
+            "protocol_instructions": [],
+
+            "protocol_instruction_count": 0,
+
+            "swap_instruction_count": 0,
+
+            "malformed_protocol_instruction_records": 0,
+
             "unresolved_mints": 0,
+
             "inconsistent_mints": 0,
+
             "history_complete": False,
+
             "analysis_complete": False,
+
             "error": (
+
                 history.get("error")
+
                 if isinstance(history, dict)
+
                 else "Invalid transaction history response"
+
             ),
+
         }
+
+
 
     signatures = history.get("signatures", [])
 
     if not isinstance(signatures, list):
+
         signatures = []
 
+
+
     successful_transactions = 0
+
     failed_transactions = 0
+
     unavailable_transactions = 0
-    transfer_analysis_failures = 0
 
     transactions_analyzed = 0
 
+
+
+    transfer_analysis_failures = 0
+
+    token_balance_analysis_failures = 0
+
+    native_balance_analysis_failures = 0
+
+    protocol_analysis_failures = 0
+
+
+
     transfers = []
+
+    transactions = []
+
+    token_deltas = []
+
+    protocol_instructions = []
+
+    # Totales históricos SPL consolidados por mint.
+    token_delta_accumulators = {}
+    token_delta_aggregation_complete = True
+    inconsistent_token_delta_decimals = []
+
+    # Totales SOL. Las comisiones observadas no implican que
+    # necesariamente hayan sido pagadas por la wallet analizada.
+    native_balance_totals = {
+        "native_balance_delta_lamports": 0,
+        "delta_excluding_network_fee_lamports": 0,
+        "wallet_fee_lamports": 0,
+        "network_fee_lamports_observed": 0,
+        "transactions_count": 0,
+        "fee_payer_transactions": 0,
+    }
+    native_balance_aggregation_complete = True
+
+
+
     unresolved_mints = 0
+
     inconsistent_mints = 0
 
+
+
     token_instructions_seen = 0
+
     unparsed_token_instructions = 0
+
     malformed_transfer_instructions = 0
 
+
+
     account_mint_lookup_requested = 0
+
     account_mint_lookup_resolved = 0
+
     account_mint_lookup_failed = 0
+
     account_mint_lookup_failed_batches = 0
+
     account_mint_lookup_batch_count = 0
 
     account_mint_lookup_complete = True
 
+
+
     instruction_analysis_complete = True
 
+    token_balance_analysis_complete = True
+
+    native_balance_analysis_complete = True
+
+    protocol_analysis_complete = True
+
+
+
+    protocol_instruction_count = 0
+
+    swap_instruction_count = 0
+
+    malformed_protocol_instruction_records = 0
+
+
+
     errors = []
+
+
+
+    def count_value(data, key):
+
+        value = data.get(key, 0) if isinstance(data, dict) else 0
+
+        if isinstance(value, bool):
+
+            return 0
+
+        try:
+
+            value = int(value)
+
+        except (TypeError, ValueError, OverflowError):
+
+            return 0
+
+        return max(0, value)
+
+
+
+    def unavailable_result(message):
+
+        return {
+
+            "available": False,
+
+            "complete": False,
+
+            "error": message,
+
+        }
+
+
 
     for signature_data in signatures:
 
         if not isinstance(signature_data, dict):
+
             unavailable_transactions += 1
+
             errors.append("Malformed signature record")
+
             continue
+
+
 
         signature = signature_data.get("signature")
 
         if not isinstance(signature, str) or not signature:
+
             unavailable_transactions += 1
+
             errors.append("Missing transaction signature")
+
             continue
+
+
 
         if signature_data.get("err") is not None:
+
             failed_transactions += 1
+
             continue
 
+
+
         details = get_transaction_details(signature)
+
+
 
         if not isinstance(details, dict) or not details.get("available"):
 
             if (
+
                 isinstance(details, dict)
+
                 and details.get("failed") is True
+
             ):
+
                 failed_transactions += 1
 
             else:
+
                 unavailable_transactions += 1
 
                 if isinstance(details, dict):
+
                     errors.append(
+
                         details.get("error")
+
                         or "Transaction details unavailable"
+
                     )
+
                 else:
-                    errors.append(
-                        "Invalid transaction details response"
-                    )
+
+                    errors.append("Invalid transaction details response")
 
             continue
 
+
+
         transactions_analyzed += 1
+
         successful_transactions += 1
 
-        extracted = extract_token_transfers(details)
+
+
+        # Cada subanálisis se ejecuta de forma independiente.
+
+        try:
+
+            extracted = extract_token_transfers(details)
+
+        except Exception as exc:
+
+            extracted = unavailable_result(
+
+                f"Transfer extraction exception: {exc}"
+
+            )
+
+
+
+        try:
+
+            token_balance = analyze_wallet_transaction_balance_changes(
+
+                address,
+
+                details,
+
+            )
+
+        except Exception as exc:
+
+            token_balance = unavailable_result(
+
+                f"Token balance analysis exception: {exc}"
+
+            )
+
+
+
+        try:
+
+            native_balance = analyze_wallet_native_balance_changes(
+
+                address,
+
+                details,
+
+            )
+
+        except Exception as exc:
+
+            native_balance = unavailable_result(
+
+                f"Native balance analysis exception: {exc}"
+
+            )
+
+
+
+        try:
+
+            protocol_activity = extract_protocol_instruction_activity(
+
+                details
+
+            )
+
+        except Exception as exc:
+
+            protocol_activity = unavailable_result(
+
+                f"Protocol analysis exception: {exc}"
+
+            )
+
+
+
+        # Transferencias SPL.
+
+        transaction_transfers = []
 
         if (
+
             not isinstance(extracted, dict)
-            or not extracted.get("available")
+
+            or extracted.get("available") is not True
+
         ):
 
             transfer_analysis_failures += 1
 
-            if isinstance(extracted, dict):
-                errors.append(
-                    extracted.get("error")
-                    or "Transfer extraction unavailable"
-                )
-            else:
-                errors.append(
-                    "Invalid transfer extraction response"
-                )
-
-            continue
-
-        unresolved_mints += extracted.get(
-            "unresolved_mints",
-            0,
-        )
-
-        inconsistent_mints += extracted.get(
-            "inconsistent_mints",
-            0,
-        )
-
-        token_instructions_seen += extracted.get(
-            "token_instructions_seen", 0
-        )
-
-        unparsed_token_instructions += extracted.get(
-            "unparsed_token_instructions", 0
-        )
-
-        malformed_transfer_instructions += extracted.get(
-            "malformed_transfer_instructions", 0
-        )
-
-        if extracted.get("instruction_analysis_complete") is not True:
             instruction_analysis_complete = False
 
-        account_mint_lookup_requested += extracted.get(
-            "account_mint_lookup_requested",
-            0,
-        )
+            errors.append(
 
-        account_mint_lookup_resolved += extracted.get(
-            "account_mint_lookup_resolved",
-            0,
-        )
+                extracted.get("error", "Transfer extraction unavailable")
 
-        account_mint_lookup_failed += extracted.get(
-            "account_mint_lookup_failed",
-            0,
-        )
+                if isinstance(extracted, dict)
 
-        account_mint_lookup_failed_batches += extracted.get(
-            "account_mint_lookup_failed_batches",
-            0,
-        )
+                else "Invalid transfer extraction response"
 
-        account_mint_lookup_batch_count += extracted.get(
-            "account_mint_lookup_batch_count",
-            0,
-        )
-
-        if account_mint_lookup_requested > 0:
-            if extracted.get("account_mint_lookup_complete") is not True:
-                account_mint_lookup_complete = False
-
-        transaction_transfers = extracted.get(
-            "transfers",
-            [],
-        )
-
-        if not isinstance(transaction_transfers, list):
-            transfer_analysis_failures += 1
-            errors.append("Invalid transfers structure")
-            continue
-
-        for transfer in transaction_transfers:
-
-            if not isinstance(transfer, dict):
-                transfer_analysis_failures += 1
-                continue
-
-            transfer_record = dict(transfer)
-
-            transfer_record["signature"] = signature
-            transfer_record["slot"] = details.get("slot")
-            transfer_record["block_time"] = details.get(
-                "block_time"
             )
 
-            transfers.append(transfer_record)
+        else:
+
+            unresolved_mints += count_value(
+
+                extracted, "unresolved_mints"
+
+            )
+
+            inconsistent_mints += count_value(
+
+                extracted, "inconsistent_mints"
+
+            )
+
+            token_instructions_seen += count_value(
+
+                extracted, "token_instructions_seen"
+
+            )
+
+            unparsed_token_instructions += count_value(
+
+                extracted, "unparsed_token_instructions"
+
+            )
+
+            malformed_transfer_instructions += count_value(
+
+                extracted, "malformed_transfer_instructions"
+
+            )
+
+
+
+            if extracted.get("instruction_analysis_complete") is not True:
+
+                instruction_analysis_complete = False
+
+
+
+            account_mint_lookup_requested += count_value(
+
+                extracted, "account_mint_lookup_requested"
+
+            )
+
+            account_mint_lookup_resolved += count_value(
+
+                extracted, "account_mint_lookup_resolved"
+
+            )
+
+            account_mint_lookup_failed += count_value(
+
+                extracted, "account_mint_lookup_failed"
+
+            )
+
+            account_mint_lookup_failed_batches += count_value(
+
+                extracted, "account_mint_lookup_failed_batches"
+
+            )
+
+            account_mint_lookup_batch_count += count_value(
+
+                extracted, "account_mint_lookup_batch_count"
+
+            )
+
+
+
+            if (
+
+                count_value(extracted, "account_mint_lookup_requested") > 0
+
+                and extracted.get("account_mint_lookup_complete") is not True
+
+            ):
+
+                account_mint_lookup_complete = False
+
+
+
+            raw_transfers = extracted.get("transfers", [])
+
+            if not isinstance(raw_transfers, list):
+
+                transfer_analysis_failures += 1
+
+                instruction_analysis_complete = False
+
+                errors.append("Invalid transfers structure")
+
+            else:
+
+                for transfer in raw_transfers:
+
+                    if not isinstance(transfer, dict):
+
+                        transfer_analysis_failures += 1
+
+                        instruction_analysis_complete = False
+
+                        errors.append("Malformed transfer record")
+
+                        continue
+
+
+
+                    transfer_record = dict(transfer)
+
+                    transfer_record["signature"] = signature
+
+                    transfer_record["slot"] = details.get("slot")
+
+                    transfer_record["block_time"] = details.get(
+
+                        "block_time"
+
+                    )
+
+                    transfers.append(transfer_record)
+
+                    transaction_transfers.append(transfer_record)
+
+
+
+        # Variaciones de balances SPL.
+
+        if (
+
+            not isinstance(token_balance, dict)
+
+            or token_balance.get("available") is not True
+
+        ):
+
+            token_balance_analysis_failures += 1
+
+            token_balance_analysis_complete = False
+
+            errors.append(
+
+                token_balance.get(
+
+                    "error", "Token balance analysis unavailable"
+
+                )
+
+                if isinstance(token_balance, dict)
+
+                else "Invalid token balance analysis response"
+
+            )
+
+        else:
+
+            if token_balance.get("complete") is not True:
+
+                token_balance_analysis_complete = False
+                token_delta_aggregation_complete = False
+
+
+
+            raw_deltas = token_balance.get("token_deltas", [])
+
+            if not isinstance(raw_deltas, list):
+
+                token_balance_analysis_complete = False
+
+                errors.append("Invalid token delta structure")
+
+            else:
+
+                for delta in raw_deltas:
+
+                    if not isinstance(delta, dict):
+
+                        token_balance_analysis_complete = False
+
+                        errors.append("Malformed token delta record")
+
+                        continue
+
+                    record = dict(delta)
+
+                    record["signature"] = signature
+
+                    record["slot"] = details.get("slot")
+
+                    record["block_time"] = details.get("block_time")
+
+                    token_deltas.append(record)
+                    mint = record.get("mint")
+                    raw_delta = record.get("delta_amount_raw")
+                    decimals = record.get("decimals")
+                    try:
+                        valid_delta = (
+                            isinstance(raw_delta, str)
+                            and raw_delta.strip() == raw_delta
+                            and raw_delta not in ("", "+", "-")
+                        )
+                        delta_integer = int(raw_delta) if valid_delta else 0
+                    except (TypeError, ValueError, OverflowError):
+                        valid_delta = False
+                        delta_integer = 0
+                    valid_decimals = (
+                        isinstance(decimals, int)
+                        and not isinstance(decimals, bool)
+                        and 0 <= decimals <= 255
+                    )
+                    if not isinstance(mint, str) or not mint or not valid_delta or not valid_decimals:
+                        token_delta_aggregation_complete = False
+                        errors.append("Invalid token delta fields for historical aggregation")
+                    else:
+                        aggregate = token_delta_accumulators.get(mint)
+                        if aggregate is None:
+                            aggregate = {
+                                "mint": mint,
+                                "delta_amount_raw": 0,
+                                "decimals": decimals,
+                                "transactions_count": 0,
+                                "signatures": set(),
+                            }
+                            token_delta_accumulators[mint] = aggregate
+                        if aggregate["decimals"] != decimals:
+                            token_delta_aggregation_complete = False
+                            if mint not in inconsistent_token_delta_decimals:
+                                inconsistent_token_delta_decimals.append(mint)
+                            errors.append(f"Inconsistent decimals across transactions for mint {mint}")
+                        else:
+                            aggregate["delta_amount_raw"] += delta_integer
+                            if signature not in aggregate["signatures"]:
+                                aggregate["signatures"].add(signature)
+                                aggregate["transactions_count"] += 1
+
+
+
+        # Movimiento SOL. No se clasifica como compra o venta.
+
+        if (
+
+            not isinstance(native_balance, dict)
+
+            or native_balance.get("available") is not True
+
+        ):
+
+            native_balance_analysis_failures += 1
+
+            native_balance_analysis_complete = False
+
+            errors.append(
+
+                native_balance.get(
+
+                    "error", "Native balance analysis unavailable"
+
+                )
+
+                if isinstance(native_balance, dict)
+
+                else "Invalid native balance analysis response"
+
+            )
+
+        elif native_balance.get("complete") is not True:
+
+            native_balance_analysis_complete = False
+
+
+
+        if (
+            not isinstance(native_balance, dict)
+            or native_balance.get("available") is not True
+            or native_balance.get("complete") is not True
+        ):
+            native_balance_aggregation_complete = False
+        else:
+            native_delta = native_balance.get(
+                "native_balance_delta_lamports"
+            )
+            adjusted_delta = native_balance.get(
+                "delta_excluding_network_fee_lamports"
+            )
+            fee = native_balance.get("fee_lamports")
+            fee_payer = native_balance.get("fee_payer")
+
+            valid_native_values = (
+                isinstance(native_delta, int)
+                and not isinstance(native_delta, bool)
+                and isinstance(adjusted_delta, int)
+                and not isinstance(adjusted_delta, bool)
+                and isinstance(fee, int)
+                and not isinstance(fee, bool)
+                and fee >= 0
+                and type(fee_payer) is bool
+            )
+
+            if not valid_native_values:
+                native_balance_aggregation_complete = False
+                errors.append(
+                    "Invalid native balance fields for historical aggregation"
+                )
+            else:
+                native_balance_totals[
+                    "native_balance_delta_lamports"
+                ] += native_delta
+
+                native_balance_totals[
+                    "delta_excluding_network_fee_lamports"
+                ] += adjusted_delta
+
+                native_balance_totals[
+                    "network_fee_lamports_observed"
+                ] += fee
+
+                if fee_payer:
+                    native_balance_totals["wallet_fee_lamports"] += fee
+                    native_balance_totals["fee_payer_transactions"] += 1
+
+                native_balance_totals["transactions_count"] += 1
+
+
+        # Actividad de protocolos. La dirección no se infiere si no está
+
+        # demostrada por el decodificador de la instrucción.
+
+        if (
+
+            not isinstance(protocol_activity, dict)
+
+            or protocol_activity.get("available") is not True
+
+        ):
+
+            protocol_analysis_failures += 1
+
+            protocol_analysis_complete = False
+
+            errors.append(
+
+                protocol_activity.get(
+
+                    "error", "Protocol activity unavailable"
+
+                )
+
+                if isinstance(protocol_activity, dict)
+
+                else "Invalid protocol activity response"
+
+            )
+
+        else:
+
+            if protocol_activity.get("complete") is not True:
+
+                protocol_analysis_complete = False
+
+
+
+            protocol_instruction_count += count_value(
+
+                protocol_activity, "protocol_instruction_count"
+
+            )
+
+            swap_instruction_count += count_value(
+
+                protocol_activity, "swap_instruction_count"
+
+            )
+
+            malformed_protocol_instruction_records += count_value(
+
+                protocol_activity, "malformed_instruction_records"
+
+            )
+
+
+
+            raw_protocols = protocol_activity.get(
+
+                "protocol_instructions", []
+
+            )
+
+            if not isinstance(raw_protocols, list):
+
+                protocol_analysis_complete = False
+
+                errors.append("Invalid protocol instruction structure")
+
+            else:
+
+                for instruction in raw_protocols:
+
+                    if not isinstance(instruction, dict):
+
+                        protocol_analysis_complete = False
+
+                        errors.append(
+
+                            "Malformed protocol instruction record"
+
+                        )
+
+                        continue
+
+                    record = dict(instruction)
+
+                    record["signature"] = signature
+
+                    record["slot"] = details.get("slot")
+
+                    record["block_time"] = details.get("block_time")
+
+                    protocol_instructions.append(record)
+
+
+
+        transactions.append({
+
+            "signature": signature,
+
+            "slot": details.get("slot"),
+
+            "block_time": details.get("block_time"),
+
+            "transfers": transaction_transfers,
+
+            "transfer_analysis": extracted,
+
+            "token_balance_analysis": token_balance,
+
+            "native_balance_analysis": native_balance,
+
+            "protocol_activity": protocol_activity,
+
+        })
+
+
+
+    token_delta_totals = []
+
+    for mint in sorted(token_delta_accumulators):
+        aggregate = token_delta_accumulators[mint]
+        token_delta_totals.append({
+            "mint": mint,
+            "delta_amount_raw": str(aggregate["delta_amount_raw"]),
+            "decimals": aggregate["decimals"],
+            "transactions_count": aggregate["transactions_count"],
+            "signatures": sorted(aggregate["signatures"]),
+        })
+
+    native_balance_totals["complete"] = (
+        native_balance_aggregation_complete
+    )
 
     history_complete = history.get("complete") is True
 
+
+
     analysis_complete = (
+
         history_complete
+
         and unavailable_transactions == 0
+        and failed_transactions == 0
+
         and transfer_analysis_failures == 0
+
+        and token_balance_analysis_failures == 0
+
+        and native_balance_analysis_failures == 0
+
+        and protocol_analysis_failures == 0
+
         and history.get("malformed_records", 0) == 0
+
         and unresolved_mints == 0
+
         and inconsistent_mints == 0
+
         and account_mint_lookup_failed == 0
+
         and account_mint_lookup_complete
+
         and instruction_analysis_complete
+
+        and token_balance_analysis_complete
+
+        and native_balance_analysis_complete
+
+        and protocol_analysis_complete
+        and token_delta_aggregation_complete
+        and native_balance_aggregation_complete
+
     )
 
+
+
     return {
+
         "available": True,
+
         "address": address,
+
         "transactions_requested": max_transactions,
+
         "transactions_received": len(signatures),
+
         "transactions_analyzed": transactions_analyzed,
+
         "successful_transactions": successful_transactions,
+
         "failed_transactions": failed_transactions,
+
         "unavailable_transactions": unavailable_transactions,
+
+
+
         "transfer_analysis_failures": transfer_analysis_failures,
+
+        "token_balance_analysis_failures": token_balance_analysis_failures,
+
+        "native_balance_analysis_failures": native_balance_analysis_failures,
+
+        "protocol_analysis_failures": protocol_analysis_failures,
+
+
+
         "transfers": transfers,
+
         "transfer_count": len(transfers),
+
+        "transactions": transactions,
+
+        "token_deltas": token_deltas,
+        "token_delta_totals": token_delta_totals,
+        "token_delta_aggregation_complete": (
+            token_delta_aggregation_complete
+        ),
+        "inconsistent_token_delta_decimals": (
+            sorted(inconsistent_token_delta_decimals)
+        ),
+
+        "native_balance_totals": native_balance_totals,
+        "native_balance_aggregation_complete": (
+            native_balance_aggregation_complete
+        ),
+
+        "protocol_instructions": protocol_instructions,
+
+        "protocol_instruction_count": protocol_instruction_count,
+
+        "swap_instruction_count": swap_instruction_count,
+
+        "malformed_protocol_instruction_records": (
+
+            malformed_protocol_instruction_records
+
+        ),
+
+
+
         "unresolved_mints": unresolved_mints,
+
         "inconsistent_mints": inconsistent_mints,
 
+
+
         "account_mint_lookup_requested": account_mint_lookup_requested,
+
         "account_mint_lookup_resolved": account_mint_lookup_resolved,
+
         "account_mint_lookup_failed": account_mint_lookup_failed,
-        "account_mint_lookup_failed_batches": account_mint_lookup_failed_batches,
+
+        "account_mint_lookup_failed_batches": (
+
+            account_mint_lookup_failed_batches
+
+        ),
+
         "account_mint_lookup_batch_count": account_mint_lookup_batch_count,
+
         "account_mint_lookup_complete": account_mint_lookup_complete,
+
+
+
         "token_instructions_seen": token_instructions_seen,
+
         "unparsed_token_instructions": unparsed_token_instructions,
-        "malformed_transfer_instructions": malformed_transfer_instructions,
+
+        "malformed_transfer_instructions": (
+
+            malformed_transfer_instructions
+
+        ),
+
         "instruction_analysis_complete": instruction_analysis_complete,
 
+
+
+        "token_balance_analysis_complete": token_balance_analysis_complete,
+
+        "native_balance_analysis_complete": native_balance_analysis_complete,
+
+        "protocol_analysis_complete": protocol_analysis_complete,
+
+
+
         "pages_fetched": history.get("pages_fetched", 0),
+
         "history_complete": history_complete,
+
         "analysis_complete": analysis_complete,
+
         "has_more": history.get("has_more", False),
+
         "errors": errors,
+
         "error": history.get("error"),
+
     }
 
 def get_rpc_holder_data(mint):
@@ -4282,49 +5995,87 @@ def get_rpc_holder_data(mint):
                 ],
             )
 
-            if isinstance(refreshed_supply, dict):
+            if not isinstance(refreshed_supply, dict):
 
-                refreshed_supply_info = (
-                    refreshed_supply.get("value")
+                result["authority_analysis_reason"] = (
+                    "Authority verification retry failed: "
+                    "refreshed getTokenSupply unavailable: "
+                    f"{_last_rpc_errors.get('getTokenSupply') or 'Unknown RPC error'}"
                 )
 
-                if isinstance(refreshed_supply_info, dict):
+                result["authority_analysis_errors"] = (
+                    ownership_errors[:10]
+                )
 
-                    try:
+                return result
 
-                        refreshed_raw_supply = int(
-                            refreshed_supply_info["amount"]
-                        )
+            refreshed_supply_info = refreshed_supply.get("value")
 
-                        refreshed_decimals = int(
-                            refreshed_supply_info["decimals"]
-                        )
+            if not isinstance(refreshed_supply_info, dict):
 
-                        if (
-                            refreshed_raw_supply > 0
-                            and 0 <= refreshed_decimals <= 255
-                        ):
+                result["authority_analysis_reason"] = (
+                    "Authority verification retry failed: "
+                    "invalid refreshed getTokenSupply value"
+                )
 
-                            total_supply_raw = refreshed_raw_supply
-                            total_supply = Decimal(
-                                total_supply_raw
-                            )
-                            decimals = refreshed_decimals
+                result["authority_analysis_errors"] = (
+                    ownership_errors[:10]
+                )
 
-                            result["total_supply"] = float(
-                                total_supply
-                                / (Decimal(10) ** decimals)
-                            )
+                return result
 
-                            result["decimals"] = decimals
+            try:
 
-                    except (
-                        KeyError,
-                        TypeError,
-                        ValueError,
-                        OverflowError,
-                    ):
-                        pass
+                refreshed_raw_supply = int(
+                    refreshed_supply_info["amount"]
+                )
+
+                refreshed_decimals = int(
+                    refreshed_supply_info["decimals"]
+                )
+
+                if refreshed_raw_supply <= 0:
+                    raise ValueError(
+                        "Refreshed token supply must be positive"
+                    )
+
+                if not 0 <= refreshed_decimals <= 255:
+                    raise ValueError(
+                        "Invalid refreshed token decimals"
+                    )
+
+                if refreshed_decimals != decimals:
+                    raise ValueError(
+                        "Token decimals changed during authority retry"
+                    )
+
+            except (
+                KeyError,
+                TypeError,
+                ValueError,
+                OverflowError,
+            ) as exc:
+
+                result["authority_analysis_reason"] = (
+                    "Authority verification retry failed: "
+                    f"invalid refreshed supply data: {exc}"
+                )
+
+                result["authority_analysis_errors"] = (
+                    ownership_errors[:10]
+                )
+
+                return result
+
+            total_supply_raw = refreshed_raw_supply
+            total_supply = Decimal(total_supply_raw)
+            decimals = refreshed_decimals
+
+            result["total_supply"] = float(
+                total_supply / (Decimal(10) ** decimals)
+            )
+
+            result["decimals"] = decimals
 
             # Refresh largest accounts.
 
@@ -5453,6 +7204,87 @@ def analyze_top_authority_histories(rpc_holders):
 
     return result
 
+
+def classify_security_findings(critical_findings, warning_findings):
+    """Separa peligros confirmados de riesgos observados y brechas de datos.
+
+    Esta clasificación es descriptiva: no cambia el status de FILTER ni
+    concede aprobación cuando la verificación está incompleta.
+    """
+    critical = [
+        str(item).strip()
+        for item in (critical_findings or [])
+        if str(item).strip()
+    ]
+    warnings = [
+        str(item).strip()
+        for item in (warning_findings or [])
+        if str(item).strip()
+    ]
+
+    gap_markers = (
+        "unavailable",
+        "not available",
+        "incomplete",
+        "invalid",
+        "could not",
+        "unable to",
+        "missing",
+        "not found",
+        "failed",
+        "unknown",
+        "error",
+    )
+    verification_gaps = []
+    elevated_findings = []
+
+    for warning in warnings:
+        normalized = warning.lower()
+        if any(marker in normalized for marker in gap_markers):
+            verification_gaps.append(warning)
+        else:
+            elevated_findings.append(warning)
+
+    if critical:
+        severity = "CRITICAL"
+    elif verification_gaps and elevated_findings:
+        severity = "ELEVATED_AND_UNVERIFIED"
+    elif verification_gaps:
+        severity = "UNVERIFIED"
+    elif elevated_findings:
+        severity = "ELEVATED"
+    else:
+        severity = "CLEAR"
+
+    conditional_prefixes = (
+        "rugcheck moderate risk score:",
+        "token metadata is mutable",
+        "insider networks detected:",
+        "top holder concentration:",
+        "top 10 holders concentration:",
+        "independent rpc top account concentration:",
+    )
+    conditional_eligible = (
+        severity == "ELEVATED"
+        and not critical
+        and not verification_gaps
+        and bool(elevated_findings)
+        and all(
+            warning.lower().startswith(conditional_prefixes)
+            for warning in elevated_findings
+        )
+    )
+
+    return {
+        "severity": severity,
+        "verification_complete": not verification_gaps,
+        "conditional_eligible": conditional_eligible,
+        "critical_findings": critical,
+        "elevated_findings": elevated_findings,
+        "verification_gaps": verification_gaps,
+    }
+
+
 def analyze_token(candidate):
 
     mint = candidate["mint"]
@@ -5509,6 +7341,16 @@ def analyze_token(candidate):
                 "Token-2022 extensions could not be verified",
                 "RPC holder verification unavailable",
             ],
+            "security_assessment": classify_security_findings(
+                [],
+                [
+                    "Unable to verify security report",
+                    "Locker information unavailable",
+                    "Independent LP verification unavailable",
+                    "Token-2022 extensions could not be verified",
+                    "RPC holder verification unavailable",
+                ],
+            ),
         }
 
     reasons = []
@@ -5930,6 +7772,12 @@ def analyze_token(candidate):
             f"Independent LP verification: {warning}"
         )
 
+    for finding in lp_verification.get("critical", []):
+
+        critical.append(
+            f"Independent LP verification: {finding}"
+        )
+
     # 9. Token-2022 extension security analysis
 
     token_2022_data = analyze_token_2022_extensions(report)
@@ -6233,6 +8081,8 @@ def analyze_token(candidate):
         "mint": mint,
         "symbol": symbol,
         "name": candidate.get("name"),
+        "strategy": candidate.get("strategy"),
+        "strategy_version": candidate.get("strategy_version"),
         "strategies": candidate.get("strategies", []),
         "scout_score": candidate.get("score"),
         "rugcheck_score_normalised": normalized_score,
@@ -6276,11 +8126,27 @@ def analyze_token(candidate):
             "token_2022_metadata_comparison": metadata_comparison,
         },
         "reasons": reasons,
+        "security_assessment": classify_security_findings(
+            critical,
+            warnings,
+        ),
     }
 
 # ============================================================
 # FILTER MAIN
 # ============================================================
+
+def _preserve_candidate_strategy_identity(result, candidate):
+    """Conserva la identidad del candidato incluso ante errores de FILTER."""
+    if not isinstance(result, dict) or not isinstance(candidate, dict):
+        return result
+
+    for field in ("strategy", "strategy_version", "strategies"):
+        if field in candidate:
+            result[field] = candidate[field]
+
+    return result
+
 
 def main():
 
@@ -6289,6 +8155,58 @@ def main():
     print("Mode: SECURITY ANALYSIS ONLY")
     print("Trading execution: DISABLED")
     print("=" * 60)
+
+    # Clear previous cycle security results
+    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with OUTPUT_FILE.open("w", encoding="utf-8") as file:
+        json.dump([], file)
+
+    # Load one validated policy snapshot per FILTER cycle. Invalid policy state
+    # blocks the cycle; FILTER never falls back to weaker static thresholds.
+    try:
+        from agents import adaptive_policy
+
+        policy_document = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )
+        active_policy = policy_document["active_policy"]
+        active_policy_version = policy_document["active_version"]
+        filter_policy_snapshot = {
+            key: active_policy[key]
+            for key in (
+                "max_top_holder_pct",
+                "max_top10_holders_pct",
+                "critical_top10_pct",
+                "min_lp_locked_pct",
+                "min_meaningful_pool_usd",
+            )
+        }
+        global MAX_TOP_HOLDER_PCT
+        global MAX_TOP10_HOLDERS_PCT
+        global CRITICAL_TOP10_PCT
+        global MIN_LP_LOCKED_PCT
+        global MIN_MEANINGFUL_POOL_USD
+
+        MAX_TOP_HOLDER_PCT = active_policy["max_top_holder_pct"]
+        MAX_TOP10_HOLDERS_PCT = active_policy["max_top10_holders_pct"]
+        CRITICAL_TOP10_PCT = active_policy["critical_top10_pct"]
+        MIN_LP_LOCKED_PCT = active_policy["min_lp_locked_pct"]
+        MIN_MEANINGFUL_POOL_USD = active_policy["min_meaningful_pool_usd"]
+        print(
+            "[FILTER POLICY] "
+            f"version={active_policy_version}; "
+            f"top1={MAX_TOP_HOLDER_PCT:g}%; "
+            f"top10={MAX_TOP10_HOLDERS_PCT:g}%; "
+            f"critical={CRITICAL_TOP10_PCT:g}%; "
+            f"lp_locked={MIN_LP_LOCKED_PCT:g}%; "
+            f"pool_usd={MIN_MEANINGFUL_POOL_USD:g}"
+        )
+    except Exception as exc:
+        print(
+            "[FILTER POLICY ERROR] Active policy unavailable; "
+            f"cycle blocked ({type(exc).__name__})."
+        )
+        return
 
     if not INPUT_FILE.exists():
 
@@ -6372,6 +8290,10 @@ def main():
                     "Unexpected analysis error",
                     str(exc),
                 ],
+                "security_assessment": classify_security_findings(
+                    [],
+                    ["Unexpected analysis error"],
+                ),
                 "checks": {
                     "locker_verified": False,
                     "lp_verification": {
@@ -6384,6 +8306,12 @@ def main():
                 },
             }
 
+        result = _preserve_candidate_strategy_identity(
+            result,
+            candidate,
+        )
+        result["filter_policy_version"] = active_policy_version
+        result["filter_policy_snapshot"] = dict(filter_policy_snapshot)
         results.append(result)
 
         print(f"Status: {result['status']}")
