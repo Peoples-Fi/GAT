@@ -42,6 +42,30 @@ def evaluate_execution(candidate):
     if candidate.get("trading_allowed") is not False:
         reasons.append("Live trading must remain disabled")
 
+    if (
+        candidate.get("grok_status") != "COMPLETED"
+        or candidate.get("grok_decision") != "APPROVE"
+    ):
+        reasons.append("GROK DIRECTOR approval is required")
+
+    for field in (
+        "grok_risk_multiplier",
+        "grok_risk_budget_multiplier",
+        "grok_max_total_exposure_pct",
+        "grok_max_daily_loss_pct",
+    ):
+        value = candidate.get(field)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+        ):
+            reasons.append(f"Missing or invalid Grok capital control: {field}")
+
+    for field in ("grok_max_open_positions",):
+        value = candidate.get(field)
+        if isinstance(value, bool) or not isinstance(value, int):
+            reasons.append(f"Missing or invalid Grok capital control: {field}")
+
     approved = len(reasons) == 0
 
     return {
@@ -61,6 +85,14 @@ def evaluate_execution(candidate):
             "effective_risk_per_trade_pct"
         ),
         "security_conditional": candidate.get("security_conditional", False),
+        "grok_status": candidate.get("grok_status"),
+        "grok_decision": candidate.get("grok_decision"),
+        "grok_security_assessment": candidate.get("grok_security_assessment"),
+        "grok_capital_posture": candidate.get("grok_capital_posture"),
+        "grok_risk_budget_multiplier": candidate.get("grok_risk_budget_multiplier"),
+        "grok_max_open_positions": candidate.get("grok_max_open_positions"),
+        "grok_max_total_exposure_pct": candidate.get("grok_max_total_exposure_pct"),
+        "grok_max_daily_loss_pct": candidate.get("grok_max_daily_loss_pct"),
         "execution_status": (
             "SIMULATION_APPROVED" if approved else "BLOCKED"
         ),
