@@ -12,12 +12,39 @@ from agents import paper_trader
 from agents import logger
 from agents import listener
 from agents import bi_market_data
+from agents import bi_outcome_labels
+from agents import bi_filter_metrics
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
 from agents.llm.director import GrokDirector
 from config import settings
 from ops.wallet_intelligence_preflight import build_preflight_report
+
+
+
+def _refresh_phase1_measurements():
+    """Refresh observational BI artifacts without changing pipeline decisions."""
+    results = {}
+    try:
+        results["outcome_labels"] = bi_outcome_labels.main()
+    except Exception as exc:
+        results["outcome_labels"] = {
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+        }
+        print(f"[BI][OUTCOME_LABELS] Refresh failed: {type(exc).__name__}")
+
+    try:
+        results["filter_metrics"] = bi_filter_metrics.main()
+    except Exception as exc:
+        results["filter_metrics"] = {
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+        }
+        print(f"[BI][FILTER_METRICS] Refresh failed: {type(exc).__name__}")
+
+    return results
 
 
 def main(listener_tokens=None):
@@ -220,10 +247,12 @@ def main(listener_tokens=None):
             logger.main(cycle)
         except Exception as logger_error:
             print(f"LOGGER ALSO FAILED: {type(logger_error).__name__}")
+        cycle["phase1_measurements"] = _refresh_phase1_measurements()
         raise
 
     print("\n[LOGGER] Persisting cycle...")
     logger.main(cycle)
+    cycle["phase1_measurements"] = _refresh_phase1_measurements()
     print("\n" + "=" * 60)
     print(f"GAT | PIPELINE {cycle['pipeline_status']}")
     if cycle["pipeline_status"] == "DEGRADED":
