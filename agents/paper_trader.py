@@ -623,6 +623,25 @@ def _account_metrics(state):
         "unrealized_pnl": unrealized,
         "pessimistic_unrealized_pnl": pessimistic_unrealized,
         "realized_pnl": float(state["realized_pnl"]),
+        "pessimistic_realized_pnl": sum(
+            float(item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0)))
+            for item in state.get("trade_history", [])
+            if isinstance(item, dict)
+            and _finite_number(
+                item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0))
+            ) is not None
+        ),
+        "pessimistic_total_pnl": (
+            sum(
+                float(item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0)))
+                for item in state.get("trade_history", [])
+                if isinstance(item, dict)
+                and _finite_number(
+                    item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0))
+                ) is not None
+            )
+            + pessimistic_unrealized
+        ),
     }
 
 
@@ -1212,7 +1231,11 @@ def process_cycle(
                 entry_fill * (1.0 + TAKE_PROFIT_PCT / 100.0)
             ),
             "market_cap_at_entry": market_data.get("market_cap"),
-            "liquidity_at_entry": market_data.get("liquidity"),
+            "liquidity_at_entry": (
+                liquidity
+                if liquidity is not None
+                else market_data.get("liquidity")
+            ),
             "live_execution": False,
         }
 
@@ -1356,6 +1379,8 @@ def _collect_quotes(candidates, state, now):
 
         if normalized is None:
             mints_to_refresh.add(mint)
+        else:
+            raw_quotes[mint] = normalized
 
     if not mints_to_refresh:
         return raw_quotes
