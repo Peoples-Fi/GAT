@@ -219,7 +219,15 @@ def _build_ranked_record(
     )
 
     reasons = []
-    if is_watchlist:
+    if is_watchlist and grok_gate_valid and (
+        grok_choice == "REJECT" or grok_security == "CRITICAL"
+    ):
+        decision = "REJECT"
+        reasons.append(
+            "GROK DIRECTOR rejected the WATCHLIST token or identified critical risk."
+        )
+        reasons.extend(grok_decision.get("security_concerns", []))
+    elif is_watchlist:
         decision = "WATCH"
         reasons.extend(
             candidate.get("reasons", [])
@@ -228,8 +236,18 @@ def _build_ranked_record(
         )
         reasons.append(
             "SCOUT WATCHLIST: FILTER was not run; this record cannot be "
-            "treated as security-approved."
+            "treated as security-approved or eligible for execution."
         )
+        if not grok_gate_valid:
+            reasons.append(
+                "GROK DIRECTOR decision is missing, invalid, or incomplete."
+            )
+        elif grok_choice == "APPROVE":
+            reasons.append(
+                "GROK approved further observation, but FILTER was not run."
+            )
+        if grok_decision and grok_decision.get("required_checks"):
+            reasons.extend(grok_decision["required_checks"])
     elif not grok_gate_valid:
         decision = "WATCH"
         reasons.append(
