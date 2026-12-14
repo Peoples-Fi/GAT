@@ -1554,6 +1554,18 @@ def main(listener_tokens=None):
                         "UNKNOWN_ERROR",
                     )
 
+                append_scout_event({
+                    "schema_version": 1,
+                    "event_type": "SCOUT_PAIR_QUERY_FAILED",
+                    "source": "gat_scout",
+                    "chain": "solana",
+                    "mint": address,
+                    "observed_at": now,
+                    "first_seen_at": record.get("first_seen_at"),
+                    "discovery_sources": record.get("discovery_sources", []),
+                    "status": "NOT_EVALUABLE",
+                    "reason": "Market provider query failed; launch remains unlabeled",
+                })
                 print(
                     f"[SCOUT] Pair lookup inconclusive for {address}: "
                     "provider query failed."
