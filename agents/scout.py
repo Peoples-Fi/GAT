@@ -2,7 +2,8 @@
 import os
 import time
 import requests
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -251,6 +252,11 @@ def save_candidates(results):
                 "age_hours": metrics["age_hours"],
                 "price_usd": metrics.get("price_usd"),
                 "price_observed_at": metrics.get("price_observed_at"),
+                "price_timestamp_quality": metrics.get(
+                    "price_timestamp_quality", "UNKNOWN"
+                ),
+                "price_timestamp_field": metrics.get("price_timestamp_field"),
+                "market_observed_at": metrics.get("market_observed_at"),
                 "sources": metrics["sources"],
                 "grok_discovery": metrics.get("grok_discovery"),
             })
@@ -677,8 +683,46 @@ def select_best_pair(address, pairs):
     return matching[0][1]
 
 
+def _provider_price_timestamp(pair):
+    """Return only an explicit provider timestamp; never substitute query time."""
+    now = datetime.now(timezone.utc)
+    for field in (
+        "priceUpdatedAt",
+        "priceObservedAt",
+        "lastTradeAt",
+        "lastTradeTimestamp",
+        "updatedAt",
+    ):
+        value = pair.get(field)
+        parsed = None
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = None
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                epoch = float(value)
+                if epoch > 10_000_000_000:
+                    epoch /= 1000.0
+                if math.isfinite(epoch) and epoch > 0:
+                    parsed = datetime.fromtimestamp(epoch, timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                parsed = None
+
+        if parsed is None or parsed.tzinfo is None:
+            continue
+        parsed = parsed.astimezone(timezone.utc)
+        if parsed <= now + timedelta(seconds=5):
+            return parsed.isoformat(), field
+
+    return None, None
+
+
 def extract_metrics(pair):
-    now_ms = datetime.now(timezone.utc).timestamp() * 1000
+    now = datetime.now(timezone.utc)
+    now_ms = now.timestamp() * 1000
+    provider_timestamp, provider_timestamp_field = _provider_price_timestamp(pair)
 
     created_at = number(pair.get("pairCreatedAt"))
     age_hours = (
@@ -704,10 +748,12 @@ def extract_metrics(pair):
         "dex": pair.get("dexId"),
         "url": pair.get("url"),
         "price_usd": number(pair.get("priceUsd")),
-        "price_observed_at": datetime.fromtimestamp(
-            now_ms / 1000,
-            timezone.utc,
-        ).isoformat(),
+        "price_observed_at": provider_timestamp,
+        "price_timestamp_quality": (
+            "PROVIDER" if provider_timestamp is not None else "UNKNOWN"
+        ),
+        "price_timestamp_field": provider_timestamp_field,
+        "market_observed_at": now.isoformat(),
         "market_cap": number(pair.get("marketCap")),
         "liquidity": number(liquidity.get("usd"), 0),
         "volume_1h": number(volume.get("h1"), 0),
@@ -728,7 +774,10 @@ def append_market_observation(metrics):
 
     mint = metrics.get("address")
     pair_address = metrics.get("pair_address")
-    observed_at = metrics.get("price_observed_at")
+    observed_at = (
+        metrics.get("market_observed_at")
+        or metrics.get("price_observed_at")
+    )
 
     if not all(
         isinstance(value, str) and value.strip()
