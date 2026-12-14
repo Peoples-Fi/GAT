@@ -195,6 +195,19 @@ def _label_mint(
         and max(gaps) <= max_gap_seconds
         and horizon_end_gap <= max_gap_seconds
     )
+    baseline_metrics_complete = (
+        base_price is not None
+        and base_price > 0
+        and base_liquidity is not None
+        and base_liquidity > 0
+    )
+    observation_metrics_complete = all(
+        row["price_usd"] is not None
+        and row["price_usd"] >= 0
+        and row["liquidity_usd"] is not None
+        and row["liquidity_usd"] >= 0
+        for row in window
+    )
 
     for row in window[1:]:
         price_rug = (
@@ -222,7 +235,7 @@ def _label_mint(
         label_status = "LABELED"
         label = "RUG"
         event_at = rug_event["observed_at"]
-    elif not base_price and not base_liquidity:
+    elif not baseline_metrics_complete:
         label_status = "INSUFFICIENT_BASELINE"
         label = None
         event_at = None
@@ -230,7 +243,7 @@ def _label_mint(
         if not temporal_coverage_reached:
             label_status = "PENDING_24H_WINDOW"
             label = None
-        elif horizon_coverage_ok:
+        elif horizon_coverage_ok and observation_metrics_complete:
             label_status = "LABELED"
             label = "NOT_RUG_BY_24H"
         else:
@@ -293,6 +306,9 @@ def _label_mint(
         "rug_event_at": event_at.isoformat() if event_at else None,
         "rug_reasons": reasons,
         "observation_count_24h": len(window),
+        "baseline_metrics_complete": baseline_metrics_complete,
+        "observation_metrics_complete": observation_metrics_complete,
+        "temporal_coverage_complete": horizon_coverage_ok,
         "discovery_sources": sorted(sources),
         "evaluated_at": now.isoformat(),
     }
