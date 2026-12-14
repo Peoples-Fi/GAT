@@ -66,6 +66,12 @@ def evaluate_candidate(candidate):
     opportunity_score = candidate.get("opportunity_score")
     rank_decision = candidate.get("decision")
     security_assessment = candidate.get("security_assessment")
+    grok_status = candidate.get("grok_status")
+    grok_decision = candidate.get("grok_decision")
+    grok_security = candidate.get("grok_security_assessment")
+    grok_risk_multiplier = candidate.get("grok_risk_multiplier")
+    grok_directive = candidate.get("grok_portfolio_directive")
+
     conditional_security = (
         filter_status == "REVIEW"
         and candidate.get("security_conditional") is True
@@ -88,10 +94,22 @@ def evaluate_candidate(candidate):
             "security eligibility is required"
         )
 
-    if rank_decision is not None and rank_decision != "TRADE_CANDIDATE":
+    if rank_decision != "TRADE_CANDIDATE":
         reasons.append(
             "Opportunity Ranker did not classify candidate as TRADE_CANDIDATE"
         )
+
+    if grok_status != "COMPLETED" or grok_decision != "APPROVE":
+        reasons.append("GROK DIRECTOR approval for this cycle is required")
+
+    if grok_security in {"CRITICAL", "INSUFFICIENT_DATA"}:
+        reasons.append("GROK DIRECTOR security assessment blocks eligibility")
+    elif grok_security == "ELEVATED" and not conditional_security:
+        reasons.append(
+            "GROK DIRECTOR elevated security risk lacks FILTER conditional eligibility"
+        )
+    elif grok_security != "CLEAR" and grok_security != "ELEVATED":
+        reasons.append("GROK DIRECTOR security assessment is missing or invalid")
 
     if isinstance(security_assessment, dict):
         severity = security_assessment.get("severity")
@@ -141,20 +159,110 @@ def evaluate_candidate(candidate):
     if candidate.get("trading_allowed") is not False:
         reasons.append("Trading must remain disabled in this version")
 
+    if (
+        isinstance(grok_risk_multiplier, bool)
+        or not isinstance(grok_risk_multiplier, (int, float))
+        or not math.isfinite(grok_risk_multiplier)
+        or not 0 <= grok_risk_multiplier <= 1
+    ):
+        reasons.append("GROK DIRECTOR risk multiplier is missing or invalid")
+        grok_risk_multiplier = 0.0
+
+    if not isinstance(grok_directive, dict):
+        reasons.append("GROK DIRECTOR capital directive is required")
+        grok_directive = {}
+
+    posture = grok_directive.get("capital_posture")
+    if posture not in {
+        "CAPITAL_PRESERVATION", "DEFENSIVE", "BALANCED", "AGGRESSIVE"
+    }:
+        reasons.append("GROK DIRECTOR capital posture is invalid")
+
+    portfolio_multiplier = grok_directive.get("risk_budget_multiplier")
+    if (
+        isinstance(portfolio_multiplier, bool)
+        or not isinstance(portfolio_multiplier, (int, float))
+        or not math.isfinite(portfolio_multiplier)
+        or not 0 <= portfolio_multiplier <= 1
+    ):
+        reasons.append("GROK DIRECTOR portfolio risk multiplier is invalid")
+        portfolio_multiplier = 0.0
+
+    raw_max_positions = grok_directive.get("max_open_positions")
+    if (
+        isinstance(raw_max_positions, bool)
+        or not isinstance(raw_max_positions, int)
+        or raw_max_positions < 0
+    ):
+        reasons.append("GROK DIRECTOR max_open_positions is invalid")
+        raw_max_positions = 0
+
+    raw_exposure_pct = grok_directive.get("max_total_exposure_pct")
+    if (
+        isinstance(raw_exposure_pct, bool)
+        or not isinstance(raw_exposure_pct, (int, float))
+        or not math.isfinite(raw_exposure_pct)
+        or not 0 <= raw_exposure_pct <= 100
+    ):
+        reasons.append("GROK DIRECTOR max_total_exposure_pct is invalid")
+        raw_exposure_pct = 0.0
+
+    raw_daily_loss_pct = grok_directive.get("max_daily_loss_pct")
+    if (
+        isinstance(raw_daily_loss_pct, bool)
+        or not isinstance(raw_daily_loss_pct, (int, float))
+        or not math.isfinite(raw_daily_loss_pct)
+        or not 0 <= raw_daily_loss_pct <= 100
+    ):
+        reasons.append("GROK DIRECTOR max_daily_loss_pct is invalid")
+        raw_daily_loss_pct = 0.0
+
+    # Grok can only tighten existing hard limits; never increase them.
+    grok_max_open_positions = min(MAX_OPEN_POSITIONS, raw_max_positions)
+    grok_max_total_exposure_pct = min(
+        MAX_TOTAL_EXPOSURE_PCT,
+        float(raw_exposure_pct),
+    )
+    grok_max_daily_loss_pct = min(
+        MAX_DAILY_LOSS_PCT,
+        float(raw_daily_loss_pct),
+    )
+
+    if (
+        grok_max_open_positions <= 0
+        or grok_max_total_exposure_pct <= 0
+        or grok_max_daily_loss_pct <= 0
+    ):
+        reasons.append("GROK DIRECTOR capital directive disables new entries")
+
     try:
         policy_document = adaptive_policy.load_policy(
             settings.ADAPTIVE_POLICY_FILE
         )
         active_policy = policy_document["active_policy"]
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, KeyError):
         active_policy = None
         reasons.append("Active adaptive policy is unavailable or invalid")
 
-    risk_multiplier = 0.5 if conditional_security else 1.0
-    effective_risk_per_trade_pct = (
-        active_policy["risk_per_trade_pct"] * risk_multiplier
+    conditional_multiplier = 0.5 if conditional_security else 1.0
+    risk_multiplier = min(
+        conditional_multiplier,
+        float(grok_risk_multiplier),
+        float(portfolio_multiplier),
+    )
+    if risk_multiplier <= 0:
+        reasons.append("GROK DIRECTOR risk budget is zero")
+
+    base_policy_risk_pct = (
+        min(
+            float(active_policy["risk_per_trade_pct"]),
+            MAX_RISK_PER_TRADE_PCT,
+        )
         if active_policy is not None
         else 0.0
+    )
+    effective_risk_per_trade_pct = (
+        base_policy_risk_pct * risk_multiplier
     )
     eligible = len(reasons) == 0
 
@@ -171,6 +279,17 @@ def evaluate_candidate(candidate):
         "security_classification": candidate.get("security_classification"),
         "discovery_sources": candidate.get("discovery_sources", []),
         "grok_discovery": candidate.get("grok_discovery"),
+        "grok_status": grok_status,
+        "grok_decision": grok_decision,
+        "grok_score": candidate.get("grok_score"),
+        "grok_security_assessment": grok_security,
+        "grok_security_concerns": candidate.get("grok_security_concerns", []),
+        "grok_rationale": candidate.get("grok_rationale"),
+        "grok_capital_posture": posture,
+        "grok_risk_budget_multiplier": portfolio_multiplier,
+        "grok_max_open_positions": grok_max_open_positions,
+        "grok_max_total_exposure_pct": grok_max_total_exposure_pct,
+        "grok_max_daily_loss_pct": grok_max_daily_loss_pct,
         "market_data": (
             candidate.get("market_data")
             if isinstance(candidate.get("market_data"), dict)
@@ -195,7 +314,6 @@ def evaluate_candidate(candidate):
         ),
         "reasons": reasons,
     }
-
 
 def evaluate_candidates(candidates):
     return [evaluate_candidate(candidate) for candidate in candidates]
