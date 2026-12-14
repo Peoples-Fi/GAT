@@ -15,6 +15,7 @@ from agents import bi_market_data
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
+from agents import grok_director
 from config import settings
 from ops.wallet_intelligence_preflight import build_preflight_report
 
@@ -44,8 +45,8 @@ def main(listener_tokens=None):
         "agents": [
             {"agent": name, "status": "PENDING"}
             for name in (
-                "SCOUT", "FILTER", "ANALYST", "OPPORTUNITY_RANKER",
-                "RISK", "EXECUTOR", "PAPER_TRADER",
+                "SCOUT", "FILTER", "ANALYST", "GROK_DIRECTOR",
+                "OPPORTUNITY_RANKER", "RISK", "EXECUTOR", "PAPER_TRADER",
             )
         ],
     }
@@ -54,8 +55,8 @@ def main(listener_tokens=None):
     print("GAT | GROK AUTONOMOUS TRADER")
     print(f"Cycle ID: {cycle['cycle_id']}")
     print(
-        "Pipeline: SCOUT -> FILTER -> ANALYST -> OPPORTUNITY_RANKER -> "
-        "RISK -> EXECUTOR -> PAPER_TRADER -> LOGGER"
+        "Pipeline: SCOUT -> FILTER -> ANALYST -> GROK DIRECTOR -> "
+        "OPPORTUNITY RANKER -> RISK -> EXECUTOR -> PAPER TRADER -> LOGGER"
     )
     print("Trading execution: DISABLED")
     print("=" * 60)
@@ -64,6 +65,7 @@ def main(listener_tokens=None):
         ("SCOUT", scout),
         ("FILTER", filter_agent),
         ("ANALYST", analyst),
+        ("GROK_DIRECTOR", grok_director),
         ("OPPORTUNITY_RANKER", opportunity_ranker),
         ("RISK", risk),
         ("EXECUTOR", executor),
@@ -80,6 +82,30 @@ def main(listener_tokens=None):
                 agent_result = agent.main(
                     listener_tokens=listener_tokens
                 )
+            elif name == "GROK_DIRECTOR":
+                agent_result = agent.main(
+                    cycle_id=cycle["cycle_id"],
+                    scout_evaluations_offset=scout_event_offset,
+                )
+                if (
+                    not isinstance(agent_result, dict)
+                    or agent_result.get("status") != "COMPLETED"
+                    or not isinstance(agent_result.get("portfolio_directive"), dict)
+                    or not isinstance(agent_result.get("candidates"), list)
+                    or len(agent_result["candidates"])
+                    != agent_result.get("candidate_count")
+                ):
+                    raise RuntimeError(
+                        "GROK_DIRECTOR_REQUIRED: Grok no completó "
+                        "la evaluación de este ciclo."
+                    )
+                cycle["grok_director"] = {
+                    "status": agent_result["status"],
+                    "candidate_count": agent_result["candidate_count"],
+                    "requests_made": agent_result.get("requests_made", 0),
+                    "portfolio_directive": agent_result["portfolio_directive"],
+                    "usage": agent_result.get("usage", {}),
+                }
             else:
                 agent_result = agent.main()
 
