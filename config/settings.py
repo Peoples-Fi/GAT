@@ -489,6 +489,10 @@ BI_OUTCOME_LABELS_ENABLED = _bool_env(
     "GAT_BI_OUTCOME_LABELS_ENABLED", True
 )
 BI_OUTCOME_LABELS_FILE = DATA_DIR / "bi_outcome_labels.json"
+BI_FILTER_METRICS_ENABLED = _bool_env(
+    "GAT_BI_FILTER_METRICS_ENABLED", True
+)
+BI_FILTER_METRICS_FILE = DATA_DIR / "bi_filter_metrics.json"
 
 # Incubadora Listener: solo programas de launchpad explícitamente reconocidos.
 GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS = tuple(
