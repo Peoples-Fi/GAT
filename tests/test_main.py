@@ -2,6 +2,12 @@ import pytest
 import main
 
 
+@pytest.fixture(autouse=True)
+def disable_phase1_artifact_writes(monkeypatch):
+    monkeypatch.setattr(main.settings, "BI_OUTCOME_LABELS_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_FILTER_METRICS_ENABLED", False)
+
+
 def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
     def run(cycle_id=None, scout_evaluations_offset=0):
         if calls is not None:
@@ -44,6 +50,16 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "main",
         lambda *args, **kwargs: calls.append("logger"),
     )
+    monkeypatch.setattr(
+        main.bi_outcome_labels,
+        "main",
+        lambda: calls.append("labels") or {"status": "COMPLETED"},
+    )
+    monkeypatch.setattr(
+        main.bi_filter_metrics,
+        "main",
+        lambda: calls.append("filter_metrics") or {"status": "COMPLETED"},
+    )
 
     main.main()
 
@@ -57,7 +73,38 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "executor",
         "paper_trader",
         "logger",
+        "labels",
+        "filter_metrics",
     ]
+
+
+def test_phase1_measurements_are_independent_and_fail_isolated(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        main.bi_outcome_labels,
+        "main",
+        lambda: calls.append("labels") or {"status": "COMPLETED"},
+    )
+
+    def fail_filter_metrics():
+        calls.append("filter_metrics")
+        raise RuntimeError("Synthetic metrics failure")
+
+    monkeypatch.setattr(
+        main.bi_filter_metrics,
+        "main",
+        fail_filter_metrics,
+    )
+
+    result = main._refresh_phase1_measurements()
+
+    assert calls == ["labels", "filter_metrics"]
+    assert result["outcome_labels"]["status"] == "COMPLETED"
+    assert result["filter_metrics"] == {
+        "status": "ERROR",
+        "error_type": "RuntimeError",
+    }
 
 
 def test_pipeline_stops_after_agent_failure(monkeypatch):

@@ -258,6 +258,8 @@ def _canonical_market_data(item):
         "price_observed_at": pick(
             "price_observed_at", "observed_at"
         ),
+        "price_timestamp_quality": pick("price_timestamp_quality"),
+        "market_observed_at": pick("market_observed_at"),
         "liquidity_usd": pick("liquidity_usd", "liquidity"),
         "volume_1h_usd": pick("volume_1h_usd", "volume_1h"),
         "market_cap_usd": pick("market_cap_usd", "market_cap"),
@@ -368,6 +370,24 @@ def _build_pipeline_decision(
         "filter_status": item.get("filter_status"),
         "security_approved": item.get("security_approved"),
         "security_assessment": item.get("security_assessment"),
+        "reason_codes": item.get(
+            "reason_codes",
+            (
+                item.get("security_assessment", {}).get("reason_codes", [])
+                if isinstance(item.get("security_assessment"), dict)
+                else []
+            ),
+        ),
+        "filter_severity": (
+            item.get("security_assessment", {}).get("severity")
+            if isinstance(item.get("security_assessment"), dict)
+            else None
+        ),
+        "verification_gap_codes": (
+            item.get("security_assessment", {}).get("verification_gap_codes", [])
+            if isinstance(item.get("security_assessment"), dict)
+            else []
+        ),
         "security_conditional": item.get("security_conditional"),
         "risk_multiplier": item.get("risk_multiplier"),
         "effective_risk_per_trade_pct": item.get(
@@ -383,6 +403,15 @@ def _build_pipeline_decision(
         "market_data": market,
         "first_market_price_usd": first_market.get(
             "first_market_price_usd"
+        ),
+        "first_market_liquidity_usd": first_market.get(
+            "first_market_liquidity_usd"
+        ),
+        "first_market_price_observed_at": first_market.get(
+            "first_market_price_observed_at"
+        ),
+        "first_market_price_timestamp_quality": first_market.get(
+            "first_market_price_timestamp_quality"
         ),
         "first_market_pair_address": first_market.get(
             "first_market_pair_address"
@@ -537,6 +566,15 @@ def append_pipeline_decisions(cycle):
             first_market_by_identity[identity] = {
                 "first_market_price_usd": item.get(
                     "first_market_price_usd"
+                ),
+                "first_market_liquidity_usd": item.get(
+                    "first_market_liquidity_usd"
+                ),
+                "first_market_price_observed_at": item.get(
+                    "first_market_price_observed_at"
+                ),
+                "first_market_price_timestamp_quality": item.get(
+                    "first_market_price_timestamp_quality"
                 ),
                 "first_market_pair_address": item.get(
                     "first_market_pair_address"

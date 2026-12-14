@@ -529,3 +529,61 @@ def test_provider_quote_timestamp_unknown_blocks_trade_candidate():
     assert result["decision"] == "WATCH"
     assert "price_timestamp" in result["missing_data"]
     assert result["execution_authorized"] is False
+
+
+def test_ranker_main_records_grok_ab_shadow_without_changing_operational_result(
+    tmp_path, monkeypatch
+):
+    candidate = _analyst_candidate("ShadowCandidateMint123")
+    grok = _default_grok_result([candidate], [])
+    grok["cycle_id"] = "cycle-shadow-test"
+    grok["usage"] = {"total_tokens": 900}
+    grok["requests_made"] = 1
+    grok["candidates"][0]["decision"] = "REJECT"
+
+    analyst_path = tmp_path / "analyst_results.json"
+    watchlist_path = tmp_path / "scout_watchlist.json"
+    grok_path = tmp_path / "grok_director_results.json"
+    output_path = tmp_path / "opportunity_rankings.json"
+    shadow_path = tmp_path / "grok_ab_shadow.jsonl"
+
+    analyst_path.write_text(json.dumps([candidate]), encoding="utf-8")
+    watchlist_path.write_text("[]", encoding="utf-8")
+    grok_path.write_text(json.dumps(grok), encoding="utf-8")
+
+    monkeypatch.setattr(ranker, "ANALYST_INPUT", analyst_path)
+    monkeypatch.setattr(ranker, "WATCHLIST_INPUT", watchlist_path)
+    monkeypatch.setattr(ranker, "GROK_DIRECTOR_INPUT", grok_path)
+    monkeypatch.setattr(ranker, "OUTPUT", output_path)
+    monkeypatch.setattr(ranker.settings, "GAT_GROK_AB_SHADOW_FILE", shadow_path)
+
+    summary = ranker.main(cycle_id="cycle-shadow-test")
+    operational = json.loads(output_path.read_text(encoding="utf-8"))
+    events = [
+        json.loads(line)
+        for line in shadow_path.read_text(encoding="utf-8").splitlines()
+    ]
+
+    comparison = next(
+        item for item in events
+        if item.get("event_type") == "GROK_AB_SHADOW_COMPARISON"
+    )
+    cycle_record = next(
+        item for item in events
+        if item.get("event_type") == "GROK_AB_SHADOW_CYCLE"
+    )
+
+    assert operational[0]["decision"] == "REJECT"
+    assert comparison["baseline_without_grok"] == "TRADE_CANDIDATE"
+    assert comparison["actual_with_grok"] == "REJECT"
+    assert comparison["comparison"] == "GROK_VETOED_BASELINE_CANDIDATE"
+    assert comparison["execution_authorized"] is False
+    assert cycle_record["cycle_id"] == "cycle-shadow-test"
+    assert cycle_record["requests_made"] == 1
+    assert cycle_record["cycle_cost_usd"] is None
+    assert cycle_record["baseline_trade_candidate_count"] == 1
+    assert cycle_record["actual_trade_candidate_count"] == 0
+    assert cycle_record["comparison_counts"] == {
+        "GROK_VETOED_BASELINE_CANDIDATE": 1
+    }
+    assert summary["ab_shadow"]["status"] == "COMPLETED"

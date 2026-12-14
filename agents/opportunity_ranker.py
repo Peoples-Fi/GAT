@@ -551,6 +551,40 @@ def main(*, cycle_id=None):
         cycle_id=cycle_id,
     )
 
+    # Baseline contrafactual sin Grok: observacional y nunca ejecutable.
+    ab_shadow_status = {"status": "SKIPPED_NO_CYCLE_ID"}
+    if isinstance(cycle_id, str) and cycle_id.strip():
+        baseline_rankings = rank_candidates(
+            analyst_results,
+            watchlist_candidates,
+            grok_result=None,
+            require_grok=False,
+        )
+        try:
+            from agents import grok_ab_shadow
+
+            shadow_result = grok_result
+            if (
+                not isinstance(shadow_result, dict)
+                or shadow_result.get("cycle_id") != cycle_id
+            ):
+                shadow_result = {
+                    "status": "CYCLE_ID_MISMATCH",
+                    "cycle_id": None,
+                }
+            ab_shadow_status = grok_ab_shadow.record_cycle(
+                cycle_id,
+                baseline_rankings,
+                rankings,
+                grok_result=shadow_result,
+            )
+        except Exception as exc:
+            # Un fallo del journal A/B jamás modifica el ranking operativo.
+            ab_shadow_status = {
+                "status": "ERROR",
+                "error_type": type(exc).__name__,
+            }
+
     output = Path(OUTPUT)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -600,6 +634,7 @@ def main(*, cycle_id=None):
         "watch_count": sum(item["decision"] == "WATCH" for item in rankings),
         "rejected_count": sum(item["decision"] == "REJECT" for item in rankings),
         "output": str(output),
+        "ab_shadow": ab_shadow_status,
         "trading_allowed": False,
         "execution_authorized": False,
     }
