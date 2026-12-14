@@ -336,7 +336,8 @@ def build_wallet_performance_report(
         grouped[normalized["wallet"]].append(normalized)
 
     reports = []
-    for wallet, wallet_events in grouped.items():
+    for wallet in sorted(set(grouped) | set(invalid_by_wallet)):
+        wallet_events = grouped.get(wallet, [])
         wallet_events.sort(key=lambda item: (item["timestamp"], item["signature"], item["mint"]))
         report = _wallet_metrics(
             wallet,
