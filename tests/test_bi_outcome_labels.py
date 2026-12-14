@@ -116,6 +116,42 @@ def test_partial_or_sparse_24h_window_is_not_labeled_as_safe():
     assert report["by_discovery_source"]["TOP BOOSTS"]["rug_rate"] is None
 
 
+def test_missing_price_or_liquidity_never_produces_a_negative_rug_label():
+    incomplete_baseline = [
+        observation("MintMissingBaseline", 0, 1.0, None),
+        observation("MintMissingBaseline", 6, 0.98, 9800),
+        observation("MintMissingBaseline", 12, 0.97, 9700),
+        observation("MintMissingBaseline", 18, 0.96, 9600),
+        observation("MintMissingBaseline", 24, 0.95, 9500),
+    ]
+    incomplete_window = [
+        observation("MintMissingPoint", 0, 1.0, 10000),
+        observation("MintMissingPoint", 6, None, 9800),
+        observation("MintMissingPoint", 12, 0.97, 9700),
+        observation("MintMissingPoint", 18, 0.96, 9600),
+        observation("MintMissingPoint", 24, 0.95, 9500),
+    ]
+
+    report = bi_outcome_labels.build_report(
+        incomplete_baseline + incomplete_window,
+        [
+            event("MintMissingBaseline", "LATEST PROFILES"),
+            event("MintMissingPoint", "LATEST BOOSTS"),
+        ],
+        now=BASE + timedelta(hours=25),
+        horizon_hours=24,
+        price_drop_pct=90,
+        liquidity_drop_pct=80,
+        max_gap_seconds=6 * 3600,
+    )
+    by_mint = {item["mint"]: item for item in report["labels"]}
+
+    assert by_mint["MintMissingBaseline"]["label_status"] == "INSUFFICIENT_BASELINE"
+    assert by_mint["MintMissingBaseline"]["label"] is None
+    assert by_mint["MintMissingPoint"]["label_status"] == "INSUFFICIENT_24H_COVERAGE"
+    assert by_mint["MintMissingPoint"]["label"] is None
+
+
 def test_every_discovered_launch_gets_a_label_record_even_without_market_data():
     events = [
         event("MintNoPair", "ONCHAIN_LISTENER"),
