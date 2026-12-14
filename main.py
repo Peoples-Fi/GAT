@@ -15,7 +15,7 @@ from agents import bi_market_data
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
-from agents.llm import grok_director
+from agents.llm.director import GrokDirector
 from config import settings
 from ops.wallet_intelligence_preflight import build_preflight_report
 
@@ -65,7 +65,7 @@ def main(listener_tokens=None):
         ("SCOUT", scout),
         ("FILTER", filter_agent),
         ("ANALYST", analyst),
-        ("GROK_DIRECTOR", grok_director),
+        ("GROK_DIRECTOR", GrokDirector),
         ("OPPORTUNITY_RANKER", opportunity_ranker),
         ("RISK", risk),
         ("EXECUTOR", executor),
@@ -83,7 +83,7 @@ def main(listener_tokens=None):
                     listener_tokens=listener_tokens
                 )
             elif name == "GROK_DIRECTOR":
-                agent_result = agent.main(
+                agent_result = agent.run_cycle(
                     cycle_id=cycle["cycle_id"],
                     scout_evaluations_offset=scout_event_offset,
                 )
