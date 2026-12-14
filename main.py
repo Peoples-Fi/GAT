@@ -14,6 +14,7 @@ from agents import listener
 from agents import bi_market_data
 from agents import bi_outcome_labels
 from agents import bi_filter_metrics
+from agents import bi_signal_model
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
@@ -122,6 +123,18 @@ def main(listener_tokens=None):
             print(
                 "[BI][FILTER_METRICS] Refresh failed: "
                 f"{type(metrics_error).__name__}"
+            )
+        try:
+            cycle["bi_signal_model"] = bi_signal_model.main()
+        except Exception as model_error:
+            cycle["bi_signal_model"] = {
+                "status": "ERROR",
+                "error_type": type(model_error).__name__,
+                "promotion_eligible": False,
+            }
+            print(
+                "[BI][SIGNAL_MODEL] Offline training failed: "
+                f"{type(model_error).__name__}"
             )
 
     try:
