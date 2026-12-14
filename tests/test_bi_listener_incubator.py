@@ -45,9 +45,24 @@ def test_register_only_allowlisted_launchpad_and_schedule_checkpoints(tmp_path, 
     due = bi_listener_incubator.get_due_launches(
         now=BASE + timedelta(minutes=5), state_path=state_path
     )
+    overdue_all = bi_listener_incubator.get_due_launches(
+        now=BASE + timedelta(minutes=70), state_path=state_path
+    )
+    # A single poll selects only one checkpoint per mint; one price point
+    # cannot be copied into several scheduled timestamps.
+    assert [item["checkpoint"] for item in overdue_all] == ["5m"]
     assert [(item["checkpoint"], item["mint"]) for item in due] == [
         ("5m", "MINT_ADDRESS")
     ]
+
+
+def test_registration_is_disabled_by_default_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "BI_LISTENER_INCUBATOR_ENABLED", False)
+    result = bi_listener_incubator.register_launch(
+        mint_record([PROGRAM_ID]), now=BASE,
+        state_path=tmp_path / "incubator.json",
+    )
+    assert result["status"] == "DISABLED"
 
 
 def test_checkpoint_persists_snapshot_and_retries_boundedly(tmp_path, monkeypatch):
