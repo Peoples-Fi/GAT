@@ -10,6 +10,7 @@ from config import settings
 
 
 FILTER_RESULTS = settings.FILTER_OUTPUT
+FILTER_DECISIONS = settings.DATA_DIR / "pipeline_decisions.jsonl"
 OUTCOME_LABELS = settings.BI_OUTCOME_LABELS_FILE
 OUTPUT_FILE = settings.BI_FILTER_METRICS_FILE
 
@@ -20,6 +21,24 @@ def _read_json(path, default):
         return default
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def _read_jsonl(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    rows = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict) and item.get("agent") == "FILTER":
+                rows.append(item)
+    return rows
 
 
 def _wilson_interval(successes, total, z=1.959963984540054):
@@ -67,6 +86,8 @@ def build_report(filter_results, outcome_report, *, generated_at=None):
         "not_rug_mints": 0,
     })
     seen_mints = set()
+    missing_data_code_counts = Counter()
+    missing_data_mints = set()
 
     for record in filter_results:
         if not isinstance(record, dict):
@@ -79,11 +100,20 @@ def build_report(filter_results, outcome_report, *, generated_at=None):
             continue
         seen_mints.add(mint)
 
-        status = str(record.get("status") or "UNKNOWN").upper()
+        status = str(
+            record.get("status")
+            or record.get("decision_status")
+            or record.get("filter_status")
+            or "UNKNOWN"
+        ).upper()
         assessment = record.get("security_assessment")
         if not isinstance(assessment, dict):
             assessment = {}
-        severity = str(assessment.get("severity") or "UNKNOWN").upper()
+        severity = str(
+            assessment.get("severity")
+            or record.get("filter_severity")
+            or "UNKNOWN"
+        ).upper()
 
         status_counts[status] += 1
         severity_counts[severity] += 1
@@ -94,6 +124,15 @@ def build_report(filter_results, outcome_report, *, generated_at=None):
             for code in codes:
                 if isinstance(code, str) and code.strip():
                     reason_code_counts[code] += 1
+
+        gap_codes = assessment.get("verification_gap_codes")
+        if not isinstance(gap_codes, list):
+            gap_codes = record.get("verification_gap_codes", [])
+        if isinstance(gap_codes, list):
+            for code in gap_codes:
+                if isinstance(code, str) and code.strip():
+                    missing_data_code_counts[code] += 1
+                    missing_data_mints.add(mint)
 
         stats = by_severity[severity]
         stats["mints_seen"] += 1
@@ -139,13 +178,21 @@ def build_report(filter_results, outcome_report, *, generated_at=None):
             "status_counts": dict(status_counts),
             "severity_counts": dict(severity_counts),
             "reason_code_counts": dict(reason_code_counts),
+            "missing_data_mints": len(missing_data_mints),
+            "missing_data_code_counts": dict(missing_data_code_counts),
+            "missing_data_rate": (
+                len(missing_data_mints) / len(seen_mints)
+                if seen_mints else None
+            ),
         },
         "rug_outcomes_by_filter_severity": {
             severity: by_severity[severity]
             for severity in sorted(by_severity)
         },
+        "cohort_basis": "first FILTER evaluation per mint in pipeline_decisions.jsonl",
         "interpretation": (
             "Severity cohorts are descriptive, observational and non-causal. "
+            "Each mint is counted once using its first recorded FILTER evaluation. "
             "Only independently labeled 24-hour outcomes are counted; "
             "unlabeled and insufficient-coverage mints are excluded."
         ),
@@ -180,7 +227,15 @@ def _atomic_write(path, payload):
 def main(*, filter_path=None, labels_path=None, output_path=None):
     if not settings.BI_FILTER_METRICS_ENABLED:
         return {"status": "DISABLED"}
-    filter_results = _read_json(filter_path or FILTER_RESULTS, [])
+    selected_filter_path = Path(filter_path or FILTER_DECISIONS)
+    filter_results = (
+        _read_jsonl(selected_filter_path)
+        if selected_filter_path.suffix.lower() == ".jsonl"
+        else _read_json(selected_filter_path, [])
+    )
+    if not filter_results and filter_path is None:
+        # Backward-compatible first run before LOGGER has created the journal.
+        filter_results = _read_json(FILTER_RESULTS, [])
     outcome_report = _read_json(labels_path or OUTCOME_LABELS, {})
     from datetime import datetime, timezone
 
