@@ -36,7 +36,7 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda name=name: calls.append(name),
+            lambda name=name, **kwargs: calls.append(name),
         )
 
     monkeypatch.setattr(
@@ -76,7 +76,7 @@ def test_pipeline_stops_after_agent_failure(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda name=name: calls.append(name),
+            lambda name=name, **kwargs: calls.append(name),
         )
 
     monkeypatch.setattr(
@@ -104,7 +104,7 @@ def test_pipeline_records_cycle_and_agent_states(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda: None,
+            lambda *args, **kwargs: None,
         )
 
     monkeypatch.setattr(
@@ -141,7 +141,7 @@ def test_pipeline_records_failed_agent(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda: None,
+            lambda *args, **kwargs: None,
         )
 
     monkeypatch.setattr(
@@ -194,7 +194,7 @@ def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda: None,
+            lambda *args, **kwargs: None,
         )
 
     monkeypatch.setattr(
@@ -699,13 +699,13 @@ def test_pipeline_records_paper_trader_as_disabled(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda: None,
+            lambda *args, **kwargs: None,
         )
 
     monkeypatch.setattr(
         main.paper_trader,
         "main",
-        lambda: {
+        lambda **kwargs: {
             "status": "DISABLED",
             "live_execution": False,
             "orders_submitted": 0,
@@ -766,7 +766,7 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda name=name: calls.append(name),
+            lambda name=name, **kwargs: calls.append(name),
         )
 
     def fail_ranker():
@@ -798,7 +798,7 @@ def test_pipeline_fails_closed_when_grok_director_is_unavailable(monkeypatch):
         monkeypatch.setattr(
             getattr(main, name),
             "main",
-            lambda name=name: calls.append(name),
+            lambda name=name, **kwargs: calls.append(name),
         )
 
     _stub_grok_director(monkeypatch, calls=calls, status="REQUEST_ERROR")
