@@ -33,6 +33,7 @@ def shadow(mint, index, approved=True):
         "observed_at": observed.isoformat(),
         "grok_status": "COMPLETED",
         "grok_cycle_id_valid": True,
+        "grok_decision": "APPROVE" if approved else "WATCH",
         "actual_with_grok": "TRADE_CANDIDATE" if approved else "WATCHLIST",
     }
 
