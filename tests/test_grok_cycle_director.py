@@ -219,7 +219,10 @@ def test_director_analyzes_every_candidate_and_uses_conservative_portfolio_merge
     assert client.calls[0]["tools"][1]["type"] == "web_search"
     assert client.calls[0]["max_turns"] == 1
     assert client.calls[0]["parallel_tool_calls"] is False
-    assert client.calls[1]["tools"] is None
+    assert client.calls[1]["tools"][0]["type"] == "x_search"
+    assert client.calls[1]["tools"][1]["type"] == "web_search"
+    assert client.calls[1]["max_turns"] == 1
+    assert client.calls[1]["parallel_tool_calls"] is False
 
     usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
     assert usage["days"]["2026-12-14"]["requests"] == 2
