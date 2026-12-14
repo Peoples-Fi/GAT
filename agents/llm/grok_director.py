@@ -47,6 +47,9 @@ DECISION_SCHEMA = {
                 "max_total_exposure_pct": {
                     "type": "number", "minimum": 0, "maximum": 100,
                 },
+                "max_daily_loss_pct": {
+                    "type": "number", "minimum": 0, "maximum": 100,
+                },
                 "rationale": {"type": "string", "maxLength": 500},
                 "security_alerts": {
                     "type": "array",
@@ -57,7 +60,7 @@ DECISION_SCHEMA = {
             "required": [
                 "capital_posture", "risk_budget_multiplier",
                 "max_open_positions", "max_total_exposure_pct",
-                "rationale", "security_alerts",
+                "max_daily_loss_pct", "rationale", "security_alerts",
             ],
             "additionalProperties": False,
         },
@@ -588,6 +591,7 @@ class GrokDirector:
         multiplier = _finite_number(portfolio.get("risk_budget_multiplier"))
         max_positions = portfolio.get("max_open_positions")
         exposure_pct = _finite_number(portfolio.get("max_total_exposure_pct"))
+        daily_loss_pct = _finite_number(portfolio.get("max_daily_loss_pct"))
         rationale = portfolio.get("rationale")
         alerts = portfolio.get("security_alerts")
 
@@ -602,6 +606,8 @@ class GrokDirector:
             or not 0 <= max_positions <= 100
             or exposure_pct is None
             or not 0 <= exposure_pct <= 100
+            or daily_loss_pct is None
+            or not 0 <= daily_loss_pct <= 100
             or not isinstance(rationale, str)
             or len(rationale) > 500
             or not isinstance(alerts, list)
@@ -734,6 +740,7 @@ class GrokDirector:
                 "risk_budget_multiplier": multiplier,
                 "max_open_positions": max_positions,
                 "max_total_exposure_pct": exposure_pct,
+                "max_daily_loss_pct": daily_loss_pct,
                 "rationale": rationale.strip(),
                 "security_alerts": [value.strip() for value in alerts if value.strip()],
             },
@@ -951,6 +958,9 @@ class GrokDirector:
             ),
             "max_total_exposure_pct": min(
                 item["max_total_exposure_pct"] for item in portfolio_directives
+            ),
+            "max_daily_loss_pct": min(
+                item["max_daily_loss_pct"] for item in portfolio_directives
             ),
             "rationale": " | ".join(dict.fromkeys(
                 item["rationale"] for item in portfolio_directives
