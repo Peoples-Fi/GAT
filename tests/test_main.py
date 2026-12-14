@@ -6,6 +6,7 @@ import main
 def disable_bi_rug_label_refresh(monkeypatch):
     monkeypatch.setattr(main.settings, "BI_OUTCOME_LABELS_ENABLED", False)
     monkeypatch.setattr(main.settings, "BI_FILTER_METRICS_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_SIGNAL_MODEL_ENABLED", False)
 
 
 def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
@@ -1060,4 +1061,7 @@ def test_pipeline_refreshes_bi_rug_labels_without_affecting_execution(
     assert logged[0]["bi_outcome_labels"] == cycle["bi_outcome_labels"]
     assert cycle["bi_filter_metrics"]["status"] == "COMPLETED"
     assert logged[0]["bi_filter_metrics"] == cycle["bi_filter_metrics"]
+    assert cycle["bi_signal_model"]["status"] == "COMPLETED"
+    assert cycle["bi_signal_model"]["promotion_eligible"] is False
+    assert logged[0]["bi_signal_model"] == cycle["bi_signal_model"]
     assert cycle["new_entries_allowed"] is False
