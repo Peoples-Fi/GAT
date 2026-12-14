@@ -48,11 +48,12 @@ def _timestamp(value):
 
 
 def _finite(value):
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
 
 
 def _validate_event(event):
@@ -63,7 +64,7 @@ def _validate_event(event):
     if wallet is None or mint is None:
         return None, "INVALID_WALLET_OR_MINT"
     side = event.get("side")
-    if side not in {"BUY", "SELL"}:
+    if not isinstance(side, str) or side not in {"BUY", "SELL"}:
         return None, "INVALID_SIDE"
     timestamp = _timestamp(event.get("timestamp"))
     if timestamp is None:
