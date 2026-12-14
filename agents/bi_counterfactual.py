@@ -241,6 +241,7 @@ def _simulate_one_group(
     ranked_results = opportunity_ranker.rank_candidates(
         [analyst_result],
         [],
+        require_grok=False,
     )
     if ranked_results:
         ranker_result = ranked_results[0]
@@ -256,8 +257,14 @@ def _simulate_one_group(
             "reasons": ["Opportunity Ranker returned no result."],
         }
 
-    risk_result = risk.evaluate_candidate(ranker_result)
-    execution_result = executor.evaluate_execution(risk_result)
+    risk_result = risk.evaluate_candidate(
+        ranker_result,
+        require_grok=False,
+    )
+    execution_result = executor.evaluate_execution(
+        risk_result,
+        require_grok=False,
+    )
 
     buy_hold = {"status": "INSUFFICIENT_FOLLOWUP_DATA"}
     paper_result = {"status": "NOT_RUN"}
