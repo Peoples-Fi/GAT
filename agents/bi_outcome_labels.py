@@ -65,13 +65,22 @@ def _read_jsonl(path):
 
 
 def _source_map(events):
+    """Return every discovered mint, including launches without a market pair."""
     sources = defaultdict(set)
+    accepted_events = {
+        "SCOUT_STRATEGY_EVALUATION",
+        "SCOUT_PAIR_NOT_FOUND",
+    }
     for event in events:
-        if event.get("event_type") != "SCOUT_STRATEGY_EVALUATION":
+        if not isinstance(event, dict):
+            continue
+        if event.get("event_type") not in accepted_events:
             continue
         mint = event.get("mint")
         if not isinstance(mint, str) or not mint.strip():
             continue
+        mint = mint.strip()
+        sources.setdefault(mint, set())
         raw = event.get("discovery_sources", [])
         if isinstance(raw, (list, tuple, set)):
             for source in raw:
@@ -358,7 +367,34 @@ def build_report(
 
     sources = _source_map(scout_events)
     labels = []
-    for mint, rows in sorted(by_mint.items()):
+    # Every discovered mint receives a record. Missing price history is
+    # explicitly unlabeled; it is never converted into a NOT_RUG outcome.
+    all_mints = sorted(set(by_mint) | set(sources))
+    for mint in all_mints:
+        rows = by_mint.get(mint, [])
+        if not rows:
+            labels.append({
+                "schema_version": 1,
+                "mint": mint,
+                "label_status": "NO_MARKET_OBSERVATIONS",
+                "label": None,
+                "label_definition": {
+                    "horizon_hours": float(horizon_hours),
+                    "price_drop_pct": float(price_drop_pct),
+                    "liquidity_drop_pct": float(liquidity_drop_pct),
+                    "operator": "OR",
+                },
+                "baseline": None,
+                "last_observation_in_window": None,
+                "rug_event_at": None,
+                "rug_reasons": [],
+                "observation_count_24h": 0,
+                "discovery_sources": sorted(sources.get(mint, set())),
+                "net_return_pct": None,
+                "pessimistic_net_return_pct": None,
+                "evaluated_at": current.isoformat(),
+            })
+            continue
         rows.sort(key=lambda item: item["observed_at"])
         labels.append(_label_mint(
             mint,
@@ -463,7 +499,9 @@ def build_report(
             "minimum_for_manual_review": 100,
         },
         "summary": {
-            "mints_observed": len(labels),
+            "launches_discovered": len(labels),
+            "mints_observed": len(by_mint),
+            "mints_without_market_observations": len(labels) - len(by_mint),
             "mints_labeled": labeled_count,
             "rug_mints": rug_count,
             "rug_rate": rug_count / labeled_count if labeled_count else None,
