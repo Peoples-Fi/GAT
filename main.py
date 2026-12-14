@@ -15,7 +15,7 @@ from agents import bi_market_data
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
-from agents import grok_director
+from agents.llm import grok_director
 from config import settings
 from ops.wallet_intelligence_preflight import build_preflight_report
 
