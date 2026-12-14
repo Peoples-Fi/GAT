@@ -660,3 +660,18 @@ class GrokDirector:
             }
 
         return result
+
+    @staticmethod
+    def run_cycle(cycle_id, scout_evaluations_offset):
+        """Run Grok's mandatory operational decision for one GAT cycle.
+
+        The operational adapter evaluates every current-cycle SCOUT mint and
+        returns token decisions and conservative portfolio controls. This
+        method keeps strategic and operational analysis under one authority.
+        """
+        from agents.llm.grok_director import GrokCycleDirector
+
+        return GrokCycleDirector().run(
+            cycle_id=cycle_id,
+            scout_evaluations_offset=scout_evaluations_offset,
+        )
