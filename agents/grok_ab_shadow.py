@@ -139,6 +139,10 @@ def build_cycle_record(cycle_id, grok_result=None, *, observed_at=None):
         "usage": usage,
         "cycle_cost_usd": round(cost, 8) if cost is not None else None,
         "cost_reporting_status": "AVAILABLE" if cost is not None else "UNAVAILABLE",
+        "comparison_scope": (
+            "OPPORTUNITY_RANKER_ONLY; FILTER hard vetoes and market-data "
+            "requirements remain active; no downstream execution is simulated"
+        ),
         "baseline_execution_authorized": False,
         "live_execution": False,
         "execution_authorized": False,
