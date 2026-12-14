@@ -99,6 +99,7 @@ def _build_analyst_candidate(scout_event):
         "age_hours": market.get("age_hours"),
         "price_usd": market.get("price_usd"),
         "price_observed_at": market.get("price_observed_at"),
+        "price_timestamp_quality": market.get("price_timestamp_quality", "UNKNOWN"),
     }
 
 
@@ -235,7 +236,11 @@ def _simulate_one_group(
             analysis_path[0]["price_usd"]
         )
         analyst_result["market_data"]["price_observed_at"] = (
-            analysis_path[0]["observed_at"]
+            analysis_path[0].get("price_observed_at")
+            or analysis_path[0]["observed_at"]
+        )
+        analyst_result["market_data"]["price_timestamp_quality"] = (
+            analysis_path[0].get("price_timestamp_quality", "UNKNOWN")
         )
 
     ranked_results = opportunity_ranker.rank_candidates(
