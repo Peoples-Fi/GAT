@@ -12,6 +12,7 @@ from agents import paper_trader
 from agents import logger
 from agents import listener
 from agents import bi_market_data
+from agents import bi_outcome_labels
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
@@ -96,6 +97,19 @@ def main(listener_tokens=None):
             print(
                 "[PAPER] Independent exit management failed: "
                 f"{type(paper_error).__name__}"
+            )
+
+    def refresh_bi_outcome_labels():
+        try:
+            cycle["bi_outcome_labels"] = bi_outcome_labels.main()
+        except Exception as label_error:
+            cycle["bi_outcome_labels"] = {
+                "status": "ERROR",
+                "error_type": type(label_error).__name__,
+            }
+            print(
+                "[BI][RUG_LABELS] Refresh failed: "
+                f"{type(label_error).__name__}"
             )
 
     try:
@@ -203,6 +217,7 @@ def main(listener_tokens=None):
         print(f"\\nPIPELINE FAILED: {cycle['failed_agent']}")
         if not paper_attempted:
             manage_open_positions_only("UPSTREAM_PIPELINE_FAILURE")
+        refresh_bi_outcome_labels()
         try:
             print("\\n[LOGGER] Persisting failed/degraded cycle...")
             logger.main(cycle)
@@ -210,6 +225,7 @@ def main(listener_tokens=None):
             print(f"LOGGER ALSO FAILED: {type(logger_error).__name__}")
         raise
 
+    refresh_bi_outcome_labels()
     print("\\n[LOGGER] Persisting cycle...")
     logger.main(cycle)
     print("\\n" + "=" * 60)
