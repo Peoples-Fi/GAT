@@ -355,3 +355,39 @@ def test_policy_proposal_cannot_mix_strategy_changes():
 
     with pytest.raises(ValidationError):
         DirectorDecision.model_validate(payload)
+
+
+def test_filter_threshold_proposal_is_validated_inside_hard_envelope():
+    payload = base_decision(
+        action="PROPOSE_POLICY",
+        evidence=evidence(),
+        policy_changes=[
+            {"parameter": "max_top_holder_pct", "proposed_value": 18.0},
+            {"parameter": "max_top10_holders_pct", "proposed_value": 45.0},
+            {"parameter": "critical_top10_pct", "proposed_value": 68.0},
+            {"parameter": "min_lp_locked_pct", "proposed_value": 55.0},
+            {"parameter": "min_meaningful_pool_usd", "proposed_value": 1500.0},
+        ],
+        required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
+    )
+
+    result = validate_director_decision(payload, BASELINE_POLICY)
+
+    assert result["activation_allowed"] is False
+    assert result["proposed_policy"]["max_top_holder_pct"] == 18.0
+    assert result["proposed_policy"]["critical_top10_pct"] == 68.0
+
+
+def test_filter_threshold_proposal_outside_hard_envelope_is_rejected():
+    payload = base_decision(
+        action="PROPOSE_POLICY",
+        evidence=evidence(),
+        policy_changes=[{
+            "parameter": "max_top_holder_pct",
+            "proposed_value": 35.0,
+        }],
+        required_validation=["BACKTEST", "SHADOW", "PAPER_COMPARISON"],
+    )
+
+    with pytest.raises(ValueError):
+        validate_director_decision(payload, BASELINE_POLICY)
