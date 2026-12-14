@@ -403,7 +403,7 @@ def build_portfolio_context():
             "position_mints": sorted(
                 mint for mint in positions
                 if isinstance(mint, str)
-            )[:MAX_TEXT and 50],
+            )[:50],
             "state_status": (
                 "AVAILABLE" if isinstance(paper_state, dict)
                 else "PAPER_STATE_UNAVAILABLE"
