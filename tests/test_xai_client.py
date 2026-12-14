@@ -23,6 +23,26 @@ class FakeResponse:
         return self.payload
 
 
+class FakeStreamingResponse:
+    def __init__(self, events, status_code=200, error_payload=None):
+        self.events = events
+        self.status_code = status_code
+        self.error_payload = error_payload or {}
+        self.closed = False
+
+    def iter_lines(self, decode_unicode=True):
+        for event in self.events:
+            yield "event: " + event.get("type", "message")
+            yield "data: " + json.dumps(event)
+            yield ""
+
+    def json(self):
+        return self.error_payload
+
+    def close(self):
+        self.closed = True
+
+
 class FakeSession:
     def __init__(self, response=None):
         self.response = response or FakeResponse({
@@ -99,6 +119,108 @@ def test_create_response_uses_responses_endpoint_and_extracts_text():
     assert result["id"] == "resp_test_001"
     assert result["text"] == "GAT listo."
     assert result["usage"]["input_tokens"] == 20
+
+
+def test_streaming_response_waits_for_completed_event_and_preserves_full_payload():
+    final_response = {
+        "id": "resp_stream_001",
+        "model": "grok-4.7",
+        "status": "completed",
+        "output": [{
+            "type": "message",
+            "content": [{
+                "type": "output_text",
+                "text": "Grok Director completó el análisis.",
+                "annotations": [],
+            }],
+        }],
+        "usage": {"input_tokens": 120, "output_tokens": 45},
+    }
+    session = FakeSession(response=FakeStreamingResponse([
+        {"type": "response.created", "response": {"status": "in_progress"}},
+        {"type": "response.output_text.delta", "delta": "Grok Director"},
+        {"type": "response.completed", "response": final_response},
+    ]))
+    client = make_client(session=session)
+
+    result = client.create_response(
+        "Analiza candidatos.",
+        tools=[{"type": "web_search"}],
+        max_turns=1,
+        parallel_tool_calls=False,
+        stream=True,
+        reasoning_effort="high",
+    )
+
+    call = session.calls[0]
+    assert call["stream"] is True
+    assert call["json"]["stream"] is True
+    assert call["json"]["reasoning"] == {"effort": "high"}
+    assert result["id"] == "resp_stream_001"
+    assert result["status"] == "completed"
+    assert result["text"] == "Grok Director completó el análisis."
+    assert result["usage"]["input_tokens"] == 120
+    assert result["raw"] == final_response
+    assert session.response.closed is True
+
+
+def test_streaming_incomplete_response_fails_closed():
+    session = FakeSession(response=FakeStreamingResponse([
+        {
+            "type": "response.incomplete",
+            "response": {"status": "incomplete"},
+        },
+    ]))
+    client = make_client(session=session)
+
+    with pytest.raises(XAIResponseError, match="no completada"):
+        client.create_response("Analiza.", stream=True)
+
+    assert session.response.closed is True
+
+
+def test_stream_ending_without_completed_event_fails_closed():
+    session = FakeSession(response=FakeStreamingResponse([
+        {"type": "response.created", "response": {"status": "in_progress"}},
+        {"type": "response.output_text.delta", "delta": "parcial"},
+    ]))
+    client = make_client(session=session)
+
+    with pytest.raises(XAIResponseError, match="sin response.completed"):
+        client.create_response("Analiza.", stream=True)
+
+    assert session.response.closed is True
+
+
+def test_stream_timeout_is_not_retried():
+    class TimeoutStream(FakeStreamingResponse):
+        def iter_lines(self, decode_unicode=True):
+            yield "event: response.created"
+            yield 'data: {"type":"response.created"}'
+            raise requests.Timeout("read timeout")
+
+    session = FakeSession(response=TimeoutStream([]))
+    client = make_client(session=session)
+
+    with pytest.raises(XAIRequestError, match="No se reintentó"):
+        client.create_response("Analiza.", stream=True)
+
+    assert len(session.calls) == 1
+    assert session.response.closed is True
+
+
+@pytest.mark.parametrize("reasoning_effort", ["none", "maximum", ""])
+def test_invalid_reasoning_effort_is_rejected_before_network(reasoning_effort):
+    session = FakeSession()
+    client = make_client(session=session)
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        client.create_response(
+            "Analiza.",
+            reasoning_effort=reasoning_effort,
+        )
+
+    assert session.calls == []
 
 
 def test_input_length_is_checked_before_network_request():
