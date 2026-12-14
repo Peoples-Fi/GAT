@@ -113,12 +113,16 @@ def write_case_files(tmp_path, filter_status="REVIEW", mint=MINT):
             "mint": mint,
             "price_usd": 1.0,
             "observed_at": first.isoformat(),
+            "price_timestamp_quality": "PROVIDER",
+            "liquidity_usd": 50_000,
             "pair_address": "TEST_PAIR",
         },
         {
             "mint": mint,
             "price_usd": 1.5,
             "observed_at": later.isoformat(),
+            "price_timestamp_quality": "PROVIDER",
+            "liquidity_usd": 50_000,
             "pair_address": "TEST_PAIR",
         },
     ]
