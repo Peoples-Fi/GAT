@@ -526,6 +526,13 @@ GAT_LISTENER_INCUBATOR_POLL_SECONDS = _positive_float_env(
 GAT_LISTENER_INCUBATOR_MAX_PENDING = min(
     100000, _positive_int_env("GAT_LISTENER_INCUBATOR_MAX_PENDING", 5000)
 )
+GAT_LISTENER_INCUBATOR_STATE_FILE = DATA_DIR / "listener_incubator_state.json"
+GAT_LISTENER_INCUBATOR_OBSERVATIONS_FILE = (
+    DATA_DIR / "listener_incubator_observations.jsonl"
+)
+GAT_LISTENER_INCUBATOR_MAX_BATCH_SIZE = min(
+    100, _positive_int_env("GAT_LISTENER_INCUBATOR_MAX_BATCH_SIZE", 20)
+)
 
 # Máximo una propuesta adaptativa por semana y un parámetro por propuesta.
 GAT_ADAPTIVE_MAX_PROPOSALS_PER_UTC_WEEK = min(
