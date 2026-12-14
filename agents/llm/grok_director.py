@@ -641,7 +641,10 @@ class GrokCycleDirector:
             raise GrokDirectorError("El registro de presupuesto Grok no es válido.")
         return state
 
-    def _reserve_request(self, day, cycle_id, timestamp):
+    def _reserve_request(
+        self, day, cycle_id, timestamp, request_key, estimated_cost_usd
+    ):
+        """Atomically reserve request count and a conservative USD estimate."""
         self.usage_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.usage_path.with_name(self.usage_path.name + ".lock")
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -659,13 +662,39 @@ class GrokCycleDirector:
                 or count < 0
             ):
                 raise GrokDirectorError("El contador diario de Grok es inválido.")
+
+            total_cost = _finite_number(record.get("total_cost_usd", 0.0))
+            reserved_cost = _finite_number(record.get("reserved_cost_usd", 0.0))
+            if total_cost is None or reserved_cost is None or total_cost < 0 or reserved_cost < 0:
+                raise GrokDirectorError("El presupuesto USD de Grok está dañado.")
             if count >= self.max_requests_per_day:
                 return False
+            if (
+                not isinstance(request_key, str)
+                or not request_key.strip()
+                or request_key in record.get("reservations", {})
+            ):
+                raise GrokDirectorError("La reserva de costo de Grok no es válida.")
+            estimate = _finite_number(estimated_cost_usd)
+            if estimate is None or estimate < 0:
+                raise GrokDirectorError("La estimación de costo de Grok no es válida.")
+            if (
+                total_cost + reserved_cost + estimate
+                > settings.GAT_GROK_DIRECTOR_MAX_COST_USD_PER_UTC_DAY + 1e-12
+            ):
+                return False
+
+            reservations = record.get("reservations", {})
+            if not isinstance(reservations, dict):
+                raise GrokDirectorError("El registro de reservas Grok está dañado.")
+            reservations[request_key] = estimate
             record.update({
                 "requests": count + 1,
                 "last_attempt_at": timestamp,
                 "last_cycle_id": cycle_id,
                 "last_status": "REQUEST_RESERVED",
+                "reserved_cost_usd": round(reserved_cost + estimate, 8),
+                "reservations": reservations,
             })
             state["days"][day] = record
             state["days"] = {
@@ -678,7 +707,10 @@ class GrokCycleDirector:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
-    def _record_outcome(self, day, status, usage=None, response_id=None):
+    def _record_outcome(
+        self, day, status, usage=None, response_id=None,
+        request_key=None, actual_cost_usd=None,
+    ):
         lock_path = self.usage_path.with_name(self.usage_path.name + ".lock")
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -699,6 +731,21 @@ class GrokCycleDirector:
                 int(record.get("total_output_tokens", 0))
                 + (usage.get("output_tokens", 0) if isinstance(usage, dict) else 0)
             )
+            if request_key is not None and isinstance(record.get("reservations"), dict):
+                reserved = record["reservations"].pop(request_key, None)
+                if reserved is not None:
+                    record["reserved_cost_usd"] = max(
+                        0.0,
+                        float(record.get("reserved_cost_usd", 0.0)) - float(reserved),
+                    )
+            if actual_cost_usd is not None:
+                actual = _finite_number(actual_cost_usd)
+                if actual is None or actual < 0:
+                    raise GrokDirectorError("El costo real de Grok no es válido.")
+                record["total_cost_usd"] = round(
+                    float(record.get("total_cost_usd", 0.0)) + actual, 8
+                )
+                record["last_actual_cost_usd"] = round(actual, 8)
             state["days"][day] = record
             _atomic_json(self.usage_path, state)
         finally:
@@ -993,8 +1040,9 @@ class GrokCycleDirector:
         base["request_diagnostics"] = {
             "timeout_seconds": settings.GAT_GROK_DIRECTOR_TIMEOUT_SECONDS,
             "streaming": True,
-            "reasoning_effort": "high",
+            "reasoning_effort": settings.GAT_GROK_DIRECTOR_REASONING_EFFORT,
             "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
+            "daily_cost_budget_usd": settings.GAT_GROK_DIRECTOR_MAX_COST_USD_PER_UTC_DAY,
             "batch_size": self.batch_size,
             "batch_count": len(batches),
         }
@@ -1004,15 +1052,45 @@ class GrokCycleDirector:
         response_ids = []
         portfolio_directives = []
         usage_total = {"input_tokens": 0, "output_tokens": 0}
+        usage_cost_total = 0.0
+        estimated_input_tokens = max(
+            1, int(settings.GAT_LLM_MAX_INPUT_CHARS / 4)
+        )
+        estimated_output_tokens = min(
+            8192, max(4096, settings.GAT_LLM_MAX_OUTPUT_TOKENS)
+        )
+        estimated_request_cost = (
+            estimated_input_tokens
+            * settings.GAT_GROK_DIRECTOR_INPUT_USD_PER_MILLION
+            / 1_000_000
+            + estimated_output_tokens
+            * settings.GAT_GROK_DIRECTOR_OUTPUT_USD_PER_MILLION
+            / 1_000_000
+            + (
+                settings.GAT_GROK_DIRECTOR_SEARCH_COST_ESTIMATE_USD
+                if settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED
+                else 0.0
+            )
+        )
 
         try:
             client = self._get_client()
             for batch_index, batch in enumerate(batches):
                 current_batch_index = batch_index + 1
-                if not self._reserve_request(day, base["cycle_id"], timestamp):
+                request_key = f"{base['cycle_id']}:{batch_index + 1}"
+                if not self._reserve_request(
+                    day,
+                    base["cycle_id"],
+                    timestamp,
+                    request_key,
+                    estimated_request_cost,
+                ):
                     base.update(
                         status="DAILY_BUDGET_EXHAUSTED",
-                        error_type="DAILY_REQUEST_LIMIT",
+                        error_type="DAILY_COST_OR_REQUEST_LIMIT",
+                        estimated_request_cost_usd=round(
+                            estimated_request_cost, 8
+                        ),
                     )
                     return self._save_result(base)
 
@@ -1051,7 +1129,7 @@ class GrokCycleDirector:
                     response_format=RESPONSE_FORMAT,
                     store=False,
                     stream=True,
-                    reasoning_effort="high",
+                    reasoning_effort=settings.GAT_GROK_DIRECTOR_REASONING_EFFORT,
                     **request_options,
                 )
                 if not isinstance(response, dict):
@@ -1081,6 +1159,20 @@ class GrokCycleDirector:
                     raise GrokDirectorError("xAI no devolvió response id.")
                 response_ids.append(response_id)
 
+                actual_cost = (
+                    usage["input_tokens"]
+                    * settings.GAT_GROK_DIRECTOR_INPUT_USD_PER_MILLION
+                    / 1_000_000
+                    + usage["output_tokens"]
+                    * settings.GAT_GROK_DIRECTOR_OUTPUT_USD_PER_MILLION
+                    / 1_000_000
+                    + (
+                        settings.GAT_GROK_DIRECTOR_SEARCH_COST_ESTIMATE_USD
+                        if tools is not None
+                        else 0.0
+                    )
+                )
+                usage_cost_total += actual_cost
                 self._record_outcome(
                     day,
                     "COMPLETED",
@@ -1089,6 +1181,8 @@ class GrokCycleDirector:
                         "output_tokens": usage["output_tokens"],
                     },
                     response_id=response_id,
+                    request_key=request_key,
+                    actual_cost_usd=actual_cost,
                 )
                 base["requests_made"] += 1
 
@@ -1164,6 +1258,7 @@ class GrokCycleDirector:
             "requests_made": len(response_ids),
             "response_ids": response_ids,
             "usage": usage_total,
+            "usage_cost_usd": round(usage_cost_total, 8),
             "portfolio_directive": portfolio_directive,
             "candidates": decisions,
         })
