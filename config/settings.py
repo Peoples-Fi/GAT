@@ -461,6 +461,7 @@ GAT_GROK_DIRECTOR_SEARCH_ENABLED = _bool_env(
 GAT_GROK_DIRECTOR_OUTPUT_FILE = DATA_DIR / "grok_director_results.json"
 GAT_GROK_DIRECTOR_USAGE_FILE = DATA_DIR / "grok_director_usage.json"
 GAT_GROK_DIRECTOR_HISTORY_FILE = DATA_DIR / "grok_director_history.jsonl"
+GAT_GROK_AB_SHADOW_FILE = DATA_DIR / "grok_ab_shadow.jsonl"
 
 # Umbral único compartido por ANALYST/RANKER/RISK.
 MIN_OPPORTUNITY_SCORE = _bounded_float_env(
