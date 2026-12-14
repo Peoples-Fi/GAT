@@ -6,6 +6,8 @@ import main
 def disable_phase1_artifact_writes(monkeypatch):
     monkeypatch.setattr(main.settings, "BI_OUTCOME_LABELS_ENABLED", False)
     monkeypatch.setattr(main.settings, "BI_FILTER_METRICS_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_MODEL_TRAINING_ENABLED", False)
+    monkeypatch.setattr(main.settings, "BI_DISCOVERY_REWEIGHTING_ENABLED", False)
 
 
 def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
@@ -60,6 +62,16 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "main",
         lambda: calls.append("filter_metrics") or {"status": "COMPLETED"},
     )
+    monkeypatch.setattr(
+        main.bi_model_trainer,
+        "main",
+        lambda: calls.append("model_training") or {"status": "WAITING_FOR_INDEPENDENT_SAMPLE"},
+    )
+    monkeypatch.setattr(
+        main.bi_discovery_reweighting,
+        "main",
+        lambda: calls.append("discovery_reweighting") or {"status": "COMPLETED"},
+    )
 
     main.main()
 
@@ -75,6 +87,8 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "logger",
         "labels",
         "filter_metrics",
+        "model_training",
+        "discovery_reweighting",
     ]
 
 
@@ -105,6 +119,40 @@ def test_phase1_measurements_are_independent_and_fail_isolated(monkeypatch):
         "status": "ERROR",
         "error_type": "RuntimeError",
     }
+
+
+def test_phase2_measurements_are_fail_isolated(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        main.bi_outcome_labels,
+        "main",
+        lambda: calls.append("labels") or {"status": "COMPLETED"},
+    )
+    monkeypatch.setattr(
+        main.bi_filter_metrics,
+        "main",
+        lambda: calls.append("filter") or {"status": "COMPLETED"},
+    )
+
+    def fail_model():
+        calls.append("model")
+        raise RuntimeError("model failure")
+
+    monkeypatch.setattr(main.bi_model_trainer, "main", fail_model)
+    monkeypatch.setattr(
+        main.bi_discovery_reweighting,
+        "main",
+        lambda: calls.append("reweighting") or {"status": "COMPLETED"},
+    )
+
+    result = main._refresh_phase1_measurements()
+
+    assert calls == ["labels", "filter", "model", "reweighting"]
+    assert result["model_training"] == {
+        "status": "ERROR", "error_type": "RuntimeError"
+    }
+    assert result["discovery_reweighting"]["status"] == "COMPLETED"
 
 
 def test_pipeline_stops_after_agent_failure(monkeypatch):

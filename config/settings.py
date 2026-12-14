@@ -483,6 +483,49 @@ BI_REFERENCE_NOTIONAL_USD = _positive_float_env(
     "GAT_BI_REFERENCE_NOTIONAL_USD", 2.0
 )
 
+# Phase 2: modelos BI exclusivamente offline y recomendaciones de revisión.
+BI_MODEL_TRAINING_ENABLED = _bool_env(
+    "GAT_BI_MODEL_TRAINING_ENABLED", True
+)
+BI_MODEL_MIN_TRAIN_MINTS = min(
+    10000, _positive_int_env("GAT_BI_MODEL_MIN_TRAIN_MINTS", 30)
+)
+BI_MODEL_MAX_ANCHOR_STALENESS_SECONDS = _positive_float_env(
+    "GAT_BI_MODEL_MAX_ANCHOR_STALENESS_SECONDS", 300.0
+)
+BI_MODEL_OUTPUT_FILE = DATA_DIR / "bi_model_report.json"
+BI_DISCOVERY_REWEIGHTING_ENABLED = _bool_env(
+    "GAT_BI_DISCOVERY_REWEIGHTING_ENABLED", True
+)
+BI_DISCOVERY_REWEIGHTING_FILE = DATA_DIR / "bi_discovery_reweighting.json"
+
+# Incubadora read-only, apagada por defecto para no añadir llamadas de mercado
+# hasta que el operador habilite expresamente el Listener y esta función.
+BI_LISTENER_INCUBATOR_ENABLED = _bool_env(
+    "GAT_BI_LISTENER_INCUBATOR_ENABLED", False
+)
+BI_LISTENER_INCUBATOR_INTERVAL_SECONDS = _positive_float_env(
+    "GAT_BI_LISTENER_INCUBATOR_INTERVAL_SECONDS", 60.0
+)
+BI_LISTENER_INCUBATOR_MAX_TOKENS_PER_POLL = min(
+    100, _positive_int_env("GAT_BI_LISTENER_INCUBATOR_MAX_TOKENS_PER_POLL", 30)
+)
+BI_LISTENER_INCUBATOR_FILE = DATA_DIR / "bi_listener_incubator.json"
+
+# IDs mainnet de programas de launchpad contrastados con documentación
+# oficial de Pump.fun, Raydium y Meteora. Los IDs adicionales requieren
+# verificación independiente antes de añadirse por configuración.
+BI_LAUNCHPAD_PROGRAMS = {
+    "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": "PUMP_FUN",
+    "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj": "RAYDIUM_LAUNCHLAB",
+    "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN": "METEORA_DBC",
+}
+for _program_id in os.getenv("GAT_BI_LAUNCHPAD_PROGRAM_IDS", "").split(","):
+    _program_id = _program_id.strip()
+    if _program_id:
+        BI_LAUNCHPAD_PROGRAMS.setdefault(
+            _program_id, "CUSTOM_CONFIGURED_LAUNCHPAD"
+        )
 
 
 # ============================================================

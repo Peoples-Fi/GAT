@@ -15,6 +15,9 @@ from agents import bi_market_data
 from agents import bi_outcome_labels
 from agents import bi_filter_metrics
 from agents import bi_wallet_intelligence
+from agents import bi_model_trainer
+from agents import bi_discovery_reweighting
+from agents import bi_listener_incubator
 from agents import wallet_intelligence
 from agents import opportunity_ranker
 from agents.llm.director import GrokDirector
@@ -43,6 +46,24 @@ def _refresh_phase1_measurements():
             "error_type": type(exc).__name__,
         }
         print(f"[BI][FILTER_METRICS] Refresh failed: {type(exc).__name__}")
+
+    try:
+        results["model_training"] = bi_model_trainer.main()
+    except Exception as exc:
+        results["model_training"] = {
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+        }
+        print(f"[BI][MODEL] Refresh failed: {type(exc).__name__}")
+
+    try:
+        results["discovery_reweighting"] = bi_discovery_reweighting.main()
+    except Exception as exc:
+        results["discovery_reweighting"] = {
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+        }
+        print(f"[BI][DISCOVERY_REVIEW] Refresh failed: {type(exc).__name__}")
 
     return results
 
@@ -376,6 +397,22 @@ async def run_service(
         if not isinstance(mint, str) or not mint.strip():
             return
 
+        # Registro separado y observacional; un fallo BI nunca bloquea SCOUT
+        # ni descarta el evento del pipeline.
+        if (
+            listener_enabled
+            and settings.BI_LISTENER_INCUBATOR_ENABLED
+        ):
+            try:
+                await asyncio.to_thread(
+                    bi_listener_incubator.register_launch, record
+                )
+            except Exception as exc:
+                print(
+                    "[BI][INCUBATOR] Registration failed; "
+                    f"error_type={type(exc).__name__}"
+                )
+
         # Si la cola está llena, esperamos. No descartamos el evento.
         await event_queue.put(record)
 
@@ -507,7 +544,41 @@ async def run_service(
                         )
 
     bi_worker_task = None
+    incubator_worker_task = None
     wallet_intelligence_worker_task = None
+
+    async def run_listener_incubator_worker():
+        """Collect incubator checkpoints without launching a GAT pipeline cycle."""
+        interval = settings.BI_LISTENER_INCUBATOR_INTERVAL_SECONDS
+        while True:
+            await asyncio.sleep(interval)
+            collection_task = asyncio.create_task(
+                asyncio.to_thread(
+                    bi_listener_incubator.collect_due_from_scout
+                ),
+                name="gat-bi-listener-incubator-collection",
+            )
+            try:
+                result = await asyncio.shield(collection_task)
+            except asyncio.CancelledError:
+                try:
+                    await collection_task
+                except Exception:
+                    pass
+                raise
+            except Exception as exc:
+                print(
+                    "[BI][INCUBATOR] Collection failed; "
+                    f"error_type={type(exc).__name__}"
+                )
+                continue
+            if isinstance(result, dict):
+                print(
+                    "[BI][INCUBATOR] Collection completed: "
+                    f"status={result.get('status', 'UNKNOWN')}, "
+                    f"checkpoints_saved={result.get('checkpoints_saved', 0)}, "
+                    f"requests_estimate={result.get('requests_used_estimate', 0)}"
+                )
     wallet_worker_activation_checked = False
     completed_cycles = 0
 
@@ -669,6 +740,25 @@ async def run_service(
                     f"interval={bi_market_data_interval_seconds:g}s"
                 )
 
+            # The incubator is an independent, opt-in read-only observer.
+            if (
+                incubator_worker_task is None
+                and listener_enabled
+                and settings.BI_LISTENER_INCUBATOR_ENABLED
+                and (
+                    max_cycles is None
+                    or completed_cycles < max_cycles
+                )
+            ):
+                incubator_worker_task = asyncio.create_task(
+                    run_listener_incubator_worker(),
+                    name="gat-bi-listener-incubator-worker",
+                )
+                print(
+                    "[BI][INCUBATOR] Background worker started: "
+                    f"interval={settings.BI_LISTENER_INCUBATOR_INTERVAL_SECONDS:g}s"
+                )
+
             # Wallet research is opt-in and fail-closed behind a local preflight.
             if (
                 not wallet_worker_activation_checked
@@ -722,6 +812,14 @@ async def run_service(
                 return_exceptions=True,
             )
             print("[WALLET] Background worker shutdown complete.")
+
+        if incubator_worker_task is not None:
+            incubator_worker_task.cancel()
+            await asyncio.gather(
+                incubator_worker_task,
+                return_exceptions=True,
+            )
+            print("[BI][INCUBATOR] Background worker shutdown complete.")
 
         if bi_worker_task is not None:
             bi_worker_task.cancel()
