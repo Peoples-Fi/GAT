@@ -354,11 +354,12 @@ GAT_LLM_TIMEOUT_SECONDS = _bounded_float_env(
 
 # Grok Director performs structured decisions and optional X/Web searches.
 # Keep its longer timeout isolated from other LLM integrations.
+# xAI recommends streaming and >=900s for agentic reasoning requests.
 GAT_GROK_DIRECTOR_TIMEOUT_SECONDS = _bounded_float_env(
     "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS",
-    120.0,
+    900.0,
     1.0,
-    120.0,
+    900.0,
 )
 
 GAT_LLM_MAX_OUTPUT_TOKENS = min(

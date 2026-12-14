@@ -992,6 +992,8 @@ class GrokCycleDirector:
 
         base["request_diagnostics"] = {
             "timeout_seconds": settings.GAT_GROK_DIRECTOR_TIMEOUT_SECONDS,
+            "streaming": True,
+            "reasoning_effort": "high",
             "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
             "batch_size": self.batch_size,
             "batch_count": len(batches),
@@ -1048,6 +1050,8 @@ class GrokCycleDirector:
                     tools=tools,
                     response_format=RESPONSE_FORMAT,
                     store=False,
+                    stream=True,
+                    reasoning_effort="high",
                     **request_options,
                 )
                 if not isinstance(response, dict):
