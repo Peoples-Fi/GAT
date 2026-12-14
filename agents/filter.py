@@ -130,6 +130,117 @@ _rpc_budget_exhausted = False
 _last_rpc_request_time = 0.0
 _last_rpc_errors = {}
 
+def collect_verified_pool_vault_exclusions(lp_verification):
+    """Collect only independently verified pool PDAs and explicit vault accounts."""
+    pools = set()
+    vaults = set()
+    if not isinstance(lp_verification, dict):
+        return {"pool_authorities": [], "vault_accounts": []}
+
+    markets = lp_verification.get("markets")
+    if not isinstance(markets, list):
+        return {"pool_authorities": [], "vault_accounts": []}
+
+    for item in markets:
+        if not isinstance(item, dict):
+            continue
+        pool = item.get("pool")
+        verified = (
+            item.get("pool_pda_verified") is True
+            or (
+                item.get("pool_verified") is True
+                and item.get("pair_verified") is True
+            )
+        )
+        if not verified or not isinstance(pool, str) or not pool.strip():
+            continue
+        pools.add(pool.strip())
+
+        pool_data = item.get("pool_data")
+        if isinstance(pool_data, dict):
+            for key in (
+                "pool_base_token_account",
+                "pool_quote_token_account",
+                "token_a_vault",
+                "token_b_vault",
+                "token_x_vault",
+                "token_y_vault",
+            ):
+                value = pool_data.get(key)
+                if isinstance(value, str) and value.strip():
+                    vaults.add(value.strip())
+
+        for key in ("base_vault", "quote_vault"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                vaults.add(value.strip())
+            elif isinstance(value, dict):
+                for address_key in ("address", "pubkey", "account"):
+                    address = value.get(address_key)
+                    if isinstance(address, str) and address.strip():
+                        vaults.add(address.strip())
+
+    return {
+        "pool_authorities": sorted(pools),
+        "vault_accounts": sorted(vaults),
+    }
+
+
+def _holder_concentration_from_balances(
+    account_balances,
+    authority_balances,
+    eligible_supply,
+):
+    """Return concentration over circulating holders, excluding verified pool custody."""
+    if (
+        isinstance(eligible_supply, bool)
+        or not isinstance(eligible_supply, Decimal)
+        or not eligible_supply.is_finite()
+        or eligible_supply <= 0
+    ):
+        raise ValueError("Eligible holder supply is unavailable after pool/vault exclusions.")
+
+    accounts = sorted(
+        account_balances,
+        key=lambda item: item["amount"],
+        reverse=True,
+    )
+    authorities = sorted(
+        authority_balances.items(),
+        key=lambda item: item[1]["amount"],
+        reverse=True,
+    )
+    if not accounts or not authorities:
+        raise ValueError("No eligible non-pool holder accounts remain.")
+
+    top1_account_pct = accounts[0]["amount"] / eligible_supply * Decimal("100")
+    top20_accounts_pct = sum(
+        (item["amount"] for item in accounts[:20]), Decimal("0")
+    ) / eligible_supply * Decimal("100")
+    top1_authority_pct = authorities[0][1]["amount"] / eligible_supply * Decimal("100")
+    top20_authorities_pct = sum(
+        (item[1]["amount"] for item in authorities[:20]), Decimal("0")
+    ) / eligible_supply * Decimal("100")
+
+    percentages = (
+        top1_account_pct,
+        top20_accounts_pct,
+        top1_authority_pct,
+        top20_authorities_pct,
+    )
+    if any(not item.is_finite() or item < 0 or item > Decimal("100.01") for item in percentages):
+        raise ValueError("Inconsistent eligible holder concentration percentages.")
+
+    return {
+        "top1_account_pct": top1_account_pct,
+        "top20_accounts_pct": top20_accounts_pct,
+        "top1_authority_pct": top1_authority_pct,
+        "top20_authorities_pct": top20_authorities_pct,
+        "eligible_holder_supply": eligible_supply,
+        "eligible_accounts_checked": len(accounts),
+        "eligible_authorities_checked": len(authorities),
+    }
+
 # ============================================================
 # HTTP REQUEST HANDLER
 # ============================================================
@@ -5497,13 +5608,29 @@ def analyze_wallet_transaction_history(
 
     }
 
-def get_rpc_holder_data(mint):
+def get_rpc_holder_data(
+    mint,
+    *,
+    excluded_accounts=None,
+    excluded_authorities=None,
+):
 
     # --------------------------------------------------------
     # CONFIGURATION
     # --------------------------------------------------------
 
     MAX_AUTHORITY_ATTEMPTS = 3
+    excluded_account_addresses = {
+        item.strip()
+        for item in (excluded_accounts or [])
+        if isinstance(item, str) and item.strip()
+    }
+    excluded_authority_addresses = {
+        item.strip()
+        for item in (excluded_authorities or [])
+        if isinstance(item, str) and item.strip()
+    }
+    excluded_account_balances = {}
 
     # --------------------------------------------------------
     # 1. GET TOKEN SUPPLY
@@ -5599,6 +5726,7 @@ def get_rpc_holder_data(mint):
             )
 
         balances = []
+        excluded_account_balances.clear()
 
         for account in largest_accounts:
 
@@ -5630,10 +5758,14 @@ def get_rpc_holder_data(mint):
                     "Negative token account balance"
                 )
 
-            balances.append({
+            normalized = {
                 "address": address,
                 "amount": Decimal(amount),
-            })
+            }
+            if address in excluded_account_addresses:
+                excluded_account_balances[address] = Decimal(amount)
+                continue
+            balances.append(normalized)
 
         balances.sort(
             key=lambda item: item["amount"],
@@ -5693,20 +5825,22 @@ def get_rpc_holder_data(mint):
 
     def calculate_account_concentration(current_balances):
 
+        eligible_supply = (
+            total_supply
+            - sum(excluded_account_balances.values(), Decimal("0"))
+        )
+        if eligible_supply <= 0 or not current_balances:
+            raise ValueError("No eligible holder supply remains after pool/vault exclusion.")
+
         top20_amount = sum(
-            (
-                item["amount"]
-                for item in current_balances
-            ),
+            (item["amount"] for item in current_balances),
             Decimal("0"),
         )
-
         top1_pct = (
-            current_balances[0]["amount"] / total_supply
+            current_balances[0]["amount"] / eligible_supply
         ) * Decimal("100")
-
         top20_pct = (
-            top20_amount / total_supply
+            top20_amount / eligible_supply
         ) * Decimal("100")
 
         if top20_pct > Decimal("100.01"):
@@ -5756,6 +5890,12 @@ def get_rpc_holder_data(mint):
         ),
 
         "accounts_checked": len(balances),
+        "excluded_pool_vault_account_count": len(excluded_account_balances),
+        "excluded_pool_vault_accounts": sorted(excluded_account_balances),
+        "excluded_pool_vault_balance_raw": str(
+            sum(excluded_account_balances.values(), Decimal("0"))
+        ),
+        "excluded_pool_authorities": sorted(excluded_authority_addresses),
 
         "authority_analysis_available": False,
 
@@ -5820,6 +5960,9 @@ def get_rpc_holder_data(mint):
         # ----------------------------------------------------
 
         authority_balances = {}
+        eligible_account_balances = []
+        excluded_authority_balance = Decimal("0")
+        excluded_authority_accounts = 0
         ownership_errors = []
         balance_mismatch_errors = []
 
@@ -5923,6 +6066,17 @@ def get_rpc_holder_data(mint):
                     raise ValueError(
                         "Invalid token account authority"
                     )
+
+                # --------------------------------------------
+                # EXCLUDE VERIFIED POOL PDA CUSTODY
+                # --------------------------------------------
+
+                if token_account_authority in excluded_authority_addresses:
+                    excluded_authority_balance += token_account["amount"]
+                    excluded_authority_accounts += 1
+                    continue
+
+                eligible_account_balances.append(token_account)
 
                 # --------------------------------------------
                 # GROUP BALANCES BY AUTHORITY
@@ -6152,13 +6306,28 @@ def get_rpc_holder_data(mint):
         # 10. OWNERSHIP COVERAGE
         # ----------------------------------------------------
 
-        identified_accounts = sum(
-            item["accounts"]
-            for item in authority_balances.values()
+        identified_accounts = (
+            sum(item["accounts"] for item in authority_balances.values())
+            + excluded_authority_accounts
         )
 
-        result["accounts_with_owner_identified"] = (
-            identified_accounts
+        result["accounts_with_owner_identified"] = identified_accounts
+        result["excluded_pool_vault_account_count"] = (
+            int(result.get("excluded_pool_vault_account_count", 0))
+            + excluded_authority_accounts
+        )
+        result["excluded_pool_authority_accounts"] = excluded_authority_accounts
+        explicit_excluded_amount = sum(
+            excluded_account_balances.values(), Decimal("0")
+        )
+        total_excluded_balance = (
+            explicit_excluded_amount + excluded_authority_balance
+        )
+        eligible_holder_supply = total_supply - total_excluded_balance
+        result["excluded_pool_vault_balance_raw"] = str(total_excluded_balance)
+        result["eligible_holder_supply"] = (
+            float(eligible_holder_supply / (Decimal(10) ** decimals))
+            if eligible_holder_supply > 0 else 0.0
         )
 
         result["unique_authorities_checked"] = len(
@@ -6207,13 +6376,30 @@ def get_rpc_holder_data(mint):
             Decimal("0"),
         )
 
-        top1_authority_pct = (
-            top1_authority_amount / total_supply
-        ) * Decimal("100")
+        try:
+            filtered_concentration = _holder_concentration_from_balances(
+                eligible_account_balances,
+                authority_balances,
+                eligible_holder_supply,
+            )
+        except ValueError as exc:
+            result["authority_analysis_reason"] = str(exc)
+            return result
 
-        top20_authority_pct = (
-            top20_authority_amount / total_supply
-        ) * Decimal("100")
+        top1_pct = filtered_concentration["top1_account_pct"]
+        top20_pct = filtered_concentration["top20_accounts_pct"]
+        top1_authority_pct = filtered_concentration["top1_authority_pct"]
+        top20_authority_pct = filtered_concentration["top20_authorities_pct"]
+        result.update({
+            "top1_account_pct": round(float(top1_pct), 2),
+            "top20_accounts_pct": round(float(top20_pct), 2),
+            "eligible_accounts_checked": filtered_concentration[
+                "eligible_accounts_checked"
+            ],
+            "excluded_pool_vault_authority_balance_raw": str(
+                excluded_authority_balance
+            ),
+        })
 
         if top20_authority_pct > Decimal("100.01"):
 
