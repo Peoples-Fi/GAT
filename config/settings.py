@@ -398,11 +398,15 @@ GAT_GROK_DIRECTOR_ENABLED = _bool_env(
 )
 GAT_GROK_DIRECTOR_BATCH_SIZE = min(
     10,
-    _positive_int_env("GAT_GROK_DIRECTOR_BATCH_SIZE", 5),
+    _positive_int_env("GAT_GROK_DIRECTOR_BATCH_SIZE", 10),
 )
 GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY = min(
     10000,
-    _positive_int_env("GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY", 1500),
+    _positive_int_env("GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY", 2000),
+)
+GAT_GROK_DIRECTOR_SEARCH_ENABLED = _bool_env(
+    "GAT_GROK_DIRECTOR_SEARCH_ENABLED",
+    True,
 )
 GAT_GROK_DIRECTOR_OUTPUT_FILE = DATA_DIR / "grok_director_results.json"
 GAT_GROK_DIRECTOR_USAGE_FILE = DATA_DIR / "grok_director_usage.json"
