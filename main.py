@@ -13,6 +13,7 @@ from agents import logger
 from agents import listener
 from agents import bi_market_data
 from agents import bi_outcome_labels
+from agents import bi_filter_metrics
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
@@ -110,6 +111,17 @@ def main(listener_tokens=None):
             print(
                 "[BI][RUG_LABELS] Refresh failed: "
                 f"{type(label_error).__name__}"
+            )
+        try:
+            cycle["bi_filter_metrics"] = bi_filter_metrics.main()
+        except Exception as metrics_error:
+            cycle["bi_filter_metrics"] = {
+                "status": "ERROR",
+                "error_type": type(metrics_error).__name__,
+            }
+            print(
+                "[BI][FILTER_METRICS] Refresh failed: "
+                f"{type(metrics_error).__name__}"
             )
 
     try:
