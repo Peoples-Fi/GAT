@@ -141,6 +141,39 @@ RESPONSE_FORMAT = build_json_schema_format(
     strict=True,
 )
 
+BURST_DECISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["BUY", "SELL", "HOLD", "CLOSE"]},
+        "target_sol": {"type": ["number", "null"], "minimum": 0},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "rationale": {"type": "string", "maxLength": 500},
+        "invalidation": {"type": "string", "maxLength": 240},
+    },
+    "required": ["action", "target_sol", "confidence", "rationale", "invalidation"],
+    "additionalProperties": False,
+}
+BURST_RESPONSE_FORMAT = build_json_schema_format(
+    "gat_grok_burst_operation",
+    BURST_DECISION_SCHEMA,
+    strict=True,
+)
+BURST_DIRECTOR_INSTRUCTIONS = """
+Eres GROK DIRECTOR y decides UNA sola operación de una ráfaga PAPER de Solana.
+Analiza el estado actual, la cotización y el historial entregados. Devuelve
+BUY, SELL, HOLD o CLOSE. BUY.target_sol significa SOL que se gastarán antes
+de comisiones. SELL.target_sol significa SOL netos que se desean recibir.
+CLOSE liquida únicamente el inventario real disponible. HOLD no opera.
+Nunca inventes precio, saldo, inventario, liquidez ni resultados. No uses
+objetivos de SOL mayores que el capital disponible o el inventario que exista.
+No emitas una orden si la cotización está obsoleta, los datos son insuficientes
+o la tesis perdió validez: elige HOLD o CLOSE según el riesgo. Una sola acción
+por respuesta; después de cada ejecución se te volverá a consultar con el
+estado actualizado. RISK conserva autorización independiente obligatoria.
+Los límites duros no se negocian ni pueden elevarse. No ejecutes herramientas,
+no envíes transacciones y no habilites LIVE. Responde exclusivamente el JSON.
+""".strip()
+
 DIRECTOR_INSTRUCTIONS = """
 Eres GROK DIRECTOR, la inteligencia central y máxima autoridad analítica de
 GAT, un sistema autónomo de análisis de memecoins Solana. Diriges cada ciclo,
@@ -721,6 +754,118 @@ class GrokCycleDirector:
             max_tool_calls=2,
             store_responses=False,
         )
+
+    def decide_burst_operation(self, cycle_id, mint, burst_context, now=None):
+        """Ask Grok for exactly one next PAPER burst action; never executes it."""
+        current = _utc_now(now)
+        timestamp = current.isoformat()
+        day = current.date().isoformat()
+        if not isinstance(cycle_id, str) or not cycle_id.strip():
+            raise GrokDirectorError("Burst cycle_id is required.")
+        if not _valid_mint(mint):
+            raise GrokDirectorError("Burst mint is invalid.")
+        if not isinstance(burst_context, dict):
+            raise GrokDirectorError("Burst context must be an object.")
+        if not self.enabled:
+            raise GrokDirectorError("Grok Director is disabled.")
+        if not settings.XAI_API_KEY and self.client is None:
+            raise GrokDirectorError("Grok API key is not configured.")
+        if not self._reserve_request(day, cycle_id, timestamp):
+            raise GrokDirectorError("Grok daily request budget exhausted.")
+
+        try:
+            response = self._get_client().create_response(
+                input=json.dumps({
+                    "cycle_id": cycle_id,
+                    "mint": mint,
+                    "observed_at": timestamp,
+                    "burst_context": burst_context,
+                    "hard_limits_are_non_overridable": True,
+                }, ensure_ascii=False, separators=(",", ":")),
+                instructions=BURST_DIRECTOR_INSTRUCTIONS,
+                tools=None,
+                response_format=BURST_RESPONSE_FORMAT,
+                store=False,
+                stream=True,
+                reasoning_effort="high",
+            )
+            if not isinstance(response, dict) or response.get("function_calls"):
+                raise GrokDirectorError("Grok burst response is invalid.")
+            usage = response.get("usage")
+            if not isinstance(usage, dict):
+                raise GrokDirectorError("Grok burst token usage is unavailable.")
+            for key in ("input_tokens", "output_tokens"):
+                value = usage.get(key)
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise GrokDirectorError("Grok burst token usage is invalid.")
+            try:
+                payload = json.loads(response.get("text"))
+            except (TypeError, json.JSONDecodeError):
+                raise GrokDirectorError("Grok burst JSON is invalid.") from None
+            if not isinstance(payload, dict):
+                raise GrokDirectorError("Grok burst decision must be an object.")
+            action = payload.get("action")
+            target = payload.get("target_sol")
+            confidence = payload.get("confidence")
+            rationale = payload.get("rationale")
+            invalidation = payload.get("invalidation")
+            if (
+                action not in {"BUY", "SELL", "HOLD", "CLOSE"}
+                or confidence not in {"low", "medium", "high"}
+                or not isinstance(rationale, str) or not rationale.strip()
+                or len(rationale) > 500
+                or not isinstance(invalidation, str) or len(invalidation) > 240
+                or (
+                    action in {"BUY", "SELL"}
+                    and (
+                        isinstance(target, bool)
+                        or not isinstance(target, (int, float))
+                        or not math.isfinite(target)
+                        or target <= 0
+                    )
+                )
+                or (action in {"HOLD", "CLOSE"} and target is not None)
+            ):
+                raise GrokDirectorError("Grok burst decision violates its schema.")
+            response_id = _text(response.get("id"), 120)
+            if not response_id:
+                raise GrokDirectorError("Grok burst response id is missing.")
+            self._record_outcome(
+                day, "BURST_DECISION_COMPLETED",
+                usage={
+                    "input_tokens": usage["input_tokens"],
+                    "output_tokens": usage["output_tokens"],
+                },
+                response_id=response_id,
+            )
+            return {
+                "status": "COMPLETED",
+                "cycle_id": cycle_id,
+                "mint": mint,
+                "response_id": response_id,
+                "assessed_at": timestamp,
+                "action": action,
+                "target_sol": float(target) if target is not None else None,
+                "confidence": confidence,
+                "rationale": rationale.strip(),
+                "invalidation": invalidation.strip(),
+                "usage": {
+                    "input_tokens": usage["input_tokens"],
+                    "output_tokens": usage["output_tokens"],
+                },
+                "live_execution": False,
+                "order_submitted": False,
+            }
+        except Exception as exc:
+            try:
+                self._record_outcome(day, "BURST_DECISION_ERROR", usage=None)
+            except Exception:
+                pass
+            if isinstance(exc, GrokDirectorError):
+                raise
+            raise GrokDirectorError(
+                "Grok burst decision failed closed: " + _safe_error_detail(exc)
+            ) from None
 
     @staticmethod
     def _validate_batch_response(response_text, expected_mints, raw=None):
