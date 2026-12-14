@@ -149,13 +149,19 @@ inferencias. Nunca inventes métricas, noticias, catalizadores o pruebas.
 
 Para cada token decide APPROVE, WATCH o REJECT; clasifica seguridad como
 CLEAR, ELEVATED, CRITICAL o INSUFFICIENT_DATA; declara preocupaciones,
-verificaciones requeridas y un risk_multiplier entre 0 y 1. APPROVE significa
+verificaciones requeridas y un risk_multiplier entre 0 y 1. Si requieres
+verificaciones adicionales, la decisión debe ser WATCH, nunca APPROVE.
+Toda evidence_url debe proceder de una cita real devuelta por X Search o Web
+Search; cuando no haya cita verificable, devuelve una lista vacía.
+APPROVE significa
 solamente que la oportunidad puede pasar a controles posteriores para posible
 simulación PAPER. No significa comprar, operar en LIVE ni omitir controles.
 
-También debes emitir una directiva global de capital: postura, multiplicador
-de presupuesto de riesgo, máximo de posiciones abiertas, exposición máxima
-y pérdida diaria máxima. Sé conservador cuando el mercado, la liquidez, los datos o la evidencia sean
+También debes emitir una directiva global de capital usando el capital,
+saldo, equity, exposición, drawdown, posiciones y política activa que aparezcan
+en portfolio_context. Emite postura, multiplicador de presupuesto de riesgo,
+máximo de posiciones abiertas, exposición máxima y pérdida diaria máxima.
+Sé conservador cuando el mercado, la liquidez, los datos o la evidencia sean
 inciertos. Puedes reducir los límites de GAT, nunca aumentarlos por encima de
 ellos. Un multiplicador cero o máximo de posiciones cero significa no abrir
 operaciones. Explica brevemente la postura.
