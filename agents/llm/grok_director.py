@@ -563,13 +563,75 @@ class GrokDirector:
         )
 
     @staticmethod
-    def _validate_batch_response(response_text, expected_mints):
+    def _validate_batch_response(response_text, expected_mints, raw=None):
+        from urllib.parse import urlsplit
+
         try:
             payload = json.loads(response_text)
         except (TypeError, json.JSONDecodeError):
             raise GrokDirectorError("Grok no devolvió JSON válido.") from None
-        if not isinstance(payload, dict) or not isinstance(payload.get("candidates"), list):
-            raise GrokDirectorError("La respuesta Grok no contiene candidates.")
+
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("candidates"), list)
+            or not isinstance(payload.get("portfolio_directive"), dict)
+        ):
+            raise GrokDirectorError("La respuesta Grok no contiene la directiva y candidates.")
+
+        portfolio = payload["portfolio_directive"]
+        posture = portfolio.get("capital_posture")
+        multiplier = _finite_number(portfolio.get("risk_budget_multiplier"))
+        max_positions = portfolio.get("max_open_positions")
+        exposure_pct = _finite_number(portfolio.get("max_total_exposure_pct"))
+        rationale = portfolio.get("rationale")
+        alerts = portfolio.get("security_alerts")
+
+        if (
+            posture not in {
+                "CAPITAL_PRESERVATION", "DEFENSIVE", "BALANCED", "AGGRESSIVE"
+            }
+            or multiplier is None
+            or not 0 <= multiplier <= 1
+            or isinstance(max_positions, bool)
+            or not isinstance(max_positions, int)
+            or not 0 <= max_positions <= 100
+            or exposure_pct is None
+            or not 0 <= exposure_pct <= 100
+            or not isinstance(rationale, str)
+            or len(rationale) > 500
+            or not isinstance(alerts, list)
+            or len(alerts) > 10
+            or not all(isinstance(value, str) and len(value) <= 160 for value in alerts)
+        ):
+            raise GrokDirectorError("La directiva de capital o seguridad es inválida.")
+
+        citations = set()
+        if isinstance(raw, dict):
+            raw_citations = raw.get("citations", [])
+            if isinstance(raw_citations, list):
+                for value in raw_citations:
+                    url = value if isinstance(value, str) else (
+                        value.get("url") if isinstance(value, dict) else None
+                    )
+                    if isinstance(url, str):
+                        citations.add(url.strip())
+            output = raw.get("output", [])
+            if isinstance(output, list):
+                for output_item in output:
+                    if not isinstance(output_item, dict):
+                        continue
+                    for content in output_item.get("content", []):
+                        if not isinstance(content, dict):
+                            continue
+                        for annotation in content.get("annotations", []):
+                            if not isinstance(annotation, dict):
+                                continue
+                            url = annotation.get("url")
+                            nested = annotation.get("url_citation")
+                            if not url and isinstance(nested, dict):
+                                url = nested.get("url")
+                            if isinstance(url, str):
+                                citations.add(url.strip())
 
         results = {}
         for item in payload["candidates"]:
@@ -579,10 +641,16 @@ class GrokDirector:
             decision = item.get("decision")
             score = item.get("score")
             confidence = item.get("confidence")
+            security = item.get("security_assessment")
+            risk_multiplier = _finite_number(item.get("risk_multiplier"))
             rationale = item.get("rationale")
             narrative = item.get("narrative")
             catalysts = item.get("catalysts")
+            concerns = item.get("security_concerns")
+            checks = item.get("required_checks")
             risks = item.get("risks")
+            evidence = item.get("evidence_urls")
+
             if (
                 mint not in expected_mints
                 or mint in results
@@ -591,6 +659,9 @@ class GrokDirector:
                 or not isinstance(score, int)
                 or not 0 <= score <= 100
                 or confidence not in {"low", "medium", "high"}
+                or security not in {"CLEAR", "ELEVATED", "CRITICAL", "INSUFFICIENT_DATA"}
+                or risk_multiplier is None
+                or not 0 <= risk_multiplier <= 1
                 or not isinstance(rationale, str)
                 or len(rationale) > 500
                 or not isinstance(narrative, str)
@@ -598,25 +669,71 @@ class GrokDirector:
                 or not isinstance(catalysts, list)
                 or len(catalysts) > 3
                 or not all(isinstance(value, str) and len(value) <= 160 for value in catalysts)
+                or not isinstance(concerns, list)
+                or len(concerns) > 5
+                or not all(isinstance(value, str) and len(value) <= 160 for value in concerns)
+                or not isinstance(checks, list)
+                or len(checks) > 5
+                or not all(isinstance(value, str) and len(value) <= 160 for value in checks)
                 or not isinstance(risks, list)
                 or len(risks) > 5
                 or not all(isinstance(value, str) and len(value) <= 160 for value in risks)
+                or not isinstance(evidence, list)
+                or len(evidence) > 5
+                or not all(isinstance(value, str) and len(value) <= 2048 for value in evidence)
             ):
                 raise GrokDirectorError("Grok devolvió una decisión fuera del esquema.")
+
+            if decision == "APPROVE" and security in {"CRITICAL", "INSUFFICIENT_DATA"}:
+                raise GrokDirectorError("Grok intentó aprobar un token con seguridad crítica o insuficiente.")
+
+            verified_evidence = []
+            for value in evidence:
+                try:
+                    parsed = urlsplit(value)
+                except ValueError:
+                    raise GrokDirectorError("Grok devolvió una URL de evidencia inválida.") from None
+                if (
+                    parsed.scheme not in {"http", "https"}
+                    or not parsed.hostname
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or value not in citations
+                ):
+                    raise GrokDirectorError("Grok devolvió evidencia no respaldada por citas de la respuesta.")
+                if value not in verified_evidence:
+                    verified_evidence.append(value)
+
             results[mint] = {
                 "mint": mint,
                 "decision": decision,
                 "score": score,
                 "confidence": confidence,
+                "security_assessment": security,
+                "risk_multiplier": risk_multiplier,
                 "rationale": rationale.strip(),
                 "narrative": narrative.strip(),
                 "catalysts": [value.strip() for value in catalysts if value.strip()],
+                "security_concerns": [value.strip() for value in concerns if value.strip()],
+                "required_checks": [value.strip() for value in checks if value.strip()],
                 "risks": [value.strip() for value in risks if value.strip()],
+                "evidence_urls": verified_evidence,
             }
 
         if set(results) != set(expected_mints):
             raise GrokDirectorError("Grok omitió o alteró mints del lote.")
-        return [results[mint] for mint in expected_mints]
+
+        return {
+            "portfolio_directive": {
+                "capital_posture": posture,
+                "risk_budget_multiplier": multiplier,
+                "max_open_positions": max_positions,
+                "max_total_exposure_pct": exposure_pct,
+                "rationale": rationale.strip(),
+                "security_alerts": [value.strip() for value in alerts if value.strip()],
+            },
+            "candidates": [results[mint] for mint in expected_mints],
+        }
 
     def _append_history(self, cycle_id, assessed_at, decisions):
         if not decisions:
