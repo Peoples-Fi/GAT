@@ -46,7 +46,7 @@ def test_build_comparisons_measures_vetoes_and_keeps_cycle_cost_once():
     assert by_mint["MintB"]["comparison"] == "UNCHANGED"
     assert by_mint["MintA"]["cycle_cost_usd"] is None
     assert by_mint["MintB"]["cycle_cost_usd"] is None
-    assert by_mint["MintA"]["grok_requests_made"] is None
+    assert by_mint["MintA"]["grok_requests_made"] == 2
     assert by_mint["MintA"]["execution_authorized"] is False
 
     cycle = grok_ab_shadow.build_cycle_record(
