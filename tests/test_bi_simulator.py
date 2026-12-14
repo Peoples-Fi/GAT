@@ -142,6 +142,7 @@ def test_paper_simulation_detects_stop_loss():
             MINT: {
                 "price_usd": 1.0,
                 "price_observed_at": START.isoformat(),
+                "liquidity_usd": 50_000.0,
             }
         },
         now=START,
@@ -184,6 +185,7 @@ def test_paper_simulation_detects_take_profit():
             MINT: {
                 "price_usd": 1.0,
                 "price_observed_at": START.isoformat(),
+                "liquidity_usd": 50_000.0,
             }
         },
         now=START,
