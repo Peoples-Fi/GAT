@@ -50,12 +50,13 @@ def evaluate_execution(candidate, *, require_grok=True):
         ):
             reasons.append("GROK DIRECTOR approval is required")
 
-        if candidate.get("grok_security_assessment") in {
-            "CRITICAL", "INSUFFICIENT_DATA",
+        if candidate.get("grok_security_assessment") not in {
+            "CLEAR", "ELEVATED",
         }:
-            reasons.append("GROK DIRECTOR security decision blocks execution")
+            reasons.append("GROK DIRECTOR security assessment is missing or blocks execution")
 
-        if candidate.get("grok_required_checks"):
+        required_checks = candidate.get("grok_required_checks")
+        if not isinstance(required_checks, list) or required_checks:
             reasons.append("GROK DIRECTOR requires further security checks")
 
         posture = candidate.get("grok_capital_posture")
