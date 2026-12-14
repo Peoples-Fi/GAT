@@ -164,8 +164,9 @@ def test_pipeline_records_failed_agent(monkeypatch):
     assert cycle["agents"][0]["status"] == "FAILED"
     assert all(
         agent["status"] == "PENDING"
-        for agent in cycle["agents"][1:]
+        for agent in cycle["agents"][1:7]
     )
+    assert cycle["agents"][7]["status"] == "COMPLETED"
     assert "Simulated SCOUT failure" in cycle["error"]
 
 def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
@@ -976,7 +977,12 @@ def test_grok_failure_runs_paper_exits_only_and_skips_new_entries(monkeypatch):
 def test_grok_disabled_result_is_degraded_not_pipeline_crash(monkeypatch):
     logged = []
     _stub_grok_director(monkeypatch, status="DISABLED")
-    for name in ("scout", "filter_agent", "analyst", "opportunity_ranker", "risk", "executor"):
+    for name in ("scout", "filter_agent", "analyst"):
+        monkeypatch.setattr(
+            getattr(main, name), "main",
+            lambda *args, **kwargs: None,
+        )
+    for name in ("opportunity_ranker", "risk", "executor"):
         monkeypatch.setattr(
             getattr(main, name), "main",
             lambda *args, **kwargs: pytest.fail(
