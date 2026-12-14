@@ -98,6 +98,7 @@ def write_case_files(tmp_path, filter_status="REVIEW", mint=MINT):
             mint: {
                 "first_seen_at": first.isoformat(),
                 "first_market_price_usd": 1.0,
+                "first_market_liquidity_usd": 50_000.0,
                 "first_market_observation_at": first.isoformat(),
                 "first_market_pair_address": "TEST_PAIR",
                 "first_market_price_context": "FIRST_CYCLE_AFTER_DISCOVERY",
@@ -113,12 +114,14 @@ def write_case_files(tmp_path, filter_status="REVIEW", mint=MINT):
             "price_usd": 1.0,
             "observed_at": first.isoformat(),
             "pair_address": "TEST_PAIR",
+            "liquidity_usd": 50_000.0,
         },
         {
             "mint": mint,
             "price_usd": 1.5,
             "observed_at": later.isoformat(),
             "pair_address": "TEST_PAIR",
+            "liquidity_usd": 50_000.0,
         },
     ]
     observations.write_text(
