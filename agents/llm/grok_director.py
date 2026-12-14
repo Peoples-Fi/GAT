@@ -323,6 +323,112 @@ def _load_prior_decisions(path, mints):
     return {mint: values for mint, values in history.items() if values}
 
 
+def _read_local_json(path):
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def build_portfolio_context():
+    """Return non-secret, read-only capital, policy, and account state."""
+    from agents import adaptive_policy
+
+    paper_state = _read_local_json(settings.PAPER_STATE_FILE)
+    paper_results = _read_local_json(settings.PAPER_OUTPUT_FILE)
+
+    try:
+        policy_document = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )
+        active_policy = {
+            "version": policy_document.get("active_version"),
+            "parameters": policy_document.get("active_policy"),
+            "pending_proposal": (
+                policy_document.get("pending") is not None
+            ),
+        }
+        policy_status = "AVAILABLE"
+    except Exception as exc:
+        active_policy = None
+        policy_status = f"UNAVAILABLE_{type(exc).__name__}"
+
+    positions = (
+        paper_state.get("positions")
+        if isinstance(paper_state, dict)
+        and isinstance(paper_state.get("positions"), dict)
+        else {}
+    )
+    account = {}
+    for field in (
+        "cash_balance",
+        "initial_capital",
+        "realized_pnl",
+        "cycle_count",
+        "peak_equity",
+        "max_drawdown_pct",
+    ):
+        value = _finite_number(
+            paper_state.get(field)
+            if isinstance(paper_state, dict)
+            else None
+        )
+        account[field] = value
+
+    if isinstance(paper_results, dict):
+        for field in (
+            "equity",
+            "unrealized_pnl",
+            "market_exposure_usd",
+            "daily_drawdown_pct",
+            "max_drawdown_pct",
+        ):
+            value = _finite_number(paper_results.get(field))
+            if value is not None:
+                account[field] = value
+        account["account_status"] = _text(
+            paper_results.get("status"), 40
+        ) or "UNKNOWN"
+    else:
+        account["account_status"] = "PAPER_RESULTS_UNAVAILABLE"
+
+    return {
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "paper_account": {
+            **account,
+            "open_positions": len(positions),
+            "position_mints": sorted(
+                mint for mint in positions
+                if isinstance(mint, str)
+            )[:MAX_TEXT and 50],
+            "state_status": (
+                "AVAILABLE" if isinstance(paper_state, dict)
+                else "PAPER_STATE_UNAVAILABLE"
+            ),
+        },
+        "active_adaptive_policy": active_policy,
+        "active_policy_status": policy_status,
+        "hard_limits": {
+            "initial_capital_usd": settings.INITIAL_CAPITAL,
+            "max_risk_per_trade_pct": settings.MAX_RISK_PER_TRADE_PCT,
+            "max_daily_loss_pct": settings.MAX_DAILY_LOSS_PCT,
+            "max_total_exposure_pct": settings.MAX_TOTAL_EXPOSURE_PCT,
+            "max_open_positions": settings.MAX_OPEN_POSITIONS,
+            "live_trading_enabled": settings.LIVE_TRADING_ENABLED,
+            "paper_trading_enabled": settings.PAPER_TRADING_ENABLED,
+        },
+        "authority": {
+            "grok_may_reduce_risk": True,
+            "grok_may_increase_hard_limits": False,
+            "grok_may_change_live_trading": False,
+            "grok_may_submit_orders": False,
+        },
+    }
+
+
 def build_cycle_candidates(events, analyst_results, history_path=None):
     """Merge every current-cycle SCOUT evaluation with matching analysis."""
     if not isinstance(events, list) or not isinstance(analyst_results, list):
@@ -776,7 +882,13 @@ class GrokCycleDirector:
         _atomic_json(self.output_path, result)
         return result
 
-    def analyze(self, cycle_id, candidates, now=None):
+    def analyze(
+        self,
+        cycle_id,
+        candidates,
+        now=None,
+        portfolio_context=None,
+    ):
         current = _utc_now(now)
         timestamp = current.isoformat()
         day = current.date().isoformat()
@@ -789,6 +901,11 @@ class GrokCycleDirector:
             "requests_made": 0,
             "candidate_count": len(candidates) if isinstance(candidates, list) else 0,
             "candidates": [],
+            "portfolio_context": (
+                portfolio_context
+                if isinstance(portfolio_context, dict)
+                else build_portfolio_context()
+            ),
             "portfolio_directive": None,
             "usage": {"input_tokens": 0, "output_tokens": 0},
             "error_type": None,
@@ -847,6 +964,8 @@ class GrokCycleDirector:
                     "cycle_time_utc": timestamp,
                     "batch_index": batch_index + 1,
                     "batch_count": len(batches),
+                    "portfolio_context": base["portfolio_context"],
+                    "hard_limits_are_non_overridable": True,
                     "candidates": batch,
                 }
 
@@ -1030,7 +1149,12 @@ class GrokCycleDirector:
             }
             return self._save_result(result)
 
-        return self.analyze(cycle_id, candidates, now=now)
+        return self.analyze(
+            cycle_id,
+            candidates,
+            now=now,
+            portfolio_context=build_portfolio_context(),
+        )
 
 
 def main(cycle_id=None, scout_evaluations_offset=0):
