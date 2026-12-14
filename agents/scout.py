@@ -809,6 +809,11 @@ def append_market_observation(metrics):
         "pair_address": pair_address.strip(),
         "dex": metrics.get("dex"),
         "observed_at": observed_at,
+        "price_observed_at": metrics.get("price_observed_at"),
+        "price_timestamp_quality": metrics.get(
+            "price_timestamp_quality", "UNKNOWN"
+        ),
+        "price_timestamp_field": metrics.get("price_timestamp_field"),
         "price_usd": finite_number(metrics.get("price_usd")),
         "liquidity_usd": finite_number(metrics.get("liquidity")),
         "market_cap_usd": finite_number(metrics.get("market_cap")),
@@ -849,7 +854,11 @@ def capture_first_market_observation(record, metrics):
         return False
 
     price = metrics.get("price_usd")
-    observed_at = metrics.get("price_observed_at")
+    provider_price_at = metrics.get("price_observed_at")
+    observed_at = (
+        metrics.get("market_observed_at")
+        or provider_price_at
+    )
     pair_address = metrics.get("pair_address")
 
     if (
@@ -865,6 +874,10 @@ def capture_first_market_observation(record, metrics):
         return False
 
     record["first_market_observation_at"] = observed_at
+    record["first_market_price_observed_at"] = provider_price_at
+    record["first_market_price_timestamp_quality"] = metrics.get(
+        "price_timestamp_quality", "UNKNOWN"
+    )
     record["first_market_price_usd"] = float(price)
     record["first_market_pair_address"] = pair_address.strip()
     record["first_market_dex"] = metrics.get("dex")
