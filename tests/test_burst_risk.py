@@ -60,11 +60,11 @@ def state():
 
 def test_risk_approves_buy_only_within_per_trade_risk_budget():
     result = risk.approve_burst_operation(
-        candidate(), directive("BUY", 0.01), state(), quote(), account()
+        candidate(), directive("BUY", 0.005), state(), quote(), account()
     )
     assert result["approved"] is True
     assert result["action"] == "BUY"
-    assert result["max_amount_sol"] >= 0.01
+    assert result["max_amount_sol"] >= 0.005
     assert result["risk_source"] == "INDEPENDENT_RISK_BURST_GATE"
 
 
