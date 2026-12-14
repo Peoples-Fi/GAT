@@ -1,32 +1,34 @@
 # GAT · Grok Autonomous Trader
 
-Sistema de descubrimiento, investigación, evaluación de riesgo y simulación para tokens Solana. GAT no ha demostrado rentabilidad y no debe considerarse listo para operar con dinero real.
+Sistema experimental para descubrimiento, investigación, evaluación de riesgo y simulación de tokens Solana. GAT no ha demostrado rentabilidad y no debe considerarse listo para operar con dinero real. Este repositorio documenta el código fuente y las pruebas; una compilación o simulación aprobada no constituye autorización para operar.
 
 ## Estado y autoridad
 
-- Trading real: deshabilitado y no implementado.
-- PAPER_TRADING: deshabilitado por defecto; requiere configuración explícita.
-- Grok Scout: deshabilitado por defecto y limitado por presupuesto diario cuando se activa.
-- Grok Director / xAI: deshabilitado por defecto.
-- Listener on-chain: deshabilitado por defecto.
-- Ningún modelo puede conceder aprobación FILTER, cambiar la política activa ni enviar órdenes.
+- **Trading real:** deshabilitado y no implementado; no hay firma ni envío de transacciones.
+- **PAPER_TRADING:** deshabilitado por defecto; requiere configuración explícita y preflight.
+- **Grok Director:** deshabilitado por defecto. Cuando se habilita, es el líder analítico obligatorio del ciclo: evalúa candidatos y emite decisiones estructuradas y directivas de cartera/capital. Un error, respuesta incompleta o agotamiento de presupuesto bloquea el avance.
+- **FILTER y RISK:** conservan autoridad de veto independiente. Grok no puede convertir evidencia de seguridad faltante en aprobación ni superar los límites duros de riesgo/capital.
+- **Grok Scout:** fuente opcional de descubrimiento social, deshabilitada por defecto y limitada por presupuesto diario.
+- **Wallet Intelligence y Listener:** funciones on-chain opcionales, deshabilitadas por defecto; Wallet Intelligence es de solo lectura y exige configuración/cuota explícitas.
+- Ningún modelo puede activar una política adaptativa, firmar transacciones ni enviar órdenes.
 
 ## Arquitectura
 
 Pipeline principal:
 
-`SCOUT → FILTER → ANALYST → OPPORTUNITY_RANKER → RISK → EXECUTOR → PAPER_TRADER → LOGGER`
+`SCOUT → FILTER → ANALYST → GROK DIRECTOR → OPPORTUNITY_RANKER → RISK → EXECUTOR → PAPER_TRADER → LOGGER / BI`
 
-- **SCOUT:** descubrimiento de candidatos mediante fuentes de mercado. Mantiene separados candidatos calificados y WATCHLIST.
-- **FILTER:** verifica señales de contrato, liquidez, holders, autoridades y calidad de los datos.
-- **ANALYST:** calcula puntuación de oportunidad con el perfil de estrategia activo.
-- **OPPORTUNITY_RANKER:** ordena candidatos por potencial y calidad de datos; no sustituye la seguridad ni autoriza ejecución.
-- **RISK:** verifica elegibilidad, límites y controles independientes.
-- **EXECUTOR:** valida autorización de simulación; no envía transacciones.
-- **PAPER_TRADER:** motor de posiciones y fills simulados, con comisiones, slippage, stops, objetivos y registro persistente.
-- **LOGGER / BI:** conserva decisiones por ciclo y resultados para auditoría y aprendizaje.
+- **SCOUT:** descubre candidatos y mantiene separados el feed calificado y la WATCHLIST.
+- **FILTER:** verifica contrato, liquidez, holders, autoridades y calidad/frescura de evidencia on-chain. Es un gate independiente y no puede ser anulado por Grok.
+- **ANALYST:** calcula la evaluación estratégica del candidato.
+- **GROK DIRECTOR:** cuando está habilitado, dirige el análisis operativo de cada ciclo. Decide APPROVE/WATCH/REJECT por candidato y emite directivas globales de postura de cartera y presupuesto de riesgo. Una respuesta incompleta o fallida detiene el pipeline.
+- **OPPORTUNITY_RANKER:** prioriza candidatos usando la evaluación y las restricciones recibidas; no autoriza operaciones.
+- **RISK:** aplica el presupuesto de riesgo, pérdida diaria, exposición y límites de posiciones. Conserva veto independiente y nunca permite superar los techos duros configurados.
+- **EXECUTOR:** valida las autorizaciones requeridas para PAPER; no envía transacciones reales.
+- **PAPER_TRADER:** gestiona posiciones y fills simulados con comisiones, slippage, stops, objetivos y persistencia.
+- **LOGGER / BI:** conserva el diario de decisiones, observaciones de mercado, resultados y análisis contrafactual para auditoría.
 
-Grok Scout aporta descubrimiento social opcional. Grok Director analiza evidencia y puede producir propuestas pendientes, pero no activa políticas ni estrategias.
+Grok dirige las decisiones analíticas y la asignación dentro del sobre permitido; FILTER y RISK siguen siendo barreras deterministas independientes. Las propuestas de políticas adaptativas permanecen PENDING hasta disponer de artefactos independientes de BACKTEST, SHADOW y comparación PAPER, y no pueden activarse por una respuesta del modelo.
 
 ## Prompt pack GrokBots
 
