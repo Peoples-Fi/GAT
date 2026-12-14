@@ -90,13 +90,16 @@ def _grok_features(shadow_rows):
             continue
         mint = row.get("mint")
         observed_at = _timestamp(row.get("observed_at"))
-        if not isinstance(mint, str) or not mint.strip() or observed_at is None:
+        grok_decision = row.get("grok_decision")
+        if (
+            not isinstance(mint, str) or not mint.strip()
+            or observed_at is None
+            or grok_decision not in {"APPROVE", "WATCH", "REJECT"}
+        ):
             continue
         candidate = {
             "observed_at": observed_at,
-            "grok_approved": (
-                1.0 if row.get("actual_with_grok") == "TRADE_CANDIDATE" else 0.0
-            ),
+            "grok_approved": 1.0 if grok_decision == "APPROVE" else 0.0,
         }
         previous = result.get(mint)
         if previous is None or observed_at < previous["observed_at"]:
