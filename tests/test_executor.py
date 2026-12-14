@@ -9,6 +9,15 @@ def valid_candidate():
         "risk_status": "ELIGIBLE_FOR_SIMULATION",
         "simulation_allowed": True,
         "trading_allowed": False,
+        "risk_multiplier": 1.0,
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_risk_multiplier": 1.0,
+        "grok_risk_budget_multiplier": 1.0,
+        "grok_capital_posture": "BALANCED",
+        "grok_max_open_positions": 3,
+        "grok_max_total_exposure_pct": 20.0,
+        "grok_max_daily_loss_pct": 3.0,
     }
 
 
@@ -178,6 +187,14 @@ def test_executor_preserves_conditional_risk_multiplier():
         "position_size_usd": 0.0,
         "risk_budget_usd": 0.20,
         "risk_multiplier": 0.5,
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_risk_multiplier": 0.5,
+        "grok_risk_budget_multiplier": 1.0,
+        "grok_capital_posture": "DEFENSIVE",
+        "grok_max_open_positions": 2,
+        "grok_max_total_exposure_pct": 10.0,
+        "grok_max_daily_loss_pct": 1.0,
         "effective_risk_per_trade_pct": 0.5,
     }
 
