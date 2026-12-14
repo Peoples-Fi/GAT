@@ -89,7 +89,7 @@ def _rank(analyst_results, watchlist_candidates):
             "security_alerts": [],
         },
     }
-    return _rank(
+    return ranker.rank_candidates(
         analyst_results,
         watchlist_candidates,
         grok_result=grok_result,
@@ -98,7 +98,7 @@ def _rank(analyst_results, watchlist_candidates):
 
 
 def test_ranker_marks_filter_passed_high_score_as_candidate():
-    results = ranker.rank_candidates(
+    results = _rank(
         [_analyst_candidate("ApprovedMint123")],
         [],
     )
@@ -112,7 +112,7 @@ def test_ranker_marks_filter_passed_high_score_as_candidate():
 
 
 def test_watchlist_is_retained_but_never_security_approved():
-    results = ranker.rank_candidates(
+    results = _rank(
         [],
         [_watch_candidate("WatchMint123")],
     )
@@ -133,7 +133,7 @@ def test_rejected_candidate_cannot_become_candidate_from_high_score():
         security_assessment={"severity": "CRITICAL"},
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "REJECT"
     assert result["security_classification"] == "CRITICAL_OR_POLICY_REJECT"
 
@@ -147,14 +147,14 @@ def test_review_candidate_stays_watch_even_with_high_score():
         filter_reasons=["RPC holder information unavailable"],
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "WATCH"
     assert result["security_classification"] == "UNVERIFIED"
     assert result["security_approved"] is False
 
 
 def test_watchlist_duplicate_is_overridden_by_analyst_record():
-    results = ranker.rank_candidates(
+    results = _rank(
         [_analyst_candidate("SharedMint123")],
         [_watch_candidate("SharedMint123")],
     )
@@ -165,7 +165,7 @@ def test_watchlist_duplicate_is_overridden_by_analyst_record():
 
 def test_invalid_opportunity_score_cannot_enter_trade_candidate():
     item = _analyst_candidate("BadScoreMint123", opportunity_score=float("nan"))
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
 
     assert result["decision"] == "WATCH"
     assert result["rank_score"] is None
@@ -225,7 +225,7 @@ def test_ranker_main_writes_atomic_json_output(tmp_path, monkeypatch):
 
 
 def test_missing_grok_director_cannot_create_trade_candidate():
-    result = ranker.rank_candidates(
+    result = _rank(
         [_analyst_candidate("NoGrokMint123")],
         [],
         grok_result=None,
@@ -246,7 +246,7 @@ def test_passed_filter_with_incomplete_security_assessment_stays_watch():
         },
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "WATCH"
     assert result["security_approved"] is False
     assert result["security_classification"] == "UNVERIFIED"
@@ -262,7 +262,7 @@ def test_passed_filter_with_critical_assessment_is_rejected():
         },
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "REJECT"
     assert result["security_approved"] is False
 
@@ -280,7 +280,7 @@ def test_missing_or_untimestamped_price_stays_watch():
         },
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "WATCH"
     assert result["security_approved"] is True
     assert result["trading_allowed"] is False
@@ -303,7 +303,7 @@ def test_allowlisted_review_ranks_as_conditional_paper_candidate():
         },
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "TRADE_CANDIDATE"
     assert result["security_approved"] is False
     assert result["security_conditional"] is True
@@ -329,6 +329,6 @@ def test_unrecognized_elevated_warning_stays_watch():
         },
     )
 
-    result = ranker.rank_candidates([item], [])[0]
+    result = _rank([item], [])[0]
     assert result["decision"] == "WATCH"
     assert result["security_conditional"] is False
