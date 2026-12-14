@@ -331,6 +331,9 @@ def _build_price_path(mint, history_record, observations):
             "pair_address": history_record.get(
                 "first_market_pair_address"
             ),
+            "price_timestamp_quality": history_record.get(
+                "first_market_price_timestamp_quality", "UNKNOWN"
+            ),
             "_source_priority": 3,
         }
     }
@@ -561,6 +564,9 @@ def _paper_quote(item):
     return {
         "price_usd": item["price_usd"],
         "price_observed_at": item["observed_at"],
+        "price_timestamp_quality": item.get(
+            "price_timestamp_quality", "UNKNOWN"
+        ),
     }
 
 
