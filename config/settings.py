@@ -509,9 +509,9 @@ BI_LISTENER_INCUBATOR_MAX_TOKENS_PER_POLL = min(
 )
 BI_LISTENER_INCUBATOR_FILE = DATA_DIR / "bi_listener_incubator.json"
 
-# IDs mainnet de programas de launchpad confirmados en fuentes de sus
-# respectivos proyectos. Pump.fun y otros programas pueden añadirse mediante
-# GAT_BI_LAUNCHPAD_PROGRAM_IDS tras verificarlos contra documentación oficial.
+# IDs mainnet de programas de launchpad contrastados con documentación
+# oficial de Pump.fun, Raydium y Meteora. Los IDs adicionales requieren
+# verificación independiente antes de añadirse por configuración.
 BI_LAUNCHPAD_PROGRAMS = {
     "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": "PUMP_FUN",
     "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj": "RAYDIUM_LAUNCHLAB",
