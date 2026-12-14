@@ -10,6 +10,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -217,18 +218,18 @@ def _safe_error_detail(exc):
     if isinstance(secret, str) and secret:
         message = message.replace(secret, "[REDACTED]")
     message = re.sub(
-        r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)[^\\s,;]+",
-        r"\\1[REDACTED]",
+        r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+",
+        r"\1[REDACTED]",
         message,
     )
     message = re.sub(
-        r"(?i)(api[_-]?key\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1[REDACTED]",
+        r"(?i)(api[_-]?key\s*[:=]\s*)[^\s,;]+",
+        r"\1[REDACTED]",
         message,
     )
     message = re.sub(
-        r"(?i)([?&](?:api_key|key|token)=)[^&\\s]+",
-        r"\\1[REDACTED]",
+        r"(?i)([?&](?:api_key|key|token)=)[^&\s]+",
+        r"\1[REDACTED]",
         message,
     )
     return _text(message, 300)
