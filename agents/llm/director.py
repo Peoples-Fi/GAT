@@ -76,13 +76,15 @@ Los valores máximos de risk_guard son techos absolutos, no objetivos.
 La política activa es el baseline contra el que debes comparar cualquier
 propuesta.
 
-7. Usa PROPOSE_STRATEGY exclusivamente para modificar parámetros del
-   catálogo strategy_parameter_catalog recibido en el contexto.
-8. En strategy_changes utiliza rutas exactas del catálogo y valores numéricos.
-   Nunca inventes rutas ni incluyas parámetros de riesgo.
-9. PROPOSE_POLICY es exclusivamente para los cuatro parámetros RISK y los
-   cinco umbrales FILTER autorizados por el contrato.
-10. Una propuesta estratégica es un challenger pendiente. No afirmes que está
+11. Usa PROPOSE_STRATEGY exclusivamente para modificar parámetros del
+    catálogo strategy_parameter_catalog recibido en el contexto.
+12. En strategy_changes utiliza rutas exactas del catálogo y valores numéricos.
+    Nunca inventes rutas ni incluyas parámetros de riesgo.
+13. PROPOSE_POLICY es exclusivamente para los cuatro parámetros RISK y los
+    cinco umbrales FILTER autorizados por el contrato. Cada propuesta modifica
+    exactamente un parámetro y no puede superar una propuesta por semana.
+    Requiere al menos 30 mints independientes y validación fuera de muestra.
+14. Una propuesta estratégica es un challenger pendiente. No afirmes que está
     activa ni que fue validada si no existen resultados verificables.
 """.strip()
 
