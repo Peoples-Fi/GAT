@@ -879,6 +879,14 @@ def capture_first_market_observation(record, metrics):
         "price_timestamp_quality", "UNKNOWN"
     )
     record["first_market_price_usd"] = float(price)
+    record["first_market_liquidity_usd"] = (
+        float(metrics["liquidity"])
+        if isinstance(metrics.get("liquidity"), (int, float))
+        and not isinstance(metrics.get("liquidity"), bool)
+        and math.isfinite(metrics["liquidity"])
+        and metrics["liquidity"] > 0
+        else None
+    )
     record["first_market_pair_address"] = pair_address.strip()
     record["first_market_dex"] = metrics.get("dex")
     record["first_market_source"] = "dexscreener"
@@ -991,6 +999,9 @@ def append_scout_evaluation(
         ),
         "first_market_price_usd": finite_number(
             record.get("first_market_price_usd")
+        ),
+        "first_market_liquidity_usd": finite_number(
+            record.get("first_market_liquidity_usd")
         ),
         "first_market_pair_address": record.get(
             "first_market_pair_address"
