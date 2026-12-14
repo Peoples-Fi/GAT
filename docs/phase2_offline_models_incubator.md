@@ -12,6 +12,12 @@ El split es cronológico: los mints anteriores entrenan y los posteriores quedan
 
 El worker requiere simultáneamente `GAT_LISTENER_ENABLED=true` y `GAT_BI_LISTENER_INCUBATOR_ENABLED=true`. La incubadora permanece desactivada por defecto. Los programas configurados inicialmente son Pump.fun (`6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`), Raydium LaunchLab (`LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj`) y Meteora DBC (`dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`). Se pueden añadir programas ya verificados mediante `GAT_BI_LAUNCHPAD_PROGRAM_IDS`, separados por coma; un ID personalizado no se considera verificado por el hecho de configurarlo.
 
+Fuentes oficiales consultadas para los IDs:
+
+- Pump.fun: https://github.com/pump-fun/pump-public-docs/blob/main/docs/PUMP_PROGRAM_README.md
+- Raydium LaunchLab: https://github.com/raydium-io/raydium-docs-v1/blob/main/reference/program-addresses.mdx
+- Meteora DBC: https://github.com/MeteoraAg/docs/blob/main/developer-guides/dbc/index.mdx
+
 El Listener conserva la lista de programas invocados en la transacción. `fee_payer_candidate` solo se captura cuando RPC marca explícitamente el primer account key como signer; no se le denomina creator. Las señales de wallet reutilizadas respetan el timestamp de disponibilidad. Actualmente creator prior launches y unique traders pueden estar disponibles en parte; unique buyers, clustering de compras y retención del desarrollador permanecen null porque los datos actuales no los demuestran. Una fuente de financiación común no se interpreta como coordinación.
 
 ## Revisión de fuentes
