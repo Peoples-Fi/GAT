@@ -287,6 +287,7 @@ def evaluate_candidate(candidate):
         "grok_rationale": candidate.get("grok_rationale"),
         "grok_capital_posture": posture,
         "grok_risk_budget_multiplier": portfolio_multiplier,
+        "grok_risk_multiplier": float(grok_risk_multiplier),
         "grok_max_open_positions": grok_max_open_positions,
         "grok_max_total_exposure_pct": grok_max_total_exposure_pct,
         "grok_max_daily_loss_pct": grok_max_daily_loss_pct,
