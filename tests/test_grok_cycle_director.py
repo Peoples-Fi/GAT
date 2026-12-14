@@ -131,7 +131,9 @@ def test_transport_errors_are_recorded_with_safe_diagnostics(
     assert result["failed_batch_index"] == 1
     assert result["requests_made"] == 1
     assert result["request_diagnostics"] == {
-        "timeout_seconds": 120.0,
+        "timeout_seconds": 900.0,
+        "streaming": True,
+        "reasoning_effort": "high",
         "search_enabled": True,
         "batch_size": 4,
         "batch_count": 1,
@@ -276,10 +278,14 @@ def test_director_analyzes_every_candidate_and_uses_conservative_portfolio_merge
     assert client.calls[0]["tools"][1]["type"] == "web_search"
     assert client.calls[0]["max_turns"] == 1
     assert client.calls[0]["parallel_tool_calls"] is False
+    assert client.calls[0]["stream"] is True
+    assert client.calls[0]["reasoning_effort"] == "high"
     assert client.calls[1]["tools"][0]["type"] == "x_search"
     assert client.calls[1]["tools"][1]["type"] == "web_search"
     assert client.calls[1]["max_turns"] == 1
     assert client.calls[1]["parallel_tool_calls"] is False
+    assert client.calls[1]["stream"] is True
+    assert client.calls[1]["reasoning_effort"] == "high"
 
     usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
     assert usage["days"]["2026-12-14"]["requests"] == 2
@@ -294,7 +300,7 @@ def test_grok_director_uses_dedicated_timeout_without_changing_global_llm_timeou
 ):
     monkeypatch.setattr(grok_director.settings, "GAT_LLM_TIMEOUT_SECONDS", 30.0)
     monkeypatch.setattr(
-        grok_director.settings, "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS", 120.0
+        grok_director.settings, "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS", 900.0
     )
     monkeypatch.setattr(grok_director.settings, "XAI_API_KEY", "unit-test-key")
     monkeypatch.setattr(
@@ -304,7 +310,7 @@ def test_grok_director_uses_dedicated_timeout_without_changing_global_llm_timeou
     director = grok_director.GrokCycleDirector(enabled=True)
     client = director._get_client()
 
-    assert client.timeout_seconds == 120.0
+    assert client.timeout_seconds == 900.0
     assert client.tools_enabled is True
     assert grok_director.settings.GAT_LLM_TIMEOUT_SECONDS == 30.0
 
