@@ -1,0 +1,390 @@
+"""BI outcome labels for 24-hour rug-risk cohorts.
+
+A rug label is an observed outcome, not a prediction:
+- liquidity drawdown >= configured threshold, OR
+- price drawdown >= configured threshold,
+within the configured horizon from the first observed market snapshot.
+
+A negative label is emitted only when the horizon has sufficient temporal
+coverage. Source cohorts may overlap when a mint was found by multiple feeds.
+"""
+import json
+import math
+import os
+import tempfile
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from config import settings
+
+
+OBSERVATIONS_FILE = settings.DATA_DIR / "market_observations.jsonl"
+SCOUT_EVENTS_FILE = settings.SCOUT_EVALUATIONS_FILE
+OUTPUT_FILE = settings.BI_OUTCOME_LABELS_FILE
+
+
+def _timestamp(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) and result >= 0 else None
+
+
+def _read_jsonl(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    rows = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict):
+                rows.append(item)
+    return rows
+
+
+def _source_map(events):
+    sources = defaultdict(set)
+    for event in events:
+        if event.get("event_type") != "SCOUT_STRATEGY_EVALUATION":
+            continue
+        mint = event.get("mint")
+        if not isinstance(mint, str) or not mint.strip():
+            continue
+        raw = event.get("discovery_sources", [])
+        if isinstance(raw, (list, tuple, set)):
+            for source in raw:
+                if isinstance(source, str) and source.strip():
+                    sources[mint].add(source.strip())
+    return sources
+
+
+def _label_mint(
+    mint,
+    observations,
+    sources,
+    *,
+    now,
+    horizon_hours,
+    price_drop_pct,
+    liquidity_drop_pct,
+    max_gap_seconds,
+):
+    cutoff = observations[0]["observed_at"] + timedelta(hours=horizon_hours)
+    window = [
+        row for row in observations
+        if observations[0]["observed_at"] <= row["observed_at"] <= cutoff
+    ]
+    baseline = window[0]
+    base_price = baseline["price_usd"]
+    base_liquidity = baseline["liquidity_usd"]
+    reasons = []
+    rug_event = None
+
+    for row in window[1:]:
+        price_rug = (
+            base_price is not None
+            and base_price > 0
+            and row["price_usd"] is not None
+            and row["price_usd"] <= base_price * (1.0 - price_drop_pct / 100.0)
+        )
+        liquidity_rug = (
+            base_liquidity is not None
+            and base_liquidity > 0
+            and row["liquidity_usd"] is not None
+            and row["liquidity_usd"]
+            <= base_liquidity * (1.0 - liquidity_drop_pct / 100.0)
+        )
+        if price_rug or liquidity_rug:
+            if price_rug:
+                reasons.append("PRICE_DRAWDOWN_THRESHOLD")
+            if liquidity_rug:
+                reasons.append("LIQUIDITY_DRAWDOWN_THRESHOLD")
+            rug_event = row
+            break
+
+    if rug_event is not None:
+        label_status = "LABELED"
+        label = "RUG"
+        event_at = rug_event["observed_at"]
+    elif not base_price and not base_liquidity:
+        label_status = "INSUFFICIENT_BASELINE"
+        label = None
+        event_at = None
+    elif window[-1]["observed_at"] < cutoff:
+        label_status = "PENDING_24H_WINDOW"
+        label = None
+        event_at = None
+    else:
+        times = [row["observed_at"] for row in window]
+        gaps = [
+            (right - left).total_seconds()
+            for left, right in zip(times, times[1:])
+        ]
+        coverage_ok = (
+            len(window) >= 4
+            and bool(gaps)
+            and max(gaps) <= max_gap_seconds
+        )
+        if coverage_ok:
+            label_status = "LABELED"
+            label = "NOT_RUG_BY_24H"
+        else:
+            label_status = "INSUFFICIENT_24H_COVERAGE"
+            label = None
+        event_at = None
+
+    end_sample = window[-1]
+    return {
+        "schema_version": 1,
+        "mint": mint,
+        "label_status": label_status,
+        "label": label,
+        "label_definition": {
+            "horizon_hours": horizon_hours,
+            "price_drop_pct": price_drop_pct,
+            "liquidity_drop_pct": liquidity_drop_pct,
+            "operator": "OR",
+        },
+        "baseline": {
+            "observed_at": baseline["observed_at"].isoformat(),
+            "price_usd": base_price,
+            "liquidity_usd": base_liquidity,
+            "source": baseline["source"],
+        },
+        "last_observation_in_window": {
+            "observed_at": end_sample["observed_at"].isoformat(),
+            "price_usd": end_sample["price_usd"],
+            "liquidity_usd": end_sample["liquidity_usd"],
+        },
+        "rug_event_at": event_at.isoformat() if event_at else None,
+        "rug_reasons": reasons,
+        "observation_count_24h": len(window),
+        "discovery_sources": sorted(sources),
+        "evaluated_at": now.isoformat(),
+    }
+
+
+def build_report(
+    observations,
+    scout_events,
+    *,
+    now=None,
+    horizon_hours=None,
+    price_drop_pct=None,
+    liquidity_drop_pct=None,
+    max_gap_seconds=None,
+):
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("now debe incluir zona horaria.")
+    current = current.astimezone(timezone.utc)
+    horizon_hours = (
+        settings.BI_RUG_HORIZON_HOURS if horizon_hours is None else horizon_hours
+    )
+    price_drop_pct = (
+        settings.BI_RUG_PRICE_DROP_PCT if price_drop_pct is None else price_drop_pct
+    )
+    liquidity_drop_pct = (
+        settings.BI_RUG_LIQUIDITY_DROP_PCT
+        if liquidity_drop_pct is None else liquidity_drop_pct
+    )
+    max_gap_seconds = (
+        settings.BI_RUG_MAX_OBSERVATION_GAP_SECONDS
+        if max_gap_seconds is None else max_gap_seconds
+    )
+    for value, name in (
+        (horizon_hours, "horizon_hours"),
+        (price_drop_pct, "price_drop_pct"),
+        (liquidity_drop_pct, "liquidity_drop_pct"),
+        (max_gap_seconds, "max_gap_seconds"),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError(f"{name} debe ser positivo y finito.")
+    if price_drop_pct >= 100 or liquidity_drop_pct >= 100:
+        raise ValueError("Los umbrales de drawdown deben ser menores que 100.")
+
+    by_mint = defaultdict(list)
+    for raw in observations:
+        if not isinstance(raw, dict):
+            continue
+        mint = raw.get("mint")
+        observed_at = _timestamp(raw.get("observed_at"))
+        if not isinstance(mint, str) or not mint.strip() or observed_at is None:
+            continue
+        price = _number(raw.get("price_usd"))
+        liquidity = _number(raw.get("liquidity_usd"))
+        if price is None and liquidity is None:
+            continue
+        by_mint[mint].append({
+            "observed_at": observed_at,
+            "price_usd": price,
+            "liquidity_usd": liquidity,
+            "source": str(raw.get("source") or "UNKNOWN"),
+        })
+
+    sources = _source_map(scout_events)
+    labels = []
+    for mint, rows in sorted(by_mint.items()):
+        rows.sort(key=lambda item: item["observed_at"])
+        labels.append(_label_mint(
+            mint,
+            rows,
+            sources.get(mint, set()),
+            now=current,
+            horizon_hours=float(horizon_hours),
+            price_drop_pct=float(price_drop_pct),
+            liquidity_drop_pct=float(liquidity_drop_pct),
+            max_gap_seconds=float(max_gap_seconds),
+        ))
+
+    status_counts = defaultdict(int)
+    rug_count = 0
+    labeled_count = 0
+    source_stats = defaultdict(lambda: {
+        "mints_seen": 0,
+        "mints_labeled": 0,
+        "rug_mints": 0,
+        "not_rug_mints": 0,
+    })
+    for item in labels:
+        status_counts[item["label_status"]] += 1
+        if item["label_status"] != "LABELED":
+            continue
+        labeled_count += 1
+        if item["label"] == "RUG":
+            rug_count += 1
+        for source in item["discovery_sources"]:
+            stats = source_stats[source]
+            stats["mints_labeled"] += 1
+            if item["label"] == "RUG":
+                stats["rug_mints"] += 1
+            elif item["label"] == "NOT_RUG_BY_24H":
+                stats["not_rug_mints"] += 1
+
+    all_source_mints = defaultdict(set)
+    for mint, source_set in sources.items():
+        for source in source_set:
+            all_source_mints[source].add(mint)
+    for source, mint_set in all_source_mints.items():
+        source_stats[source]["mints_seen"] = len(mint_set)
+    for stats in source_stats.values():
+        denom = stats["mints_labeled"]
+        stats["rug_rate"] = (
+            stats["rug_mints"] / denom if denom else None
+        )
+        stats["sample_status"] = (
+            "INSUFFICIENT_SAMPLE"
+            if denom < settings.BI_MIN_INDEPENDENT_MINTS
+            else "EXPLORATORY"
+            if denom < 100
+            else "ELIGIBLE_FOR_MANUAL_REVIEW"
+        )
+
+    return {
+        "schema_version": 1,
+        "generated_at": current.isoformat(),
+        "rug_definition": {
+            "horizon_hours": float(horizon_hours),
+            "price_drawdown_pct": float(price_drop_pct),
+            "liquidity_drawdown_pct": float(liquidity_drop_pct),
+            "combination": "PRICE OR LIQUIDITY",
+            "observation_time": "GAT_RECEIVED_AT",
+            "source_quote_time_required_for_execution": True,
+        },
+        "sample_thresholds": {
+            "independent_mints_minimum": settings.BI_MIN_INDEPENDENT_MINTS,
+            "minimum_for_manual_review": 100,
+        },
+        "summary": {
+            "mints_observed": len(labels),
+            "mints_labeled": labeled_count,
+            "rug_mints": rug_count,
+            "rug_rate": rug_count / labeled_count if labeled_count else None,
+            "status_counts": dict(status_counts),
+        },
+        "by_discovery_source": {
+            source: source_stats[source]
+            for source in sorted(source_stats)
+        },
+        "labels": labels,
+        "interpretation": (
+            "Source cohorts may overlap and are observational, not causal. "
+            "Missing 24h coverage is not a negative rug label."
+        ),
+    }
+
+
+def _atomic_json(path, payload):
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(
+                payload,
+                handle,
+                indent=2,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def main(
+    *,
+    observations_path=None,
+    scout_events_path=None,
+    output_path=None,
+    now=None,
+):
+    if not settings.BI_OUTCOME_LABELS_ENABLED:
+        return {"status": "DISABLED", "mints_observed": 0}
+    report = build_report(
+        _read_jsonl(observations_path or OBSERVATIONS_FILE),
+        _read_jsonl(scout_events_path or SCOUT_EVENTS_FILE),
+        now=now,
+    )
+    _atomic_json(output_path or OUTPUT_FILE, report)
+    return {
+        "status": "COMPLETED",
+        "mints_observed": report["summary"]["mints_observed"],
+        "mints_labeled": report["summary"]["mints_labeled"],
+        "rug_rate": report["summary"]["rug_rate"],
+        "output": str(output_path or OUTPUT_FILE),
+    }
