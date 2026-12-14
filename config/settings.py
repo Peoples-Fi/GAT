@@ -352,6 +352,15 @@ GAT_LLM_TIMEOUT_SECONDS = _bounded_float_env(
     120.0,
 )
 
+# Grok Director performs structured decisions and optional X/Web searches.
+# Keep its longer timeout isolated from other LLM integrations.
+GAT_GROK_DIRECTOR_TIMEOUT_SECONDS = _bounded_float_env(
+    "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS",
+    120.0,
+    1.0,
+    120.0,
+)
+
 GAT_LLM_MAX_OUTPUT_TOKENS = min(
     8192,
     _positive_int_env("GAT_LLM_MAX_OUTPUT_TOKENS", 1200),
