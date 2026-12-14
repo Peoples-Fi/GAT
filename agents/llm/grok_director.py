@@ -675,8 +675,9 @@ class GrokCycleDirector:
             api_key=settings.XAI_API_KEY,
             max_output_tokens=min(
                 8192,
-                max(2048, settings.GAT_LLM_MAX_OUTPUT_TOKENS),
+                max(4096, settings.GAT_LLM_MAX_OUTPUT_TOKENS),
             ),
+            max_input_chars=100000,
             tools_enabled=settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
             max_tool_calls=2,
             store_responses=False,
