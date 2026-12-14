@@ -2,6 +2,11 @@ import pytest
 import main
 
 
+@pytest.fixture(autouse=True)
+def disable_bi_rug_label_refresh(monkeypatch):
+    monkeypatch.setattr(main.settings, "BI_OUTCOME_LABELS_ENABLED", False)
+
+
 def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
     def run(cycle_id=None, scout_evaluations_offset=0):
         if calls is not None:
@@ -1008,3 +1013,39 @@ def test_grok_disabled_result_is_degraded_not_pipeline_crash(monkeypatch):
     assert cycle["grok_director"]["status"] == "UNAVAILABLE"
     assert paper_calls[0]["manage_exits_only"] is True
     assert logged[0]["new_entries_allowed"] is False
+
+
+
+def test_pipeline_refreshes_bi_rug_labels_without_affecting_execution(
+    monkeypatch,
+):
+    _stub_grok_director(monkeypatch)
+    monkeypatch.setattr(
+        main.bi_outcome_labels,
+        "main",
+        lambda: {
+            "status": "COMPLETED",
+            "mints_observed": 12,
+            "mints_labeled": 5,
+        },
+    )
+    for name in (
+        "scout", "filter_agent", "analyst", "opportunity_ranker",
+        "risk", "executor", "paper_trader",
+    ):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda *args, **kwargs: None,
+        )
+    logged = []
+    monkeypatch.setattr(
+        main.logger, "main", lambda cycle: logged.append(cycle)
+    )
+
+    cycle = main.main()
+
+    assert cycle["bi_outcome_labels"]["status"] == "COMPLETED"
+    assert cycle["bi_outcome_labels"]["mints_labeled"] == 5
+    assert logged[0]["bi_outcome_labels"] == cycle["bi_outcome_labels"]
+    assert cycle["new_entries_allowed"] is False
