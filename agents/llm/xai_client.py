@@ -748,9 +748,6 @@ class XAIResponsesClient:
         if not isinstance(data, dict):
             raise XAIResponseError("El cuerpo de respuesta xAI no es un objeto.")
 
-        if not isinstance(data, dict):
-            raise XAIResponseError("El cuerpo de respuesta xAI no es un objeto.")
-
         if data.get("error"):
             raise XAIAPIError("xAI informó un error en la respuesta.")
 
