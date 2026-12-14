@@ -256,14 +256,14 @@ def test_adaptive_policy_cannot_increase_baseline_risk_caps(tmp_path):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("max_top_holder_pct", 25.01),
+    ("max_top_holder_pct", 20.01),
     ("max_top_holder_pct", 4.99),
-    ("max_top10_holders_pct", 60.01),
+    ("max_top10_holders_pct", 50.01),
     ("max_top10_holders_pct", 29.99),
-    ("critical_top10_pct", 80.01),
+    ("critical_top10_pct", 70.01),
     ("critical_top10_pct", 59.99),
-    ("min_lp_locked_pct", 24.99),
-    ("min_lp_locked_pct", 80.01),
+    ("min_lp_locked_pct", 49.99),
+    ("min_lp_locked_pct", 90.01),
     ("min_meaningful_pool_usd", 499.99),
     ("min_meaningful_pool_usd", 5000.01),
 ])
@@ -276,8 +276,8 @@ def test_filter_policy_rejects_values_outside_bounded_ranges(key, value):
 
 def test_filter_policy_requires_critical_holder_threshold_above_warning():
     policy = dict(adaptive_policy.BASELINE_POLICY)
-    policy["max_top10_holders_pct"] = 60.0
-    policy["critical_top10_pct"] = 60.0
+    policy["max_top10_holders_pct"] = 45.0
+    policy["critical_top10_pct"] = 45.0
     with pytest.raises(ValueError, match="debe superar"):
         risk_guard.validate_policy(policy)
 
