@@ -966,10 +966,24 @@ def append_scout_evaluation(
         "name": metrics.get("name"),
         "pair_address": metrics.get("pair_address"),
         "dex": metrics.get("dex"),
-        "observed_at": metrics.get("price_observed_at"),
+        "observed_at": (
+            metrics.get("market_observed_at")
+            or metrics.get("price_observed_at")
+        ),
+        "price_observed_at": metrics.get("price_observed_at"),
+        "price_timestamp_quality": metrics.get(
+            "price_timestamp_quality", "UNKNOWN"
+        ),
+        "price_timestamp_field": metrics.get("price_timestamp_field"),
         "first_seen_at": record.get("first_seen_at"),
         "first_market_observation_at": record.get(
             "first_market_observation_at"
+        ),
+        "first_market_price_observed_at": record.get(
+            "first_market_price_observed_at"
+        ),
+        "first_market_price_timestamp_quality": record.get(
+            "first_market_price_timestamp_quality", "UNKNOWN"
         ),
         "bi_tracking_origin": record.get("bi_tracking_origin"),
         "first_market_price_context": record.get(
