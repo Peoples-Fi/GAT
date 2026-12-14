@@ -343,7 +343,7 @@ def parse_mint_initialization_notification(message, subscription_programs):
         if not line.startswith(prefix):
             continue
 
-        if not invocation_stack or invocation_stack[-1] != program_id:
+        if not invocation_stack:
             continue
 
         instruction = line[len(prefix):].strip()
@@ -353,6 +353,12 @@ def parse_mint_initialization_notification(message, subscription_programs):
             and instruction in {"Create", "CreateV2"}
         ):
             launchpad_create_programs.add(active_program)
+
+        # Subscribe only to Token Program InitializeMint notifications, but
+        # retain verified launchpad Create instructions from parent invocations.
+        if active_program != program_id:
+            continue
+
         if instruction in {"InitializeMint", "InitializeMint2"}:
             if instruction not in detected_instructions:
                 detected_instructions.append(instruction)
