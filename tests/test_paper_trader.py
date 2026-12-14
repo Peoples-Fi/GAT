@@ -58,6 +58,13 @@ def candidate(mint="MintA", price=1.0, now=NOW, approved=True):
         "simulation_approved": approved,
         "live_execution": False,
         "order_submitted": False,
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_capital_posture": "BALANCED",
+        "grok_risk_budget_multiplier": 1.0,
+        "grok_max_open_positions": 3,
+        "grok_max_total_exposure_pct": 20.0,
+        "grok_max_daily_loss_pct": 3.0,
         "market_data": {
             "price_usd": price,
             "price_observed_at": now.isoformat(),
@@ -681,6 +688,59 @@ def test_invalid_risk_multiplier_blocks_paper_entry(multiplier):
     assert state["positions"] == {}
     assert summary["decisions"][0]["reason"] == "INVALID_RISK_MULTIPLIER"
 
+
+
+
+def test_grok_capital_directive_can_reduce_max_positions():
+    items = [
+        candidate("MintA"),
+        candidate("MintB"),
+        candidate("MintC"),
+    ]
+    for item in items:
+        item["grok_max_open_positions"] = 1
+
+    state, summary = paper_trader.process_cycle(
+        items,
+        now=NOW,
+    )
+
+    assert summary["open_positions"] == 1
+    assert len(state["positions"]) == 1
+    assert sum(
+        item["reason"] == "MAX_OPEN_POSITIONS"
+        for item in summary["decisions"]
+    ) == 2
+
+
+def test_missing_grok_capital_directive_blocks_paper_entry():
+    item = candidate()
+    item.pop("grok_max_daily_loss_pct")
+
+    state, summary = paper_trader.process_cycle(
+        [item],
+        now=NOW,
+    )
+
+    assert state["positions"] == {}
+    assert summary["decisions"][0]["status"] == "BLOCKED"
+    assert summary["decisions"][0]["reason"] == "GROK_CAPITAL_DIRECTIVE_REQUIRED"
+
+
+def test_grok_can_only_reduce_exposure_and_daily_loss_limits():
+    item = candidate()
+    item["grok_max_total_exposure_pct"] = 5.0
+    item["grok_max_daily_loss_pct"] = 1.0
+    state, summary = paper_trader.process_cycle([item], now=NOW)
+
+    opened = summary["entries_opened"][0]
+    assert opened["risk_budget_usd"] > 0
+    assert len(state["positions"]) == 1
+
+    # The approved position snapshot records the reduced global limits.
+    position = next(iter(state["positions"].values()))
+    assert position["policy_snapshot"]["max_total_exposure_pct"] <= 5.0
+    assert position["policy_snapshot"]["daily_loss_limit_pct"] <= 1.0
 
 
 def test_legacy_position_snapshot_migrates_with_full_risk_multiplier(tmp_path):
