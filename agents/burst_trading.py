@@ -215,7 +215,15 @@ def _risk_approval(approval, *, action, mint, directive_id, amount):
 
 
 def _equity(state, token_price_sol):
-    return state["cash_sol"] + state["token_quantity"] * token_price_sol
+    hard = state["hard_limits"]
+    conservative_exit_price = (
+        token_price_sol
+        * (1.0 - hard["slippage_bps"] / 10000.0)
+        * (1.0 - hard["fee_rate"])
+    )
+    return state["cash_sol"] + (
+        state["token_quantity"] * conservative_exit_price
+    )
 
 
 def _loss_guard(state, token_price_sol):

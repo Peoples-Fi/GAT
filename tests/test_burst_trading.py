@@ -185,6 +185,19 @@ def test_hard_loss_limit_blocks_additional_operations():
         )
 
 
+def test_hard_loss_limit_still_allows_sell_to_reduce_risk():
+    state, _ = burst.apply_grok_directive(
+        new_state(), directive("BUY", "buy-1", 0.5), quote(),
+        approval("BUY", "buy-1", 0.5), now=NOW,
+    )
+    state, result = burst.apply_grok_directive(
+        state, directive("SELL", "sell-risk-reduction", 0.01), quote(0.004),
+        approval("SELL", "sell-risk-reduction", 0.01), now=NOW,
+    )
+    assert result["event"]["sol_received"] > 0
+    assert state["token_quantity"] < 0.5 / 0.0101
+
+
 def test_hold_does_not_require_risk_approval_or_change_accounting():
     state = new_state()
     updated, result = burst.apply_grok_directive(
