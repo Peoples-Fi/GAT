@@ -48,16 +48,22 @@ def build_comparisons(
     }
     result = grok_result if isinstance(grok_result, dict) else {}
     grok_status = result.get("status", "MISSING")
+    valid_grok = (
+        grok_status == "COMPLETED"
+        and result.get("cycle_id") == cycle_id
+    )
     cycle_cost = _finite_number(result.get("usage_cost_usd")) or 0.0
     timestamp = observed_at or datetime.now(timezone.utc).isoformat()
 
     rows = []
-    for mint in sorted(set(baseline) | set(actual)):
+    for row_index, mint in enumerate(sorted(set(baseline) | set(actual))):
         base = baseline.get(mint, {})
         live = actual.get(mint, {})
         base_decision = base.get("decision", "NOT_PRESENT")
         actual_decision = live.get("decision", "NOT_PRESENT")
-        if (
+        if not valid_grok:
+            comparison = "GROK_UNAVAILABLE"
+        elif (
             base_decision == "TRADE_CANDIDATE"
             and actual_decision != "TRADE_CANDIDATE"
         ):
@@ -83,11 +89,14 @@ def build_comparisons(
             "comparison": comparison,
             "filter_status": live.get("filter_status", base.get("filter_status")),
             "grok_status": grok_status,
+            "grok_cycle_id_valid": valid_grok,
             "grok_decision": live.get("grok_decision"),
             "grok_score": _finite_number(live.get("grok_score")),
             "baseline_rank_score": _finite_number(base.get("rank_score")),
             "actual_rank_score": _finite_number(live.get("rank_score")),
-            "cycle_cost_usd": round(cycle_cost, 8),
+            # Cycle cost is allocated once, not once per candidate row.
+            "cycle_cost_usd": round(cycle_cost if row_index == 0 else 0.0, 8),
+            "cycle_cost_record": row_index == 0,
             "live_execution": False,
             "execution_authorized": False,
         })
