@@ -221,6 +221,7 @@ def load_ohlcv_observations(path=None):
                 "pool_address": pool_address.strip(),
                 "price_usd": close_price,
                 "observed_at": candle_close_at.isoformat(),
+                "price_timestamp_quality": "PROVIDER",
                 "candle_open_at": candle_open_at.isoformat(),
                 "candle_close_at": candle_close_at.isoformat(),
                 "source_observed_at": source_observed_at.isoformat(),
