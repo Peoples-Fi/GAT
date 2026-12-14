@@ -1,0 +1,192 @@
+"""Append-only A/B shadow comparison for the marginal value of Grok.
+
+The baseline replay is observational only: it never writes execution approval,
+modifies the ranker result, or changes PAPER/RISK permissions.
+"""
+import fcntl
+import json
+import math
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def _finite_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def build_comparisons(
+    cycle_id,
+    baseline_records,
+    actual_records,
+    *,
+    grok_result=None,
+    observed_at=None,
+):
+    if not isinstance(cycle_id, str) or not cycle_id.strip():
+        raise ValueError("cycle_id requerido para A/B shadow.")
+    if not isinstance(baseline_records, list) or not isinstance(actual_records, list):
+        raise ValueError("A/B inputs deben ser listas.")
+
+    baseline = {
+        item["mint"]: item for item in baseline_records
+        if isinstance(item, dict)
+        and isinstance(item.get("mint"), str)
+        and item["mint"].strip()
+    }
+    actual = {
+        item["mint"]: item for item in actual_records
+        if isinstance(item, dict)
+        and isinstance(item.get("mint"), str)
+        and item["mint"].strip()
+    }
+    result = grok_result if isinstance(grok_result, dict) else {}
+    grok_status = result.get("status", "MISSING")
+    cycle_cost = _finite_number(result.get("usage_cost_usd")) or 0.0
+    timestamp = observed_at or datetime.now(timezone.utc).isoformat()
+
+    rows = []
+    for mint in sorted(set(baseline) | set(actual)):
+        base = baseline.get(mint, {})
+        live = actual.get(mint, {})
+        base_decision = base.get("decision", "NOT_PRESENT")
+        actual_decision = live.get("decision", "NOT_PRESENT")
+        if (
+            base_decision == "TRADE_CANDIDATE"
+            and actual_decision != "TRADE_CANDIDATE"
+        ):
+            comparison = "GROK_VETOED_BASELINE_CANDIDATE"
+        elif (
+            base_decision != "TRADE_CANDIDATE"
+            and actual_decision == "TRADE_CANDIDATE"
+        ):
+            comparison = "GROK_APPROVED_BASELINE_WATCH"
+        elif base_decision == actual_decision:
+            comparison = "UNCHANGED"
+        else:
+            comparison = "DECISION_CHANGED"
+
+        rows.append({
+            "schema_version": 1,
+            "event_type": "GROK_AB_SHADOW_COMPARISON",
+            "cycle_id": cycle_id,
+            "observed_at": timestamp,
+            "mint": mint,
+            "baseline_without_grok": base_decision,
+            "actual_with_grok": actual_decision,
+            "comparison": comparison,
+            "filter_status": live.get("filter_status", base.get("filter_status")),
+            "grok_status": grok_status,
+            "grok_decision": live.get("grok_decision"),
+            "grok_score": _finite_number(live.get("grok_score")),
+            "baseline_rank_score": _finite_number(base.get("rank_score")),
+            "actual_rank_score": _finite_number(live.get("rank_score")),
+            "cycle_cost_usd": round(cycle_cost, 8),
+            "live_execution": False,
+            "execution_authorized": False,
+        })
+    return rows
+
+
+def append_comparisons(path, rows):
+    """Persist cycle/mint comparisons idempotently under a process lock."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not isinstance(rows, list):
+        raise ValueError("rows debe ser una lista.")
+    if not rows:
+        return {"status": "EMPTY", "written": 0, "duplicates": 0}
+
+    lock_path = target.with_name(target.name + ".lock")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        existing = set()
+        if target.exists():
+            with target.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(item, dict):
+                        existing.add((item.get("cycle_id"), item.get("mint")))
+
+        pending = []
+        duplicates = 0
+        seen = set()
+        for item in rows:
+            if not isinstance(item, dict):
+                raise ValueError("Registro A/B inválido.")
+            key = (item.get("cycle_id"), item.get("mint"))
+            if (
+                not isinstance(key[0], str) or not key[0]
+                or not isinstance(key[1], str) or not key[1]
+            ):
+                raise ValueError("Registro A/B sin cycle_id o mint.")
+            if key in existing or key in seen:
+                duplicates += 1
+                continue
+            json.dumps(item, ensure_ascii=False, allow_nan=False)
+            pending.append(item)
+            seen.add(key)
+
+        if pending:
+            fd = os.open(target, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                    fd = -1
+                    for item in pending:
+                        handle.write(
+                            json.dumps(
+                                item,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                                allow_nan=False,
+                            ) + "\n"
+                        )
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+
+        return {
+            "status": "COMPLETED",
+            "written": len(pending),
+            "duplicates": duplicates,
+            "path": str(target),
+        }
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+def record_cycle(
+    cycle_id,
+    baseline_records,
+    actual_records,
+    *,
+    grok_result=None,
+    path=None,
+):
+    from config import settings
+
+    rows = build_comparisons(
+        cycle_id,
+        baseline_records,
+        actual_records,
+        grok_result=grok_result,
+    )
+    return append_comparisons(
+        path or settings.GAT_GROK_AB_SHADOW_FILE,
+        rows,
+    )
