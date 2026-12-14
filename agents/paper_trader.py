@@ -928,14 +928,14 @@ def process_cycle(
 
         if quote is None:
             position["invalid_quote_cycles"] = int(position.get("invalid_quote_cycles", 0)) + 1
-            if max_hold_reached:
+            if position["invalid_quote_cycles"] >= INVALID_QUOTE_WRITE_OFF_CYCLES:
+                exits.append(_close_position(
+                    state, mint, 0.0, "RUG_WRITE_OFF_NO_VALID_QUOTE", now,
+                ))
+            elif max_hold_reached:
                 exits.append(_close_position(
                     state, mint, float(position["last_price"]),
                     "MAX_HOLD_TIME_STALE_QUOTE", now,
-                ))
-            elif position["invalid_quote_cycles"] >= INVALID_QUOTE_WRITE_OFF_CYCLES:
-                exits.append(_close_position(
-                    state, mint, 0.0, "RUG_WRITE_OFF_NO_VALID_QUOTE", now,
                 ))
             continue
 
