@@ -1,0 +1,105 @@
+name: Publish GAT GitHub Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - VERSION
+      - CHANGELOG.md
+      - .github/workflows/publish-release.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gat-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Audit, package and publish versioned release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact main revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Audit source and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid VERSION: $VERSION"
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          ARCHIVE="gat-source-${VERSION}-${SHORT_SHA}.zip"
+
+          python - <<'PY'
+          import subprocess
+          import sys
+
+          paths = subprocess.check_output(
+              ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+              text=True,
+          ).splitlines()
+          forbidden = []
+          for path in paths:
+              parts = path.split("/")
+              name = parts[-1].lower()
+              if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+                  forbidden.append(path)
+              if any(part.startswith(".venv") for part in parts):
+                  forbidden.append(path)
+              if name.endswith((".pem", ".key", ".p12", ".pfx", ".sqlite", ".db")):
+                  forbidden.append(path)
+              if path.startswith("data/") and path != "data/.gitkeep":
+                  forbidden.append(path)
+          required = ["VERSION", "CHANGELOG.md", "README.md", "main.py", "requirements.txt"]
+          missing = [path for path in required if path not in paths]
+          print(f"TRACKED_FILES: {len(paths)}")
+          print(f"FORBIDDEN_FILES: {len(set(forbidden))}")
+          print(f"REQUIRED_FILES: {'OK' if not missing else ','.join(missing)}")
+          if forbidden or missing:
+              for path in sorted(set(forbidden)):
+                  print(f"FORBIDDEN: {path}")
+              sys.exit("Release source audit failed.")
+          PY
+
+          git archive --format=zip --prefix="gat-${VERSION}/" --output="$ARCHIVE" "$GITHUB_SHA"
+          unzip -t "$ARCHIVE"
+          if unzip -Z1 "$ARCHIVE" | grep -E '(^|/)(\.env$|\.venv[^/]*|data/[^/]+|[^/]+\.(pem|key|p12|pfx|sqlite|db)$)'; then
+            echo "Forbidden content found in release archive."
+            exit 1
+          fi
+          sha256sum "$ARCHIVE" > SHA256SUMS
+          cat SHA256SUMS
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "RELEASE_ALREADY_EXISTS: ${TAG}; no overwrite performed."
+            exit 0
+          fi
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+            TAG_COMMIT="$(git rev-parse "${TAG}^{commit}")"
+            if [[ "$TAG_COMMIT" != "$GITHUB_SHA" ]]; then
+              echo "Existing tag ${TAG} points to ${TAG_COMMIT}, expected ${GITHUB_SHA}; refusing to publish."
+              exit 1
+            fi
+            gh release create "$TAG" "$ARCHIVE" SHA256SUMS --verify-tag --title "GAT ${TAG}" --notes-file CHANGELOG.md
+          else
+            gh release create "$TAG" "$ARCHIVE" SHA256SUMS --target "$GITHUB_SHA" --title "GAT ${TAG}" --notes-file CHANGELOG.md
+          fi
+
+          echo "PUBLISHED_RELEASE: ${TAG}"
+          echo "SOURCE_COMMIT: ${GITHUB_SHA}"
+          echo "SOURCE_ARCHIVE: ${ARCHIVE}"
