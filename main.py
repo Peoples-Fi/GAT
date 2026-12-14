@@ -77,7 +77,7 @@ def main(listener_tokens=None):
             agent_state = cycle["agents"][index - 1]
             agent_state["status"] = "RUNNING"
 
-            print(f"\n[{index}/7] Starting {name}...")
+            print(f"\n[{index}/8] Starting {name}...")
             if name == "SCOUT" and listener_tokens is not None:
                 agent_result = agent.main(
                     listener_tokens=listener_tokens
