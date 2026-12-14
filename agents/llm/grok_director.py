@@ -523,6 +523,11 @@ def build_cycle_candidates(events, analyst_results, history_path=None):
 
         market_data = {
             "price_usd": _finite_number(event.get("price_usd")),
+            "price_observed_at": _text(event.get("price_observed_at"), 40),
+            "price_timestamp_quality": _text(
+                event.get("price_timestamp_quality"), 40
+            ).upper(),
+            "market_observed_at": _text(event.get("observed_at"), 40),
             "liquidity_usd": _finite_number(event.get("liquidity_usd")),
             "market_cap_usd": _finite_number(event.get("market_cap_usd")),
             "volume_1h_usd": _finite_number(event.get("volume_1h_usd")),
@@ -570,7 +575,19 @@ def build_cycle_candidates(events, analyst_results, history_path=None):
     prior = _load_prior_decisions(history_path, set(by_mint)) if history_path else {}
     for mint, item in by_mint.items():
         item["prior_grok_decisions"] = prior.get(mint, [])
-    return list(by_mint.values())
+
+    # Grok is a second-level analyst: only FILTER-approved, fully verified
+    # candidates that also pass the deterministic RISK prefilter reach xAI.
+    from agents.risk import prefilter_candidate_for_grok
+
+    survivors = []
+    for mint, item in by_mint.items():
+        analyst = analyst_by_mint.get(mint)
+        screen = prefilter_candidate_for_grok(analyst)
+        item["pre_grok_risk_screen"] = screen
+        if screen.get("eligible") is True:
+            survivors.append(item)
+    return survivors
 
 
 class GrokCycleDirector:
