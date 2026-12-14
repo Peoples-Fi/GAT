@@ -493,6 +493,16 @@ BI_FILTER_METRICS_ENABLED = _bool_env(
     "GAT_BI_FILTER_METRICS_ENABLED", True
 )
 BI_FILTER_METRICS_FILE = DATA_DIR / "bi_filter_metrics.json"
+BI_REFERENCE_NOTIONAL_USD = _positive_float_env(
+    "GAT_BI_REFERENCE_NOTIONAL_USD", 2.0
+)
+BI_SIGNAL_MODEL_ENABLED = _bool_env(
+    "GAT_BI_SIGNAL_MODEL_ENABLED", True
+)
+BI_SIGNAL_MODEL_FILE = DATA_DIR / "bi_signal_model.json"
+BI_SIGNAL_MODEL_MIN_MINTS = min(
+    100000, _positive_int_env("GAT_BI_SIGNAL_MODEL_MIN_MINTS", 30)
+)
 
 # Incubadora Listener: solo programas de launchpad explícitamente reconocidos.
 GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS = tuple(
