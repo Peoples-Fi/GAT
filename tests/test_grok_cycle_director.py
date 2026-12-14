@@ -288,6 +288,26 @@ def test_director_analyzes_every_candidate_and_uses_conservative_portfolio_merge
     assert (os.stat(tmp_path / "history.jsonl").st_mode & 0o777) == 0o600
 
 
+
+def test_grok_director_uses_dedicated_timeout_without_changing_global_llm_timeout(
+    monkeypatch,
+):
+    monkeypatch.setattr(grok_director.settings, "GAT_LLM_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_TIMEOUT_SECONDS", 120.0
+    )
+    monkeypatch.setattr(grok_director.settings, "XAI_API_KEY", "unit-test-key")
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_SEARCH_ENABLED", True
+    )
+
+    director = grok_director.GrokCycleDirector(enabled=True)
+    client = director._get_client()
+
+    assert client.timeout_seconds == 120.0
+    assert client.tools_enabled is True
+    assert grok_director.settings.GAT_LLM_TIMEOUT_SECONDS == 30.0
+
 def test_daily_budget_exhaustion_discards_partial_cycle_decisions(tmp_path):
     client = FakeClient()
     director = grok_director.GrokCycleDirector(
