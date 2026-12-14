@@ -22,7 +22,7 @@ def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
             } if status == "COMPLETED" else None,
         }
 
-    monkeypatch.setattr(main.grok_director, "main", run)
+    monkeypatch.setattr(main.GrokDirector, "run_cycle", run)
 
 
 def test_pipeline_executes_agents_in_order(monkeypatch):
