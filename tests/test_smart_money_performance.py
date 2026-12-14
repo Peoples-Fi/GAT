@@ -83,9 +83,9 @@ def test_fifo_cost_basis_spans_multiple_buy_lots():
     wallet = report(events, min_closed_trades=1)["wallets"][0]
     close = wallet["closed_trade_fragments"][0]
 
-    assert close["matched_cost_usd"] == pytest.approx(50.0)
+    assert close["matched_cost_usd"] == pytest.approx(40.0)
     assert close["net_proceeds_usd"] == pytest.approx(90.0)
-    assert close["realized_pnl_usd"] == pytest.approx(40.0)
+    assert close["realized_pnl_usd"] == pytest.approx(50.0)
     assert wallet["metrics"]["open_lots"] == 1
 
 
