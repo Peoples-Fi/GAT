@@ -50,6 +50,7 @@ def make_candidate(now):
             "price_usd": 1.0,
             "price_observed_at": now.isoformat(),
             "price_timestamp_quality": "PROVIDER",
+            "liquidity": 50_000.0,
         },
     }
 
