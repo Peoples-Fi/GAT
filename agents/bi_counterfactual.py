@@ -99,6 +99,7 @@ def _build_analyst_candidate(scout_event):
         "age_hours": market.get("age_hours"),
         "price_usd": market.get("price_usd"),
         "price_observed_at": market.get("price_observed_at"),
+        "price_timestamp_quality": market.get("price_timestamp_quality", "UNKNOWN"),
     }
 
 
@@ -128,6 +129,9 @@ def _merge_first_price(history_record, scout_event):
     fields = (
         "first_market_price_usd",
         "first_market_observation_at",
+        "first_market_liquidity_usd",
+        "first_market_price_observed_at",
+        "first_market_price_timestamp_quality",
         "first_market_pair_address",
         "first_market_price_context",
         "bi_tracking_origin",
@@ -137,6 +141,22 @@ def _merge_first_price(history_record, scout_event):
     for field in fields:
         if record.get(field) is None:
             record[field] = scout_event.get(field)
+
+    market = scout_event.get("market_data")
+    if not isinstance(market, dict):
+        market = {}
+    if record.get("first_market_price_timestamp_quality") is None:
+        record["first_market_price_timestamp_quality"] = market.get(
+            "price_timestamp_quality", "UNKNOWN"
+        )
+    if record.get("first_market_price_observed_at") is None:
+        record["first_market_price_observed_at"] = market.get(
+            "price_observed_at"
+        )
+    if record.get("first_market_liquidity_usd") is None:
+        record["first_market_liquidity_usd"] = (
+            market.get("liquidity_usd", market.get("liquidity"))
+        )
 
     return record
 
@@ -235,7 +255,16 @@ def _simulate_one_group(
             analysis_path[0]["price_usd"]
         )
         analyst_result["market_data"]["price_observed_at"] = (
-            analysis_path[0]["observed_at"]
+            analysis_path[0].get("price_observed_at")
+            or analysis_path[0]["observed_at"]
+        )
+        analyst_result["market_data"]["price_timestamp_quality"] = (
+            analysis_path[0].get(
+                "price_timestamp_quality",
+                analyst_result["market_data"].get(
+                    "price_timestamp_quality", "UNKNOWN"
+                ),
+            )
         )
 
     ranked_results = opportunity_ranker.rank_candidates(

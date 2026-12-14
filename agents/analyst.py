@@ -246,6 +246,11 @@ def analyze_candidates(
                 "scout_score": candidate.get("score"),
                 "price_usd": candidate.get("price_usd"),
                 "price_observed_at": candidate.get("price_observed_at"),
+                "price_timestamp_quality": candidate.get(
+                    "price_timestamp_quality", "UNKNOWN"
+                ),
+                "price_timestamp_field": candidate.get("price_timestamp_field"),
+                "market_observed_at": candidate.get("market_observed_at"),
                 "liquidity": candidate.get("liquidity"),
                 "volume_1h": candidate.get("volume_1h"),
                 "market_cap": candidate.get("market_cap"),

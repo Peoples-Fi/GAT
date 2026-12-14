@@ -13,7 +13,7 @@ ANALYST_INPUT = settings.ANALYST_OUTPUT
 WATCHLIST_INPUT = settings.SCOUT_WATCHLIST_OUTPUT
 OUTPUT = settings.OPPORTUNITY_RANKER_OUTPUT
 GROK_DIRECTOR_INPUT = settings.GAT_GROK_DIRECTOR_OUTPUT_FILE
-MIN_OPPORTUNITY_SCORE = 60.0
+MIN_OPPORTUNITY_SCORE = settings.MIN_OPPORTUNITY_SCORE
 
 _DECISION_PRIORITY = {
     "TRADE_CANDIDATE": 0,
@@ -42,6 +42,7 @@ def _market_data(candidate):
         for key in (
             "price_usd",
             "price_observed_at",
+            "price_timestamp_quality",
             "liquidity",
             "volume_1h",
             "market_cap",
@@ -61,6 +62,7 @@ def calculate_data_quality(candidate):
         "price_timestamp": (
             isinstance(data.get("price_observed_at"), str)
             and bool(data.get("price_observed_at", "").strip())
+            and data.get("price_timestamp_quality") == "PROVIDER"
         ),
         "liquidity": (
             (value := _finite_number(data.get("liquidity"))) is not None
@@ -223,14 +225,36 @@ def _build_ranked_record(
     )
 
     reasons = []
-    if require_grok and is_watchlist and grok_gate_valid and (
-        grok_choice == "REJECT" or grok_security == "CRITICAL"
+    hard_filter_veto = (
+        filter_status == "REJECTED"
+        or assessment_severity == "CRITICAL"
+        or (isinstance(critical_findings, list) and bool(critical_findings))
+    )
+
+    # 1) Vetos duros FILTER/seguridad: Grok no puede degradarlos a WATCH.
+    if hard_filter_veto:
+        decision = "REJECT"
+        reasons.extend(
+            candidate.get("filter_reasons", [])
+            if isinstance(candidate.get("filter_reasons"), list)
+            else []
+        )
+        if assessment_severity == "CRITICAL" or critical_findings:
+            reasons.append("FILTER security assessment contains critical findings.")
+    # Grok can reject WATCHLIST records, but cannot approve them or bypass FILTER.
+    elif (
+        is_watchlist
+        and require_grok
+        and grok_gate_valid
+        and (grok_choice == "REJECT" or grok_security == "CRITICAL")
     ):
         decision = "REJECT"
-        reasons.append(
-            "GROK DIRECTOR rejected the WATCHLIST token or identified critical risk."
-        )
+        reasons.append("GROK DIRECTOR rejected the WATCHLIST token or identified critical risk.")
         reasons.extend(grok_decision.get("security_concerns", []))
+    # 2) Datos ausentes: no gastar Grok ni habilitar una clasificación optimista.
+    elif missing_data:
+        decision = "WATCH"
+        reasons.append("Required market data is missing or invalid.")
     elif is_watchlist:
         decision = "WATCH"
         reasons.extend(
@@ -243,91 +267,56 @@ def _build_ranked_record(
             "treated as security-approved or eligible for execution."
         )
         if require_grok and not grok_gate_valid:
-            reasons.append(
-                "GROK DIRECTOR decision is missing, invalid, or incomplete."
-            )
+            reasons.append("GROK DIRECTOR decision is missing, invalid, or incomplete.")
         elif require_grok and grok_choice == "APPROVE":
-            reasons.append(
-                "GROK approved further observation, but FILTER was not run."
-            )
-        if require_grok and grok_decision and grok_decision.get("required_checks"):
-            reasons.extend(grok_decision["required_checks"])
+            reasons.append("GROK approved observation only; FILTER was not run.")
+    elif filter_status != "PASSED" and not conditional_security:
+        decision = "WATCH"
+        reasons.extend(candidate.get("filter_reasons", []))
+        reasons.append("FILTER approval is not available.")
+    elif candidate.get("security_approved") is not True and not conditional_security:
+        decision = "WATCH"
+        reasons.append("FILTER status and security approval are inconsistent.")
+    elif (
+        isinstance(assessment, dict)
+        and (
+            assessment_severity not in {"CLEAR", "ELEVATED"}
+            or verification_complete is not True
+            or (assessment_severity == "ELEVATED" and not conditional_security)
+        )
+    ):
+        decision = "WATCH"
+        reasons.append("FILTER security assessment is elevated or incomplete.")
+    # 3) Grok is a second-level analyst and may veto only after hard filters pass.
     elif require_grok and not grok_gate_valid:
         decision = "WATCH"
-        reasons.append(
-            "GROK DIRECTOR decision is missing, invalid, or incomplete."
-        )
+        reasons.append("GROK DIRECTOR decision is missing, invalid, or incomplete.")
     elif require_grok and (
         grok_choice == "REJECT" or grok_security == "CRITICAL"
     ):
         decision = "REJECT"
         reasons.append("GROK DIRECTOR rejected the opportunity or found critical risk.")
         reasons.extend(grok_decision.get("security_concerns", []))
-    elif require_grok and grok_choice != "APPROVE":
+    elif require_grok and (
+        grok_choice != "APPROVE"
+        or grok_security == "INSUFFICIENT_DATA"
+        or (grok_security == "ELEVATED" and not conditional_security)
+    ):
         decision = "WATCH"
-        reasons.append("GROK DIRECTOR did not approve this opportunity.")
+        reasons.append("GROK DIRECTOR did not approve a fully verified opportunity.")
         reasons.append(grok_decision.get("rationale", ""))
-    elif require_grok and grok_security == "INSUFFICIENT_DATA":
-        decision = "WATCH"
-        reasons.append("GROK DIRECTOR could not establish sufficient security evidence.")
+        reasons.extend(grok_decision.get("required_checks", []))
     elif require_grok and grok_decision.get("required_checks"):
         decision = "WATCH"
         reasons.extend(grok_decision.get("required_checks", []))
-        reasons.append("GROK DIRECTOR requires additional security verification.")
-    elif require_grok and grok_security == "ELEVATED" and not conditional_security:
-        decision = "WATCH"
-        reasons.append(
-            "GROK DIRECTOR identified elevated security risk without "
-            "FILTER conditional eligibility."
-        )
     elif require_grok and grok_risk_multiplier <= 0:
         decision = "WATCH"
         reasons.append("GROK DIRECTOR assigned a zero risk budget.")
-    elif (
-        filter_status == "REJECTED"
-        or assessment_severity == "CRITICAL"
-        or (isinstance(critical_findings, list) and critical_findings)
-    ):
-        decision = "REJECT"
-        reasons.extend(candidate.get("filter_reasons", []))
-        if assessment_severity == "CRITICAL" or critical_findings:
-            reasons.append("FILTER security assessment contains critical findings.")
+    # 4) Threshold is evaluated only after hard gates and data completeness.
     elif conditional_security:
         decision = "TRADE_CANDIDATE"
         reasons.append(
-            (
-                "GROK approved with FILTER conditional eligibility; "
-                "capital risk remains reduced."
-            ) if require_grok else (
-                "Historical replay: FILTER conditional eligibility remains "
-                "subject to the existing reduced risk policy."
-            )
-        )
-    elif filter_status != "PASSED":
-        decision = "WATCH"
-        reasons.extend(candidate.get("filter_reasons", []))
-        if not reasons:
-            reasons.append("FILTER approval is not available.")
-    elif candidate.get("security_approved") is not True:
-        decision = "WATCH"
-        reasons.append("FILTER status and security approval are inconsistent.")
-    elif (
-        isinstance(assessment, dict)
-        and (
-            assessment_severity != "CLEAR"
-            or verification_complete is not True
-        )
-    ):
-        decision = "WATCH"
-        reasons.append("FILTER security assessment is elevated or incomplete.")
-    elif require_grok and grok_security != "CLEAR":
-        decision = "WATCH"
-        reasons.append("GROK DIRECTOR security assessment is not CLEAR.")
-    elif "price" in missing_data or "price_timestamp" in missing_data:
-        decision = "WATCH"
-        reasons.append(
-            "A fresh, timestamped market price is required before ranking "
-            "as a trade candidate."
+            "GROK approved with FILTER conditional eligibility; capital risk remains reduced."
         )
     elif analyst_score is None or not 0 <= analyst_score <= 100:
         decision = "WATCH"
@@ -409,6 +398,7 @@ def _build_ranked_record(
         "score_basis": score_basis,
         "data_quality_score": data_quality,
         "missing_market_data": missing_data,
+        "missing_data": missing_data,
         "rank_score": rank_score,
         "market_data": market_data,
         "discovery_sources": candidate.get("discovery_sources", candidate.get("sources", [])),
@@ -427,6 +417,7 @@ def rank_candidates(
     grok_result=None,
     *,
     require_grok=True,
+    cycle_id=None,
 ):
     """Fuse ANALYST/WATCHLIST data with the mandatory Grok Director verdict."""
     if not isinstance(analyst_results, list):
@@ -439,6 +430,13 @@ def rank_candidates(
         if isinstance(grok_result, dict)
         else "MISSING"
     )
+    if require_grok and cycle_id is not None and (
+        not isinstance(cycle_id, str)
+        or not cycle_id.strip()
+        or not isinstance(grok_result, dict)
+        or grok_result.get("cycle_id") != cycle_id
+    ):
+        grok_status = "CYCLE_ID_MISMATCH"
     if not require_grok:
         grok_status = "HISTORICAL_REPLAY_BYPASS"
     portfolio_directive = (
@@ -469,7 +467,8 @@ def rank_candidates(
                 break
             grok_by_mint[item["mint"]] = item
     else:
-        grok_status = "MISSING_OR_INCOMPLETE"
+        if grok_status != "CYCLE_ID_MISMATCH":
+            grok_status = "MISSING_OR_INCOMPLETE"
 
     if not require_grok:
         grok_by_mint = {}
@@ -533,7 +532,7 @@ def _load_json_list(path, *, required):
     return data
 
 
-def main():
+def main(*, cycle_id=None):
     analyst_results = _load_json_list(ANALYST_INPUT, required=True)
     watchlist_candidates = _load_json_list(
         WATCHLIST_INPUT,
@@ -549,6 +548,7 @@ def main():
         analyst_results,
         watchlist_candidates,
         grok_result=grok_result,
+        cycle_id=cycle_id,
     )
 
     output = Path(OUTPUT)

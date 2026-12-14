@@ -37,6 +37,11 @@ MAX_HOLD_HOURS = float(settings.PAPER_MAX_HOLD_HOURS)
 MAX_PRICE_AGE_SECONDS = float(settings.PAPER_MAX_PRICE_AGE_SECONDS)
 REENTRY_COOLDOWN_SECONDS = int(settings.PAPER_REENTRY_COOLDOWN_SECONDS)
 MIN_POSITION_USD = float(settings.PAPER_MIN_POSITION_USD)
+INVALID_QUOTE_WRITE_OFF_CYCLES = int(settings.PAPER_INVALID_QUOTE_WRITE_OFF_CYCLES)
+LIQUIDITY_COLLAPSE_RATIO = float(settings.PAPER_LIQUIDITY_COLLAPSE_RATIO)
+LIQUIDITY_IMPACT_BPS = float(settings.PAPER_LIQUIDITY_IMPACT_BPS)
+PESSIMISTIC_EXTRA_SLIPPAGE_BPS = float(settings.PAPER_PESSIMISTIC_EXTRA_SLIPPAGE_BPS)
+PESSIMISTIC_MAX_SLIPPAGE_BPS = float(settings.PAPER_PESSIMISTIC_MAX_SLIPPAGE_BPS)
 
 SCHEMA_VERSION = 3
 
@@ -394,6 +399,12 @@ def validate_state(state):
         if hold is None or hold <= 0:
             raise ValueError("Duración máxima del snapshot inválida.")
 
+        position.setdefault("invalid_quote_cycles", 0)
+        invalid_cycles = position["invalid_quote_cycles"]
+        if isinstance(invalid_cycles, bool) or not isinstance(invalid_cycles, int) or invalid_cycles < 0:
+            raise ValueError("invalid_quote_cycles de posición inválido.")
+        position.setdefault("last_liquidity_usd", None)
+
     return state
 
 
@@ -539,6 +550,10 @@ def _normalize_quote(quote, now):
         quote.get("price_observed_at")
     )
 
+    # Only provider-issued quote timestamps are valid trading marks.
+    if quote.get("price_timestamp_quality") != "PROVIDER":
+        return None
+
     if price is None or price <= 0 or observed_at is None:
         return None
 
@@ -548,46 +563,90 @@ def _normalize_quote(quote, now):
     if age < -5 or age > MAX_PRICE_AGE_SECONDS:
         return None
 
+    liquidity = _finite_number(quote.get("liquidity_usd", quote.get("liquidity")))
     return {
         "price_usd": price,
         "price_observed_at": observed_at.isoformat(),
+        "price_timestamp_quality": "PROVIDER",
+        "liquidity_usd": liquidity,
     }
+
+
+def _effective_slippage_bps(notional_usd, liquidity_usd, *, pessimistic=False):
+    """Estimate impact from trade size as a fraction of pool liquidity."""
+    notional = _finite_number(notional_usd)
+    liquidity = _finite_number(liquidity_usd)
+    if notional is None or notional < 0:
+        raise ValueError("Notional PAPER inválido.")
+    impact_bps = (
+        LIQUIDITY_IMPACT_BPS
+        if liquidity is None or liquidity <= 0
+        else min(LIQUIDITY_IMPACT_BPS, LIQUIDITY_IMPACT_BPS * notional / liquidity)
+    )
+    total = SLIPPAGE_BPS + impact_bps
+    if pessimistic:
+        total = min(total + PESSIMISTIC_EXTRA_SLIPPAGE_BPS, PESSIMISTIC_MAX_SLIPPAGE_BPS)
+    return max(0.0, min(total, 9999.0))
 
 
 def _account_metrics(state):
     cash = float(state["cash_balance"])
     exposure = 0.0
     net_liquidation = 0.0
+    pessimistic_liquidation = 0.0
     unrealized = 0.0
-
-    slippage = SLIPPAGE_BPS / 10000.0
+    pessimistic_unrealized = 0.0
 
     for position in state["positions"].values():
         quantity = float(position["quantity"])
         price = float(position["last_price"])
         cost_basis = float(position["cost_basis_usd"])
+        notional = float(position.get("notional_usd", cost_basis))
+        liquidity = position.get("last_liquidity_usd")
+        if liquidity is None:
+            liquidity = position.get("liquidity_at_entry")
+        nominal = _effective_slippage_bps(notional, liquidity) / 10000.0
+        pessimistic = _effective_slippage_bps(notional, liquidity, pessimistic=True) / 10000.0
+        nominal_fill = price * (1.0 - nominal)
+        pessimistic_fill = price * (1.0 - pessimistic)
+        nominal_value = quantity * nominal_fill * (1.0 - COMMISSION_RATE)
+        pessimistic_value = quantity * pessimistic_fill * (1.0 - COMMISSION_RATE)
 
-        market_value = quantity * price
-        estimated_exit_fill = price * (1.0 - slippage)
-        estimated_exit_fee = (
-            quantity * estimated_exit_fill * COMMISSION_RATE
-        )
-        net_exit_value = (
-            quantity * estimated_exit_fill - estimated_exit_fee
-        )
-
-        exposure += market_value
-        net_liquidation += net_exit_value
-        unrealized += net_exit_value - cost_basis
+        exposure += quantity * price
+        net_liquidation += nominal_value
+        pessimistic_liquidation += pessimistic_value
+        unrealized += nominal_value - cost_basis
+        pessimistic_unrealized += pessimistic_value - cost_basis
 
     equity = cash + net_liquidation
 
     return {
         "cash_balance": cash,
         "equity": equity,
+        "pessimistic_equity": cash + pessimistic_liquidation,
         "market_exposure_usd": exposure,
         "unrealized_pnl": unrealized,
+        "pessimistic_unrealized_pnl": pessimistic_unrealized,
         "realized_pnl": float(state["realized_pnl"]),
+        "pessimistic_realized_pnl": sum(
+            float(item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0)))
+            for item in state.get("trade_history", [])
+            if isinstance(item, dict)
+            and _finite_number(
+                item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0))
+            ) is not None
+        ),
+        "pessimistic_total_pnl": (
+            sum(
+                float(item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0)))
+                for item in state.get("trade_history", [])
+                if isinstance(item, dict)
+                and _finite_number(
+                    item.get("pessimistic_realized_pnl_usd", item.get("realized_pnl_usd", 0.0))
+                ) is not None
+            )
+            + pessimistic_unrealized
+        ),
     }
 
 
@@ -639,19 +698,29 @@ def _refresh_drawdown_state(state, daily_loss_limit_pct=None):
 
 
 
-def _close_position(state, mint, price, reason, now):
+def _close_position(state, mint, price, reason, now, quote=None):
     position = state["positions"].pop(mint)
-
-    slippage = SLIPPAGE_BPS / 10000.0
-    exit_fill = price * (1.0 - slippage)
-
     quantity = float(position["quantity"])
+    cost_basis = float(position["cost_basis_usd"])
+    notional = float(position.get("notional_usd", cost_basis))
+    liquidity = quote.get("liquidity_usd") if isinstance(quote, dict) else None
+    if liquidity is None:
+        liquidity = position.get("last_liquidity_usd")
+    if liquidity is None:
+        liquidity = position.get("liquidity_at_entry")
+
+    nominal_slippage_bps = _effective_slippage_bps(notional, liquidity)
+    pessimistic_slippage_bps = _effective_slippage_bps(
+        notional, liquidity, pessimistic=True
+    )
+    exit_fill = price * (1.0 - nominal_slippage_bps / 10000.0)
+    pessimistic_exit_fill = price * (1.0 - pessimistic_slippage_bps / 10000.0)
     gross_proceeds = quantity * exit_fill
     exit_fee = gross_proceeds * COMMISSION_RATE
     net_proceeds = gross_proceeds - exit_fee
-
-    cost_basis = float(position["cost_basis_usd"])
+    pessimistic_proceeds = quantity * pessimistic_exit_fill * (1.0 - COMMISSION_RATE)
     realized = net_proceeds - cost_basis
+    pessimistic_realized = pessimistic_proceeds - cost_basis
 
     state["cash_balance"] += net_proceeds
     state["realized_pnl"] += realized
@@ -681,6 +750,10 @@ def _close_position(state, mint, price, reason, now):
             gross_proceeds - position["notional_usd"]
         ),
         "realized_pnl_usd": realized,
+        "pessimistic_realized_pnl_usd": pessimistic_realized,
+        "pessimistic_exit_fill_price": pessimistic_exit_fill,
+        "nominal_slippage_bps": nominal_slippage_bps,
+        "pessimistic_slippage_bps": pessimistic_slippage_bps,
         "return_pct": (
             realized / cost_basis * 100.0
             if cost_basis > 0
@@ -842,43 +915,63 @@ def process_cycle(
         if normalized is not None:
             fresh_quotes[mint] = normalized
 
-    # Actualizar el mark-to-market de posiciones existentes.
-    for mint, position in state["positions"].items():
-        quote = fresh_quotes.get(mint)
-
-        if quote is not None:
-            position["last_price"] = quote["price_usd"]
-            position["price_observed_at"] = quote["price_observed_at"]
-
-    # Revisar stop-loss, take-profit y tiempo máximo solo con precio fresco.
     exits = []
 
+    # Las salidas abiertas se administran de forma determinista y sin Grok.
     for mint, position in list(state["positions"].items()):
         quote = fresh_quotes.get(mint)
+        opened_at = _parse_timestamp(position["opened_at"])
+        max_hold_reached = (
+            opened_at is not None
+            and (now - opened_at).total_seconds()
+            >= float(position["policy_snapshot"]["max_hold_hours"]) * 3600
+        )
 
         if quote is None:
+            position["invalid_quote_cycles"] = int(position.get("invalid_quote_cycles", 0)) + 1
+            if position["invalid_quote_cycles"] >= INVALID_QUOTE_WRITE_OFF_CYCLES:
+                exits.append(_close_position(
+                    state, mint, 0.0, "RUG_WRITE_OFF_NO_VALID_QUOTE", now,
+                ))
+            elif max_hold_reached:
+                exits.append(_close_position(
+                    state, mint, float(position["last_price"]),
+                    "MAX_HOLD_TIME_STALE_QUOTE", now,
+                ))
+            continue
+
+        position["invalid_quote_cycles"] = 0
+        position["last_price"] = quote["price_usd"]
+        position["price_observed_at"] = quote["price_observed_at"]
+        if quote.get("liquidity_usd") is not None:
+            position["last_liquidity_usd"] = quote["liquidity_usd"]
+
+        entry_liquidity = _finite_number(position.get("liquidity_at_entry"))
+        current_liquidity = _finite_number(quote.get("liquidity_usd"))
+        if (
+            entry_liquidity is not None and entry_liquidity > 0
+            and current_liquidity is not None
+            and current_liquidity <= entry_liquidity * LIQUIDITY_COLLAPSE_RATIO
+        ):
+            exits.append(_close_position(
+                state, mint, 0.0, "RUG_WRITE_OFF_LIQUIDITY_COLLAPSE",
+                now, quote=quote,
+            ))
             continue
 
         price = quote["price_usd"]
-        opened_at = _parse_timestamp(position["opened_at"])
-
         reason = None
-
         if price <= float(position["stop_loss_price"]):
             reason = "STOP_LOSS"
         elif price >= float(position["take_profit_price"]):
             reason = "TAKE_PROFIT"
-        elif (
-            opened_at is not None
-            and (now - opened_at).total_seconds()
-            >= float(position["policy_snapshot"]["max_hold_hours"]) * 3600
-        ):
+        elif max_hold_reached:
             reason = "MAX_HOLD_TIME"
 
         if reason is not None:
-            exits.append(
-                _close_position(state, mint, price, reason, now)
-            )
+            exits.append(_close_position(
+                state, mint, price, reason, now, quote=quote
+            ))
 
     # Reinicio del límite diario al cambiar el día UTC.
     current_day = now.date().isoformat()
@@ -917,18 +1010,7 @@ def process_cycle(
     seen_mints = set()
 
     fee = COMMISSION_RATE
-    slippage = SLIPPAGE_BPS / 10000.0
     stop_rate = STOP_LOSS_PCT / 100.0
-
-    # Pérdida estimada por dólar de notional si se alcanza el stop,
-    # incluyendo comisión y slippage en ambos lados.
-    stop_loss_fraction = (
-        (1.0 + fee)
-        - (1.0 - stop_rate) * (1.0 - slippage) * (1.0 - fee)
-    )
-
-    if stop_loss_fraction <= 0:
-        raise ValueError("El coste estimado de riesgo es inválido.")
 
     for candidate in candidates:
         if not isinstance(candidate, dict):
@@ -1057,9 +1139,26 @@ def process_cycle(
         )
         risk_budget = equity * effective_risk_per_trade_pct / 100.0
 
+        liquidity = quote.get("liquidity_usd")
+        maximum_possible_notional = min(
+            account["cash_balance"] / (1.0 + fee),
+            available_exposure,
+        )
+        conservative_slippage_bps = _effective_slippage_bps(
+            maximum_possible_notional, liquidity
+        )
+        stop_loss_fraction = (
+            (1.0 + fee)
+            - (1.0 - stop_rate)
+            * (1.0 - conservative_slippage_bps / 10000.0)
+            * (1.0 - fee)
+        )
+        if stop_loss_fraction <= 0:
+            block("INVALID_LIQUIDITY_IMPACT_RISK")
+            continue
+
         notional_by_risk = risk_budget / stop_loss_fraction
         notional_by_cash = account["cash_balance"] / (1.0 + fee)
-
         notional = min(
             notional_by_risk,
             notional_by_cash,
@@ -1071,7 +1170,22 @@ def process_cycle(
             continue
 
         price = quote["price_usd"]
-        entry_fill = price * (1.0 + slippage)
+        liquidity = quote.get("liquidity_usd")
+        if liquidity is None or liquidity <= 0:
+            block("LIQUIDITY_MISSING_OR_INVALID")
+            continue
+        entry_slippage_bps = _effective_slippage_bps(notional, liquidity)
+        exit_slippage_bps = _effective_slippage_bps(notional, liquidity)
+        stop_loss_fraction = (
+            (1.0 + fee)
+            - (1.0 - stop_rate)
+            * (1.0 - exit_slippage_bps / 10000.0)
+            * (1.0 - fee)
+        )
+        if stop_loss_fraction <= 0:
+            block("INVALID_LIQUIDITY_IMPACT_RISK")
+            continue
+        entry_fill = price * (1.0 + entry_slippage_bps / 10000.0)
         quantity = notional / entry_fill
 
         entry_fee = notional * fee
@@ -1105,6 +1219,9 @@ def process_cycle(
             "reference_entry_price": price,
             "entry_fill_price": entry_fill,
             "last_price": price,
+            "last_liquidity_usd": liquidity,
+            "invalid_quote_cycles": 0,
+            "entry_slippage_bps": entry_slippage_bps,
             "quantity": quantity,
             "notional_usd": notional,
             "entry_fee_usd": entry_fee,
@@ -1122,7 +1239,11 @@ def process_cycle(
                 entry_fill * (1.0 + TAKE_PROFIT_PCT / 100.0)
             ),
             "market_cap_at_entry": market_data.get("market_cap"),
-            "liquidity_at_entry": market_data.get("liquidity"),
+            "liquidity_at_entry": (
+                liquidity
+                if liquidity is not None
+                else market_data.get("liquidity")
+            ),
             "live_execution": False,
         }
 
@@ -1257,13 +1378,11 @@ def _collect_quotes(candidates, state, now):
         else:
             mints_to_refresh.add(mint)
 
-    for mint, position in state["positions"].items():
-        normalized = _normalize_quote({
-            "price_usd": position.get("last_price"),
-            "price_observed_at": position.get("price_observed_at"),
-        }, now)
-
-        if normalized is None:
+    for mint in state["positions"]:
+        # A persisted mark is never treated as a fresh market quote.
+        # Reuse a current-cycle candidate quote if one exists; otherwise
+        # request an independent refresh for every open position.
+        if mint not in raw_quotes:
             mints_to_refresh.add(mint)
 
     if not mints_to_refresh:
@@ -1285,6 +1404,8 @@ def _collect_quotes(candidates, state, now):
             normalized = _normalize_quote({
                 "price_usd": metrics.get("price_usd"),
                 "price_observed_at": metrics.get("price_observed_at"),
+                "price_timestamp_quality": metrics.get("price_timestamp_quality"),
+                "liquidity_usd": metrics.get("liquidity"),
             }, now)
 
             if normalized is not None:
@@ -1300,8 +1421,8 @@ def _collect_quotes(candidates, state, now):
     return raw_quotes
 
 
-def main(*, cycle_id=None, grok_result=None):
-    """Run one paper cycle under the mandatory current-cycle Grok directive."""
+def main(*, cycle_id=None, grok_result=None, manage_exits_only=False):
+    """Run PAPER entries with Grok; manage existing positions without Grok."""
     if not settings.PAPER_TRADING_ENABLED:
         print("PAPER_TRADER: DISABLED")
         print("Live execution: DISABLED")
@@ -1312,6 +1433,34 @@ def main(*, cycle_id=None, grok_result=None):
         }
 
     _validate_configuration()
+
+    if manage_exits_only:
+        now = datetime.now(timezone.utc)
+        state = load_state(now=now)
+        quotes = _collect_quotes([], state, now)
+        updated_state, summary = process_cycle(
+            [],
+            state=state,
+            quotes=quotes,
+            now=now,
+            require_grok=False,
+        )
+        summary.update({
+            "entry_mode": "EXITS_ONLY",
+            "new_entries_allowed": False,
+            "grok_status": "UNAVAILABLE",
+            "grok_cycle_id": cycle_id,
+        })
+        save_state(updated_state)
+        _atomic_write_json(OUTPUT_FILE, summary)
+        print(
+            "[PAPER] Exits-only cycle completed: "
+            f"{len(summary['exits_closed'])} exits, "
+            f"{summary['open_positions']} positions remain."
+        )
+        print("Live execution: DISABLED")
+        print("Orders submitted: 0")
+        return summary
 
     input_path = Path(INPUT)
 

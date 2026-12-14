@@ -112,6 +112,7 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
         "age_hours": 5.0,
         "price_usd": 1.0,
         "price_observed_at": now.isoformat(),
+        "price_timestamp_quality": "PROVIDER",
         "sources": ["ONCHAIN_LISTENER"],
     }
 
@@ -341,6 +342,7 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
         ) * 1000,
         "marketCap": 150000,
         "priceUsd": "1.0",
+        "priceUpdatedAt": now.isoformat(),
         "liquidity": {"usd": 50000},
         "volume": {"h1": 60000},
         "priceChange": {"h1": 10},

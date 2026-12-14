@@ -161,7 +161,7 @@ def evaluate_candidate(candidate, *, require_grok=True):
             opportunity_score = None
         elif not 0 <= opportunity_score <= 100:
             reasons.append("Opportunity score outside valid range")
-        elif opportunity_score < 60:
+        elif opportunity_score < settings.MIN_OPPORTUNITY_SCORE:
             reasons.append("Opportunity score below minimum threshold")
 
     if candidate.get("trading_allowed") is not False:

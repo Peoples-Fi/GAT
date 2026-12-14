@@ -221,6 +221,7 @@ def load_ohlcv_observations(path=None):
                 "pool_address": pool_address.strip(),
                 "price_usd": close_price,
                 "observed_at": candle_close_at.isoformat(),
+                "price_timestamp_quality": "PROVIDER",
                 "candle_open_at": candle_open_at.isoformat(),
                 "candle_close_at": candle_close_at.isoformat(),
                 "source_observed_at": source_observed_at.isoformat(),
@@ -325,11 +326,17 @@ def _build_price_path(mint, history_record, observations):
             "mint": mint,
             "price_usd": entry_price,
             "observed_at": entry_at.isoformat(),
+            "liquidity_usd": history_record.get(
+                "first_market_liquidity_usd"
+            ),
             "source": history_record.get(
                 "first_market_source", "scout_history"
             ),
             "pair_address": history_record.get(
                 "first_market_pair_address"
+            ),
+            "price_timestamp_quality": history_record.get(
+                "first_market_price_timestamp_quality", "UNKNOWN"
             ),
             "_source_priority": 3,
         }
@@ -561,6 +568,10 @@ def _paper_quote(item):
     return {
         "price_usd": item["price_usd"],
         "price_observed_at": item["observed_at"],
+        "price_timestamp_quality": item.get(
+            "price_timestamp_quality", "UNKNOWN"
+        ),
+        "liquidity_usd": item.get("liquidity_usd"),
     }
 
 
@@ -589,6 +600,9 @@ def _simulate_paper_path(
             "market_data": {
                 "price_usd": entry["price_usd"],
                 "price_observed_at": entry["observed_at"],
+                "price_timestamp_quality": entry.get(
+                    "price_timestamp_quality", "UNKNOWN"
+                ),
                 "market_cap": entry.get("market_cap_usd"),
                 "liquidity": entry.get("liquidity_usd"),
             },

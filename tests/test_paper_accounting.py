@@ -49,6 +49,8 @@ def make_candidate(now):
         "market_data": {
             "price_usd": 1.0,
             "price_observed_at": now.isoformat(),
+            "price_timestamp_quality": "PROVIDER",
+            "liquidity": 50_000.0,
         },
     }
 
@@ -57,6 +59,7 @@ def make_quote(price, now):
     return {
         "price_usd": price,
         "price_observed_at": now.isoformat(),
+        "price_timestamp_quality": "PROVIDER",
     }
 
 
