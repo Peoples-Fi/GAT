@@ -76,10 +76,34 @@ jobs:
 
           git archive --format=zip --prefix="gat-${VERSION}/" --output="$ARCHIVE" "$GITHUB_SHA"
           unzip -t "$ARCHIVE"
-          if unzip -Z1 "$ARCHIVE" | grep -E '(^|/)(\.env$|\.venv[^/]*|data/[^/]+|[^/]+\.(pem|key|p12|pfx|sqlite|db)$)'; then
-            echo "Forbidden content found in release archive."
-            exit 1
-          fi
+          python - "$ARCHIVE" <<'PY'
+          import sys
+          import zipfile
+
+          archive = sys.argv[1]
+          forbidden = []
+          with zipfile.ZipFile(archive) as source:
+              for name in source.namelist():
+                  relative = name.split("/", 1)[1] if "/" in name else name
+                  if not relative or relative.endswith("/"):
+                      continue
+                  parts = relative.split("/")
+                  filename = parts[-1].lower()
+                  if filename == ".env" or (filename.startswith(".env.") and filename != ".env.example"):
+                      forbidden.append(relative)
+                  if any(part.startswith(".venv") for part in parts):
+                      forbidden.append(relative)
+                  if filename.endswith((".pem", ".key", ".p12", ".pfx", ".sqlite", ".db")):
+                      forbidden.append(relative)
+                  if relative.startswith("data/") and relative != "data/.gitkeep":
+                      forbidden.append(relative)
+
+          print(f"ARCHIVE_FORBIDDEN_FILES: {len(set(forbidden))}")
+          if forbidden:
+              for path in sorted(set(forbidden)):
+                  print(f"FORBIDDEN: {path}")
+              sys.exit("Release archive audit failed.")
+          PY
           sha256sum "$ARCHIVE" > SHA256SUMS
           cat SHA256SUMS
 
