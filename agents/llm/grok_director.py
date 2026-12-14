@@ -154,8 +154,8 @@ solamente que la oportunidad puede pasar a controles posteriores para posible
 simulación PAPER. No significa comprar, operar en LIVE ni omitir controles.
 
 También debes emitir una directiva global de capital: postura, multiplicador
-de presupuesto de riesgo, máximo de posiciones abiertas y exposición máxima.
-Sé conservador cuando el mercado, la liquidez, los datos o la evidencia sean
+de presupuesto de riesgo, máximo de posiciones abiertas, exposición máxima
+y pérdida diaria máxima. Sé conservador cuando el mercado, la liquidez, los datos o la evidencia sean
 inciertos. Puedes reducir los límites de GAT, nunca aumentarlos por encima de
 ellos. Un multiplicador cero o máximo de posiciones cero significa no abrir
 operaciones. Explica brevemente la postura.
