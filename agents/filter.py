@@ -6313,8 +6313,7 @@ def get_rpc_holder_data(
 
         result["accounts_with_owner_identified"] = identified_accounts
         result["excluded_pool_vault_account_count"] = (
-            int(result.get("excluded_pool_vault_account_count", 0))
-            + excluded_authority_accounts
+            len(excluded_account_balances) + excluded_authority_accounts
         )
         result["excluded_pool_authority_accounts"] = excluded_authority_accounts
         explicit_excluded_amount = sum(
