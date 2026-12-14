@@ -5,6 +5,26 @@ from datetime import datetime, timezone
 from agents import scout, analyst, risk, executor
 
 
+def approve_with_grok(candidate):
+    candidate.update({
+        "decision": "TRADE_CANDIDATE",
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_security_assessment": "CLEAR",
+        "grok_risk_multiplier": 1.0,
+        "grok_risk_budget_multiplier": 1.0,
+        "grok_required_checks": [],
+        "grok_portfolio_directive": {
+            "capital_posture": "BALANCED",
+            "risk_budget_multiplier": 1.0,
+            "max_open_positions": 3,
+            "max_total_exposure_pct": 20.0,
+            "max_daily_loss_pct": 3.0,
+        },
+    })
+    return candidate
+
+
 def test_market_price_survives_scout_analyst_risk_executor(
     tmp_path, monkeypatch
 ):
@@ -64,7 +84,9 @@ def test_market_price_survives_scout_analyst_risk_executor(
 
     datetime.fromisoformat(analyst_market["price_observed_at"])
 
-    risk_result = risk.evaluate_candidate(analyst_results[0])
+    risk_result = risk.evaluate_candidate(
+        approve_with_grok(analyst_results[0])
+    )
 
     assert risk_result["risk_status"] == "ELIGIBLE_FOR_SIMULATION"
     assert risk_result["market_data"]["price_usd"] == price
@@ -101,7 +123,7 @@ def test_missing_price_is_not_replaced_with_a_fictitious_price():
         [{"mint": mint, "status": "PASSED"}],
     )[0]
 
-    risk_result = risk.evaluate_candidate(analyzed)
+    risk_result = risk.evaluate_candidate(approve_with_grok(analyzed))
     execution_result = executor.evaluate_execution(risk_result)
 
     assert execution_result["simulation_approved"] is True

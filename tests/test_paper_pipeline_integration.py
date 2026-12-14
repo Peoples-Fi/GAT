@@ -21,6 +21,67 @@ def write_json(path, data):
     )
 
 
+
+
+def install_fake_grok_director(monkeypatch, pipeline, analyst_file, output_file):
+    """Provide deterministic, cycle-local Grok decisions without an API call."""
+    def run_cycle(cycle_id=None, scout_evaluations_offset=0):
+        try:
+            analysts = json.loads(
+                analyst_file.read_text(encoding="utf-8")
+            )
+        except FileNotFoundError:
+            analysts = []
+
+        decisions = []
+        for item in analysts:
+            mint = item.get("mint")
+            if not isinstance(mint, str) or not mint:
+                continue
+            decisions.append({
+                "mint": mint,
+                "decision": "APPROVE",
+                "score": 90,
+                "confidence": "high",
+                "security_assessment": "CLEAR",
+                "risk_multiplier": 1.0,
+                "rationale": "Synthetic test approval for downstream integration.",
+                "narrative": "Test-only narrative.",
+                "catalysts": [],
+                "security_concerns": [],
+                "required_checks": [],
+                "risks": [],
+                "evidence_urls": [],
+            })
+
+        result = {
+            "schema_version": 1,
+            "cycle_id": cycle_id,
+            "status": "COMPLETED",
+            "candidate_count": len(decisions),
+            "requests_made": 1,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "portfolio_directive": {
+                "capital_posture": "BALANCED",
+                "risk_budget_multiplier": 1.0,
+                "max_open_positions": 3,
+                "max_total_exposure_pct": 20.0,
+                "max_daily_loss_pct": 3.0,
+                "rationale": "Synthetic test portfolio directive.",
+                "security_alerts": [],
+            },
+            "candidates": decisions,
+        }
+        write_json(output_file, result)
+        return result
+
+    monkeypatch.setattr(
+        pipeline.GrokDirector,
+        "run_cycle",
+        staticmethod(run_cycle),
+    )
+
+
 def test_real_pipeline_opens_paper_position_in_isolated_directory(
     tmp_path, monkeypatch
 ):
@@ -84,6 +145,14 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
         opportunity_ranker, "WATCHLIST_INPUT", tmp_path / "scout_watchlist.json"
     )
     monkeypatch.setattr(opportunity_ranker, "OUTPUT", ranked_file)
+    grok_file = tmp_path / "grok_director_results.json"
+    monkeypatch.setattr(opportunity_ranker, "GROK_DIRECTOR_INPUT", grok_file)
+    install_fake_grok_director(
+        monkeypatch,
+        pipeline,
+        analyst_file,
+        grok_file,
+    )
 
     monkeypatch.setattr(risk, "INPUT", ranked_file)
     monkeypatch.setattr(risk, "OUTPUT", risk_file)
@@ -152,6 +221,7 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
         "SCOUT": "COMPLETED",
         "FILTER": "COMPLETED",
         "ANALYST": "COMPLETED",
+        "GROK_DIRECTOR": "COMPLETED",
         "OPPORTUNITY_RANKER": "COMPLETED",
         "RISK": "COMPLETED",
         "EXECUTOR": "COMPLETED",
@@ -376,6 +446,14 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
         opportunity_ranker, "WATCHLIST_INPUT", tmp_path / "scout_watchlist.json"
     )
     monkeypatch.setattr(opportunity_ranker, "OUTPUT", ranked_file)
+    grok_file = tmp_path / "grok_director_results.json"
+    monkeypatch.setattr(opportunity_ranker, "GROK_DIRECTOR_INPUT", grok_file)
+    install_fake_grok_director(
+        monkeypatch,
+        pipeline,
+        analyst_file,
+        grok_file,
+    )
     monkeypatch.setattr(risk, "INPUT", ranked_file)
     monkeypatch.setattr(risk, "OUTPUT", risk_file)
 

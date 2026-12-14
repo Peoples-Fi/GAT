@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 
 
@@ -24,7 +25,7 @@ def load_risk_results():
     return data
 
 
-def evaluate_execution(candidate):
+def evaluate_execution(candidate, *, require_grok=True):
     if not isinstance(candidate, dict):
         raise ValueError("Candidate must be a JSON object")
 
@@ -41,6 +42,60 @@ def evaluate_execution(candidate):
 
     if candidate.get("trading_allowed") is not False:
         reasons.append("Live trading must remain disabled")
+
+    if require_grok:
+        if (
+            candidate.get("grok_status") != "COMPLETED"
+            or candidate.get("grok_decision") != "APPROVE"
+        ):
+            reasons.append("GROK DIRECTOR approval is required")
+
+        if candidate.get("grok_security_assessment") not in {
+            "CLEAR", "ELEVATED",
+        }:
+            reasons.append("GROK DIRECTOR security assessment is missing or blocks execution")
+
+        required_checks = candidate.get("grok_required_checks")
+        if not isinstance(required_checks, list) or required_checks:
+            reasons.append("GROK DIRECTOR requires further security checks")
+
+        posture = candidate.get("grok_capital_posture")
+        if posture not in {
+            "CAPITAL_PRESERVATION", "DEFENSIVE", "BALANCED", "AGGRESSIVE",
+        }:
+            reasons.append("Missing or invalid Grok capital posture")
+
+        numeric_limits = {
+            "grok_risk_multiplier": 1.0,
+            "grok_risk_budget_multiplier": 1.0,
+            "grok_max_total_exposure_pct": 100.0,
+            "grok_max_daily_loss_pct": 100.0,
+        }
+        for field, maximum in numeric_limits.items():
+            value = candidate.get(field)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 <= value <= maximum
+            ):
+                reasons.append(
+                    f"Missing or invalid Grok capital control: {field}"
+                )
+            elif value == 0:
+                reasons.append(
+                    f"Grok capital directive disables execution: {field}"
+                )
+
+        max_positions = candidate.get("grok_max_open_positions")
+        if (
+            isinstance(max_positions, bool)
+            or not isinstance(max_positions, int)
+            or max_positions < 1
+        ):
+            reasons.append(
+                "Missing or invalid Grok capital control: grok_max_open_positions"
+            )
 
     approved = len(reasons) == 0
 
@@ -61,6 +116,16 @@ def evaluate_execution(candidate):
             "effective_risk_per_trade_pct"
         ),
         "security_conditional": candidate.get("security_conditional", False),
+        "grok_status": candidate.get("grok_status"),
+        "grok_decision": candidate.get("grok_decision"),
+        "grok_security_assessment": candidate.get("grok_security_assessment"),
+        "grok_required_checks": candidate.get("grok_required_checks", []),
+        "grok_capital_posture": candidate.get("grok_capital_posture"),
+        "grok_risk_budget_multiplier": candidate.get("grok_risk_budget_multiplier"),
+        "grok_risk_multiplier": candidate.get("grok_risk_multiplier"),
+        "grok_max_open_positions": candidate.get("grok_max_open_positions"),
+        "grok_max_total_exposure_pct": candidate.get("grok_max_total_exposure_pct"),
+        "grok_max_daily_loss_pct": candidate.get("grok_max_daily_loss_pct"),
         "execution_status": (
             "SIMULATION_APPROVED" if approved else "BLOCKED"
         ),
@@ -70,7 +135,6 @@ def evaluate_execution(candidate):
         "position_size_usd": 0.0,
         "reasons": reasons,
     }
-
 
 def evaluate_candidates(candidates):
     if not isinstance(candidates, list):

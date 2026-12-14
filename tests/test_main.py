@@ -2,8 +2,32 @@ import pytest
 import main
 
 
+def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
+    def run(cycle_id=None, scout_evaluations_offset=0):
+        if calls is not None:
+            calls.append("grok_director")
+        return {
+            "status": status,
+            "cycle_id": cycle_id,
+            "candidate_count": 0,
+            "candidates": [],
+            "portfolio_directive": {
+                "capital_posture": "DEFENSIVE",
+                "risk_budget_multiplier": 0.5,
+                "max_open_positions": 1,
+                "max_total_exposure_pct": 10.0,
+                "max_daily_loss_pct": 1.0,
+                "rationale": "Test directive",
+                "security_alerts": [],
+            } if status == "COMPLETED" else None,
+        }
+
+    monkeypatch.setattr(main.GrokDirector, "run_cycle", run)
+
+
 def test_pipeline_executes_agents_in_order(monkeypatch):
     calls = []
+    _stub_grok_director(monkeypatch, calls=calls)
 
     for name in (
         "scout", "filter_agent", "analyst", "opportunity_ranker",
@@ -27,6 +51,7 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "scout",
         "filter_agent",
         "analyst",
+        "grok_director",
         "opportunity_ranker",
         "risk",
         "executor",
@@ -70,6 +95,7 @@ def test_pipeline_stops_after_agent_failure(monkeypatch):
 
 def test_pipeline_records_cycle_and_agent_states(monkeypatch):
     logged_cycles = []
+    _stub_grok_director(monkeypatch)
 
     for name in (
         "scout", "filter_agent", "analyst", "opportunity_ranker",
@@ -92,7 +118,7 @@ def test_pipeline_records_cycle_and_agent_states(monkeypatch):
     assert result["cycle_id"]
     assert result["pipeline_status"] == "COMPLETED"
     assert result["failed_agent"] is None
-    assert len(result["agents"]) == 7
+    assert len(result["agents"]) == 8
     assert all(
         agent["status"] == "COMPLETED"
         for agent in result["agents"]
@@ -143,6 +169,7 @@ def test_pipeline_records_failed_agent(monkeypatch):
     assert "Simulated SCOUT failure" in cycle["error"]
 
 def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
+    _stub_grok_director(monkeypatch)
     received = []
     events = [
         {
@@ -663,6 +690,7 @@ def test_run_service_requires_rpc_configuration(monkeypatch):
 
 def test_pipeline_records_paper_trader_as_disabled(monkeypatch):
     logged_cycles = []
+    _stub_grok_director(monkeypatch)
 
     for name in (
         "scout", "filter_agent", "analyst", "opportunity_ranker",
@@ -699,7 +727,7 @@ def test_pipeline_records_paper_trader_as_disabled(monkeypatch):
 
     assert result["pipeline_status"] == "COMPLETED"
     assert paper_state["status"] == "DISABLED"
-    assert len(result["agents"]) == 7
+    assert len(result["agents"]) == 8
     assert logged_cycles[0]["cycle_id"] == result["cycle_id"]
 
 
@@ -732,6 +760,7 @@ def test_run_service_skips_listener_when_disabled(monkeypatch):
 
 def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
     calls = []
+    _stub_grok_director(monkeypatch, calls=calls)
 
     for name in ("scout", "filter_agent", "analyst", "risk", "executor", "paper_trader"):
         monkeypatch.setattr(
@@ -755,11 +784,41 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
     with pytest.raises(RuntimeError, match="Simulated ranker failure"):
         main.main()
 
-    assert calls == ["scout", "filter_agent", "analyst", "opportunity_ranker"]
+    assert calls == ["scout", "filter_agent", "analyst", "grok_director", "opportunity_ranker"]
     assert logged[0]["failed_agent"] == "OPPORTUNITY_RANKER"
-    assert logged[0]["agents"][3]["status"] == "FAILED"
-    assert logged[0]["agents"][4]["status"] == "PENDING"
+    assert logged[0]["agents"][4]["status"] == "FAILED"
+    assert logged[0]["agents"][5]["status"] == "PENDING"
 
+
+
+
+def test_pipeline_fails_closed_when_grok_director_is_unavailable(monkeypatch):
+    calls = []
+    for name in ("scout", "filter_agent", "analyst", "opportunity_ranker", "risk", "executor", "paper_trader"):
+        monkeypatch.setattr(
+            getattr(main, name),
+            "main",
+            lambda name=name: calls.append(name),
+        )
+
+    _stub_grok_director(monkeypatch, calls=calls, status="REQUEST_ERROR")
+    logged = []
+    monkeypatch.setattr(
+        main.logger,
+        "main",
+        lambda cycle=None: logged.append(cycle),
+    )
+
+    with pytest.raises(RuntimeError, match="GROK_DIRECTOR_REQUIRED"):
+        main.main()
+
+    assert calls == ["scout", "filter_agent", "analyst", "grok_director"]
+    assert logged[0]["failed_agent"] == "GROK_DIRECTOR"
+    assert logged[0]["agents"][3]["status"] == "FAILED"
+    assert all(
+        item["status"] == "PENDING"
+        for item in logged[0]["agents"][4:]
+    )
 
 
 def test_run_service_wallet_worker_is_non_blocking(monkeypatch):

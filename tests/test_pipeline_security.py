@@ -106,6 +106,48 @@ def test_filter_analyst_risk_executor_file_contracts(
     # Ejecutar los cuatro agentes en su orden real.
     filter_agent.main()
     analyst.main()
+
+    # El pipeline file contract is exercised with deterministic Grok output.
+    analyst_records = json.loads(analyst_file.read_text(encoding="utf-8"))
+    for item in analyst_records:
+        status = item.get("filter_status")
+        if status == "PASSED":
+            item.update({
+                "decision": "TRADE_CANDIDATE",
+                "grok_decision": "APPROVE",
+                "grok_security_assessment": "CLEAR",
+                "grok_risk_multiplier": 1.0,
+            })
+        elif status == "REJECTED":
+            item.update({
+                "decision": "REJECT",
+                "grok_decision": "REJECT",
+                "grok_security_assessment": "CRITICAL",
+                "grok_risk_multiplier": 0.0,
+            })
+        else:
+            item.update({
+                "decision": "WATCH",
+                "grok_decision": "WATCH",
+                "grok_security_assessment": "INSUFFICIENT_DATA",
+                "grok_risk_multiplier": 0.0,
+            })
+        item.update({
+            "grok_status": "COMPLETED",
+            "grok_required_checks": [],
+            "grok_portfolio_directive": {
+                "capital_posture": "DEFENSIVE",
+                "risk_budget_multiplier": 1.0,
+                "max_open_positions": 3,
+                "max_total_exposure_pct": 20.0,
+                "max_daily_loss_pct": 3.0,
+            },
+        })
+    analyst_file.write_text(
+        json.dumps(analyst_records, indent=2),
+        encoding="utf-8",
+    )
+
     risk.main()
     executor.main()
 

@@ -144,6 +144,7 @@ def test_paper_simulation_detects_stop_loss():
             }
         },
         now=START,
+        require_grok=False,
     )
     assert summary["entries_opened"]
 
@@ -185,6 +186,7 @@ def test_paper_simulation_detects_take_profit():
             }
         },
         now=START,
+        require_grok=False,
     )
     assert summary["entries_opened"]
 

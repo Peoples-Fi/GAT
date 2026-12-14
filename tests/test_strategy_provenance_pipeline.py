@@ -71,7 +71,22 @@ def test_risk_preserves_strategy_identity():
         "filter_status": "PASSED",
         "security_approved": True,
         "opportunity_score": 85,
+        "decision": "TRADE_CANDIDATE",
         "trading_allowed": False,
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_security_assessment": "CLEAR",
+        "grok_required_checks": [],
+        "grok_risk_multiplier": 1.0,
+        "grok_risk_budget_multiplier": 1.0,
+        "grok_required_checks": [],
+        "grok_portfolio_directive": {
+            "capital_posture": "BALANCED",
+            "risk_budget_multiplier": 1.0,
+            "max_open_positions": 3,
+            "max_total_exposure_pct": 20.0,
+            "max_daily_loss_pct": 3.0,
+        },
     }
 
     result = risk.evaluate_candidate(candidate)
@@ -92,6 +107,17 @@ def test_executor_preserves_strategy_identity():
         "risk_status": "ELIGIBLE_FOR_SIMULATION",
         "simulation_allowed": True,
         "trading_allowed": False,
+        "risk_multiplier": 1.0,
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_security_assessment": "CLEAR",
+        "grok_required_checks": [],
+        "grok_risk_multiplier": 1.0,
+        "grok_risk_budget_multiplier": 1.0,
+        "grok_capital_posture": "BALANCED",
+        "grok_max_open_positions": 3,
+        "grok_max_total_exposure_pct": 20.0,
+        "grok_max_daily_loss_pct": 3.0,
     }
 
     result = executor.evaluate_execution(candidate)
