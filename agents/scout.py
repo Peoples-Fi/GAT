@@ -870,6 +870,9 @@ def capture_first_market_observation(record, metrics):
         "price_timestamp_quality", "LEGACY_UNVERIFIED"
     )
     record["first_market_price_usd"] = float(price)
+    record["first_market_liquidity_usd"] = finite_number(
+        metrics.get("liquidity")
+    )
     record["first_market_pair_address"] = pair_address.strip()
     record["first_market_dex"] = metrics.get("dex")
     record["first_market_source"] = "dexscreener"
