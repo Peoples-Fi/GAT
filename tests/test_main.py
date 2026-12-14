@@ -1042,6 +1042,15 @@ def test_pipeline_refreshes_bi_rug_labels_without_affecting_execution(
         },
     )
     monkeypatch.setattr(
+        main.bi_signal_model,
+        "main",
+        lambda: {
+            "status": "INSUFFICIENT_SAMPLE",
+            "independent_mints": 12,
+            "promotion_eligible": False,
+        },
+    )
+    monkeypatch.setattr(
         main.bi_grok_value,
         "main",
         lambda: {
@@ -1072,10 +1081,10 @@ def test_pipeline_refreshes_bi_rug_labels_without_affecting_execution(
     assert logged[0]["bi_outcome_labels"] == cycle["bi_outcome_labels"]
     assert cycle["bi_filter_metrics"]["status"] == "COMPLETED"
     assert logged[0]["bi_filter_metrics"] == cycle["bi_filter_metrics"]
-    assert cycle["bi_signal_model"]["status"] == "COMPLETED"
+    assert cycle["bi_signal_model"]["status"] == "INSUFFICIENT_SAMPLE"
     assert cycle["bi_signal_model"]["promotion_eligible"] is False
     assert logged[0]["bi_signal_model"] == cycle["bi_signal_model"]
-    assert cycle["bi_grok_value"]["status"] == "COMPLETED"
+    assert cycle["bi_grok_value"]["status"] == "INSUFFICIENT_SAMPLE"
     assert cycle["bi_grok_value"]["recommendation"] == "OFFLINE_ONLY_INSUFFICIENT_DATA"
     assert logged[0]["bi_grok_value"] == cycle["bi_grok_value"]
     assert cycle["new_entries_allowed"] is False
