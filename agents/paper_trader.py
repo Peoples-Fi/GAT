@@ -1166,6 +1166,9 @@ def process_cycle(
 
         price = quote["price_usd"]
         liquidity = quote.get("liquidity_usd")
+        if liquidity is None or liquidity <= 0:
+            block("LIQUIDITY_MISSING_OR_INVALID")
+            continue
         entry_slippage_bps = _effective_slippage_bps(notional, liquidity)
         exit_slippage_bps = _effective_slippage_bps(notional, liquidity)
         stop_loss_fraction = (
