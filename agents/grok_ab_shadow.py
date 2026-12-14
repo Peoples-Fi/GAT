@@ -97,16 +97,12 @@ def build_comparisons(
             "grok_usage": usage,
             "baseline_rank_score": _finite_number(base.get("rank_score")),
             "actual_rank_score": _finite_number(live.get("rank_score")),
-            # The xAI price is not assumed: unknown cost remains null.
-            # Any known cycle cost is allocated once, not per candidate.
-            "cycle_cost_usd": (
-                round(cycle_cost, 8)
-                if row_index == 0 and cycle_cost is not None
-                else None if row_index == 0 else 0.0
-            ),
-            "cycle_cost_record": row_index == 0,
+            # Cost belongs to a cycle, never to a candidate row.
+            "cycle_cost_usd": None,
+            "cycle_cost_record": False,
             "cost_reporting_status": (
-                "AVAILABLE" if cycle_cost is not None else "UNAVAILABLE"
+                "CYCLE_LEVEL" if valid_grok and cycle_cost is not None
+                else "UNAVAILABLE"
             ),
             "live_execution": False,
             "execution_authorized": False,
@@ -114,8 +110,43 @@ def build_comparisons(
     return rows
 
 
+def _shadow_record_key(item):
+    event_type = item.get("event_type")
+    cycle_id = item.get("cycle_id")
+    if event_type == "GROK_AB_SHADOW_CYCLE":
+        return cycle_id, "__CYCLE__"
+    return cycle_id, item.get("mint")
+
+
+def build_cycle_record(cycle_id, grok_result=None, *, observed_at=None):
+    """Store one Grok usage/cost record per cycle, including empty cycles."""
+    if not isinstance(cycle_id, str) or not cycle_id.strip():
+        raise ValueError("cycle_id requerido para el registro de ciclo A/B.")
+    result = grok_result if isinstance(grok_result, dict) else {}
+    status = result.get("status", "MISSING")
+    valid = status == "COMPLETED" and result.get("cycle_id") == cycle_id
+    cost = _finite_number(result.get("usage_cost_usd"))
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    requests = _finite_number(result.get("requests_made"))
+    return {
+        "schema_version": 1,
+        "event_type": "GROK_AB_SHADOW_CYCLE",
+        "cycle_id": cycle_id,
+        "observed_at": observed_at or datetime.now(timezone.utc).isoformat(),
+        "grok_status": status,
+        "grok_cycle_id_valid": valid,
+        "requests_made": requests,
+        "usage": usage,
+        "cycle_cost_usd": round(cost, 8) if cost is not None else None,
+        "cost_reporting_status": "AVAILABLE" if cost is not None else "UNAVAILABLE",
+        "baseline_execution_authorized": False,
+        "live_execution": False,
+        "execution_authorized": False,
+    }
+
+
 def append_comparisons(path, rows):
-    """Persist cycle/mint comparisons idempotently under a process lock."""
+    """Persist A/B rows and cycle records idempotently under a process lock."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     if not isinstance(rows, list):
@@ -137,7 +168,7 @@ def append_comparisons(path, rows):
                     except json.JSONDecodeError:
                         continue
                     if isinstance(item, dict):
-                        existing.add((item.get("cycle_id"), item.get("mint")))
+                        existing.add(_shadow_record_key(item))
 
         pending = []
         duplicates = 0
@@ -145,12 +176,13 @@ def append_comparisons(path, rows):
         for item in rows:
             if not isinstance(item, dict):
                 raise ValueError("Registro A/B inválido.")
-            key = (item.get("cycle_id"), item.get("mint"))
-            if (
-                not isinstance(key[0], str) or not key[0]
-                or not isinstance(key[1], str) or not key[1]
+            key = _shadow_record_key(item)
+            if not isinstance(key[0], str) or not key[0]:
+                raise ValueError("Registro A/B sin cycle_id.")
+            if key[1] != "__CYCLE__" and (
+                not isinstance(key[1], str) or not key[1]
             ):
-                raise ValueError("Registro A/B sin cycle_id o mint.")
+                raise ValueError("Registro A/B sin mint.")
             if key in existing or key in seen:
                 duplicates += 1
                 continue
@@ -206,6 +238,7 @@ def record_cycle(
         actual_records,
         grok_result=grok_result,
     )
+    rows.append(build_cycle_record(cycle_id, grok_result=grok_result))
     return append_comparisons(
         path or settings.GAT_GROK_AB_SHADOW_FILE,
         rows,
