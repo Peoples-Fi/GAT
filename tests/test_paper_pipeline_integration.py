@@ -297,82 +297,44 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
 
 
 
-def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
-    tmp_path, monkeypatch
+def test_continuous_service_routes_listener_mint_to_incubator_without_pipeline(
+    monkeypatch,
 ):
     import asyncio
-
     import main as pipeline
-    from agents import scout
-    from agents import filter as filter_agent
 
     mint = "So11111111111111111111111111111111111111112"
-    now = datetime.now(timezone.utc)
-
-    scout_file = tmp_path / "scout_candidates.json"
-    history_scout = tmp_path / "scout_history.json"
-
-    filter_file = tmp_path / "filter_results.json"
-    analyst_file = tmp_path / "analyst_results.json"
-    ranked_file = tmp_path / "opportunity_rankings.json"
-    risk_file = tmp_path / "risk_results.json"
-    execution_file = tmp_path / "execution_results.json"
-
-    paper_state_file = tmp_path / "paper_trading_state.json"
-    paper_summary_file = tmp_path / "paper_trading_results.json"
-    logger_file = tmp_path / "gat_history.jsonl"
-
+    launchpad = "KnownPumpLaunchpadProgram"
     event = {
         "mint": mint,
-        "signature": "ContinuousPaperTestSignature",
+        "signature": "ContinuousIncubatorSignature",
         "program_id": pipeline.listener.TOKEN_PROGRAM,
+        "launchpad_program_id": launchpad,
+        "launchpad_verified": True,
+        "creator_address": None,
     }
-
-    pair = {
-        "chainId": "solana",
-        "baseToken": {
-            "address": mint,
-            "name": "Continuous Paper Test",
-            "symbol": "PAPERTEST",
-        },
-        "pairAddress": "ContinuousPaperPair",
-        "pairCreatedAt": (
-            now.timestamp() - 5 * 3600
-        ) * 1000,
-        "marketCap": 150000,
-        "priceUsd": "1.0",
-        "priceUpdatedAt": now.isoformat(),
-        "liquidity": {"usd": 50000},
-        "volume": {"h1": 60000},
-        "priceChange": {"h1": 10},
-        "txns": {"h1": {"buys": 60, "sells": 40}},
-        "dexId": "integration-test",
-        "url": "https://example.invalid",
-    }
-
+    registered = []
+    cycles = []
     listener_stopped = []
+    incubator_stopped = []
 
-    # Esta prueba verifica expresamente la integración del Listener.
+    monkeypatch.setattr(pipeline.settings, "GAT_LISTENER_ENABLED", True)
+    monkeypatch.setattr(pipeline.settings, "GAT_LISTENER_INCUBATOR_ENABLED", True)
     monkeypatch.setattr(
         pipeline.settings,
-        "GAT_LISTENER_ENABLED",
-        True,
+        "GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS",
+        (launchpad,),
     )
-
-    # Servicio: no se realiza ninguna conexión real.
     monkeypatch.setattr(
-        pipeline.settings,
-        "SOLANA_RPC_URL",
+        pipeline.settings, "SOLANA_RPC_URL",
         "https://rpc.example.invalid",
     )
     monkeypatch.setattr(
-        pipeline.settings,
-        "SOLANA_WS_URL",
+        pipeline.settings, "SOLANA_WS_URL",
         "wss://rpc.example.invalid",
     )
     monkeypatch.setattr(
-        pipeline.listener,
-        "resolve_websocket_endpoint",
+        pipeline.listener, "resolve_websocket_endpoint",
         lambda **kwargs: "wss://rpc.example.invalid",
     )
 
@@ -383,137 +345,33 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
         finally:
             listener_stopped.append(True)
 
-    monkeypatch.setattr(
-        pipeline.listener,
-        "run_listener",
-        fake_listener,
-    )
+    async def fake_incubator_run(self):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            incubator_stopped.append(True)
 
-    # SCOUT real con descubrimiento y mercado simulados.
-    monkeypatch.setattr(scout, "SCOUT_DATA_DIR", tmp_path)
-    monkeypatch.setattr(scout, "SCOUT_HISTORY_FILE", history_scout)
-    monkeypatch.setattr(scout, "SCOUT_OUTPUT_FILE", scout_file)
+    monkeypatch.setattr(pipeline.listener, "run_listener", fake_listener)
     monkeypatch.setattr(
-        scout, "SCOUT_WATCHLIST_FILE", tmp_path / "scout_watchlist.json"
-    )
-    monkeypatch.setattr(
-        scout,
-        "SCOUT_MARKET_OBSERVATIONS_FILE",
-        tmp_path / "market_observations.jsonl",
-    )
-    monkeypatch.setattr(
-        scout,
-        "SCOUT_EVALUATIONS_FILE",
-        tmp_path / "scout_evaluations.jsonl",
-    )
-    monkeypatch.setattr(scout, "discover_tokens", lambda: {})
-    monkeypatch.setattr(
-        scout,
-        "fetch_pairs",
-        lambda addresses: [pair] if mint in addresses else [],
-    )
-
-    # FILTER simulado: no consulta RPC ni RugCheck.
-    def fake_filter_main():
-        candidates = json.loads(
-            scout_file.read_text(encoding="utf-8")
-        )
-
-        results = [
-            {
-                "mint": item["mint"],
-                "symbol": item["symbol"],
-                "status": "PASSED",
-                "reasons": [],
-                "checks": {},
-            }
-            for item in candidates
-        ]
-
-        filter_file.write_text(
-            json.dumps(results, indent=2),
-            encoding="utf-8",
-        )
-
-    monkeypatch.setattr(filter_agent, "main", fake_filter_main)
-
-    # ANALYST y RISK reales.
-    monkeypatch.setattr(analyst, "SCOUT_INPUT", scout_file)
-    monkeypatch.setattr(analyst, "FILTER_INPUT", filter_file)
-    monkeypatch.setattr(analyst, "OUTPUT", analyst_file)
-
-    monkeypatch.setattr(opportunity_ranker, "ANALYST_INPUT", analyst_file)
-    monkeypatch.setattr(
-        opportunity_ranker, "WATCHLIST_INPUT", tmp_path / "scout_watchlist.json"
-    )
-    monkeypatch.setattr(opportunity_ranker, "OUTPUT", ranked_file)
-    grok_file = tmp_path / "grok_director_results.json"
-    monkeypatch.setattr(opportunity_ranker, "GROK_DIRECTOR_INPUT", grok_file)
-    install_fake_grok_director(
-        monkeypatch,
-        pipeline,
-        analyst_file,
-        grok_file,
-    )
-    monkeypatch.setattr(risk, "INPUT", ranked_file)
-    monkeypatch.setattr(risk, "OUTPUT", risk_file)
-
-    # EXECUTOR real.
-    monkeypatch.setattr(executor, "INPUT", risk_file)
-    monkeypatch.setattr(executor, "OUTPUT", execution_file)
-
-    # PAPER_TRADER real, habilitado solo en esta prueba.
-    monkeypatch.setattr(
-        pipeline.settings,
-        "PAPER_TRADING_ENABLED",
-        True,
-    )
-    monkeypatch.setattr(paper_trader, "INPUT", execution_file)
-    monkeypatch.setattr(
-        paper_trader,
-        "STATE_FILE",
-        paper_state_file,
-    )
-    monkeypatch.setattr(
-        paper_trader,
-        "OUTPUT_FILE",
-        paper_summary_file,
-    )
-
-    # LOGGER real y completamente aislado.
-    monkeypatch.setattr(logger, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(logger, "OUTPUT", logger_file)
-    monkeypatch.setattr(
-        logger, "DECISIONS_OUTPUT", tmp_path / "pipeline_decisions.jsonl"
-    )
-    monkeypatch.setattr(
-        logger, "SCOUT_EVALUATIONS_FILE", tmp_path / "scout_evaluations.jsonl"
-    )
-    monkeypatch.setattr(
-        pipeline.scout, "SCOUT_EVALUATIONS_FILE",
-        tmp_path / "scout_evaluations.jsonl",
-    )
-    monkeypatch.setattr(
-        logger,
-        "PAPER_OUTPUT",
-        paper_summary_file,
-    )
-    monkeypatch.setattr(
-        logger,
-        "AGENT_FILES",
-        {
-            "SCOUT": scout_file,
-            "FILTER": filter_file,
-            "ANALYST": analyst_file,
-            "OPPORTUNITY_RANKER": ranked_file,
-            "RISK": risk_file,
-            "EXECUTOR": execution_file,
+        pipeline.listener_incubator.ListenerIncubator,
+        "register",
+        lambda self, record: registered.append(record) or {
+            "status": "QUEUED",
+            "queued": True,
+            "execution_eligible": False,
         },
     )
+    monkeypatch.setattr(
+        pipeline.listener_incubator.ListenerIncubator,
+        "run",
+        fake_incubator_run,
+    )
+    monkeypatch.setattr(
+        pipeline, "main",
+        lambda listener_tokens=None: cycles.append(listener_tokens or []),
+    )
 
-    assert executor.LIVE_TRADING_ENABLED is False
-
-    cycles = asyncio.run(
+    completed = asyncio.run(
         pipeline.run_service(
             cycle_interval_seconds=300,
             batch_window_seconds=0.05,
@@ -523,70 +381,12 @@ def test_continuous_service_delivers_listener_mint_to_real_scout_and_paper(
         )
     )
 
-    assert cycles == 1
+    assert completed == 1
+    assert registered == [event]
+    assert cycles == [[]]
     assert listener_stopped == [True]
+    assert incubator_stopped == [True]
 
-    # Verificar que SCOUT recibió el evento real del servicio simulado.
-    scout_candidates = json.loads(
-        scout_file.read_text(encoding="utf-8")
-    )
-
-    assert len(scout_candidates) == 1
-    assert scout_candidates[0]["mint"] == mint
-    assert "ONCHAIN_LISTENER" in scout_candidates[0]["sources"]
-
-    # Verificar autorización de seguridad.
-    analyst_results = json.loads(
-        analyst_file.read_text(encoding="utf-8")
-    )
-    risk_results = json.loads(
-        risk_file.read_text(encoding="utf-8")
-    )
-    execution_results = json.loads(
-        execution_file.read_text(encoding="utf-8")
-    )
-
-    assert analyst_results[0]["security_approved"] is True
-    assert risk_results[0]["risk_status"] == "ELIGIBLE_FOR_SIMULATION"
-    assert execution_results[0]["simulation_approved"] is True
-
-    # Verificar la posición ficticia creada por PAPER real.
-    state = json.loads(
-        paper_state_file.read_text(encoding="utf-8")
-    )
-    summary = json.loads(
-        paper_summary_file.read_text(encoding="utf-8")
-    )
-
-    assert mint in state["positions"]
-    assert summary["status"] == "ACTIVE"
-    assert summary["open_positions"] == 1
-    assert len(summary["entries_opened"]) == 1
-    assert summary["cash_balance"] < 40
-    assert summary["live_execution"] is False
-    assert summary["orders_submitted"] == 0
-
-    position = state["positions"][mint]
-
-    assert position["quantity"] > 0
-    assert position["entry_fee_usd"] > 0
-    assert position["estimated_stop_loss_usd"] <= 0.40 + 1e-9
-
-    # Verificar que LOGGER registró el ciclo y el simulador.
-    log_entries = [
-        json.loads(line)
-        for line in logger_file.read_text(
-            encoding="utf-8"
-        ).splitlines()
-    ]
-
-    assert len(log_entries) == 1
-    assert log_entries[0]["pipeline_status"] == "COMPLETED"
-    assert log_entries[0]["paper_trading_enabled"] is True
-    assert log_entries[0]["agents"][-1]["agent"] == "PAPER_TRADER"
-    assert log_entries[0]["agents"][-1]["status"] == "OK"
-
-    assert executor.LIVE_TRADING_ENABLED is False
 
 def test_actual_paper_main_disabled_does_not_create_state(
     tmp_path, monkeypatch
