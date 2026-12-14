@@ -112,6 +112,7 @@ def test_real_pipeline_opens_paper_position_in_isolated_directory(
         "age_hours": 5.0,
         "price_usd": 1.0,
         "price_observed_at": now.isoformat(),
+        "price_timestamp_quality": "PROVIDER",
         "sources": ["ONCHAIN_LISTENER"],
     }
 
