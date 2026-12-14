@@ -1115,9 +1115,26 @@ def process_cycle(
         )
         risk_budget = equity * effective_risk_per_trade_pct / 100.0
 
+        liquidity = quote.get("liquidity_usd")
+        maximum_possible_notional = min(
+            account["cash_balance"] / (1.0 + fee),
+            available_exposure,
+        )
+        conservative_slippage_bps = _effective_slippage_bps(
+            maximum_possible_notional, liquidity
+        )
+        stop_loss_fraction = (
+            (1.0 + fee)
+            - (1.0 - stop_rate)
+            * (1.0 - conservative_slippage_bps / 10000.0)
+            * (1.0 - fee)
+        )
+        if stop_loss_fraction <= 0:
+            block("INVALID_LIQUIDITY_IMPACT_RISK")
+            continue
+
         notional_by_risk = risk_budget / stop_loss_fraction
         notional_by_cash = account["cash_balance"] / (1.0 + fee)
-
         notional = min(
             notional_by_risk,
             notional_by_cash,
