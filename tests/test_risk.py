@@ -27,9 +27,21 @@ def make_candidate(**overrides):
         "mint": "11111111111111111111111111111111",
         "symbol": "TEST",
         "opportunity_score": 85,
+        "decision": "TRADE_CANDIDATE",
         "filter_status": "PASSED",
         "security_approved": True,
         "trading_allowed": False,
+        "grok_status": "COMPLETED",
+        "grok_decision": "APPROVE",
+        "grok_security_assessment": "CLEAR",
+        "grok_risk_multiplier": 1.0,
+        "grok_portfolio_directive": {
+            "capital_posture": "BALANCED",
+            "risk_budget_multiplier": 1.0,
+            "max_open_positions": 3,
+            "max_total_exposure_pct": 20.0,
+            "max_daily_loss_pct": 3.0,
+        },
     }
     candidate.update(overrides)
     return candidate
@@ -108,6 +120,48 @@ def test_trading_enabled_candidate_is_blocked():
 
     assert result["simulation_allowed"] is False
     assert result["trading_allowed"] is False
+
+
+
+
+def test_grok_reject_blocks_even_when_filter_passed():
+    result = risk.evaluate_candidate(
+        make_candidate(grok_decision="REJECT")
+    )
+    assert result["risk_status"] == "BLOCKED"
+    assert result["simulation_allowed"] is False
+
+
+def test_missing_grok_approval_blocks_candidate():
+    result = risk.evaluate_candidate(
+        make_candidate(grok_status="DISABLED", grok_decision=None)
+    )
+    assert result["risk_status"] == "BLOCKED"
+    assert any("GROK DIRECTOR approval" in reason for reason in result["reasons"])
+
+
+def test_grok_insufficient_security_data_blocks_candidate():
+    result = risk.evaluate_candidate(
+        make_candidate(grok_security_assessment="INSUFFICIENT_DATA")
+    )
+    assert result["risk_status"] == "BLOCKED"
+
+
+def test_grok_can_tighten_but_never_expand_hard_capital_limits():
+    result = risk.evaluate_candidate(
+        make_candidate(grok_portfolio_directive={
+            "capital_posture": "AGGRESSIVE",
+            "risk_budget_multiplier": 0.25,
+            "max_open_positions": 99,
+            "max_total_exposure_pct": 99.0,
+            "max_daily_loss_pct": 99.0,
+        })
+    )
+    assert result["risk_status"] == "ELIGIBLE_FOR_SIMULATION"
+    assert result["risk_multiplier"] == 0.25
+    assert result["grok_max_open_positions"] == risk.MAX_OPEN_POSITIONS
+    assert result["grok_max_total_exposure_pct"] == risk.MAX_TOTAL_EXPOSURE_PCT
+    assert result["grok_max_daily_loss_pct"] == risk.MAX_DAILY_LOSS_PCT
 
 
 def test_empty_candidate_list_returns_empty_results():
