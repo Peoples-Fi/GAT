@@ -581,4 +581,9 @@ def test_ranker_main_records_grok_ab_shadow_without_changing_operational_result(
     assert cycle_record["cycle_id"] == "cycle-shadow-test"
     assert cycle_record["requests_made"] == 1
     assert cycle_record["cycle_cost_usd"] is None
+    assert cycle_record["baseline_trade_candidate_count"] == 1
+    assert cycle_record["actual_trade_candidate_count"] == 0
+    assert cycle_record["comparison_counts"] == {
+        "GROK_VETOED_BASELINE_CANDIDATE": 1
+    }
     assert summary["ab_shadow"]["status"] == "COMPLETED"
