@@ -90,7 +90,7 @@ def test_pipeline_stops_after_agent_failure(monkeypatch):
     except RuntimeError:
         pass
 
-    assert calls == ["scout", "logger"]
+    assert calls == ["scout", "paper_trader", "logger"]
 
 
 def test_pipeline_records_cycle_and_agent_states(monkeypatch):
@@ -164,8 +164,11 @@ def test_pipeline_records_failed_agent(monkeypatch):
     assert cycle["agents"][0]["status"] == "FAILED"
     assert all(
         agent["status"] == "PENDING"
-        for agent in cycle["agents"][1:]
+        for agent in cycle["agents"][1:-1]
     )
+    assert cycle["agents"][-1]["status"] == "COMPLETED"
+    assert cycle["paper_management_mode"] == "EXITS_ONLY"
+    assert cycle["new_entries_allowed"] is False
     assert "Simulated SCOUT failure" in cycle["error"]
 
 def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
@@ -769,7 +772,7 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
             lambda name=name, **kwargs: calls.append(name),
         )
 
-    def fail_ranker():
+    def fail_ranker(**kwargs):
         calls.append("opportunity_ranker")
         raise RuntimeError("Simulated ranker failure")
 
@@ -784,10 +787,15 @@ def test_pipeline_stops_when_ranker_fails_before_risk(monkeypatch):
     with pytest.raises(RuntimeError, match="Simulated ranker failure"):
         main.main()
 
-    assert calls == ["scout", "filter_agent", "analyst", "grok_director", "opportunity_ranker"]
+    assert calls == [
+        "scout", "filter_agent", "analyst", "grok_director",
+        "opportunity_ranker", "paper_trader",
+    ]
     assert logged[0]["failed_agent"] == "OPPORTUNITY_RANKER"
     assert logged[0]["agents"][4]["status"] == "FAILED"
     assert logged[0]["agents"][5]["status"] == "PENDING"
+    assert logged[0]["agents"][7]["status"] == "COMPLETED"
+    assert logged[0]["paper_management_mode"] == "EXITS_ONLY"
 
 
 
@@ -809,16 +817,64 @@ def test_pipeline_fails_closed_when_grok_director_is_unavailable(monkeypatch):
         lambda cycle=None: logged.append(cycle),
     )
 
-    with pytest.raises(RuntimeError, match="GROK_DIRECTOR_REQUIRED"):
-        main.main()
+    cycle = main.main()
 
-    assert calls == ["scout", "filter_agent", "analyst", "grok_director"]
-    assert logged[0]["failed_agent"] == "GROK_DIRECTOR"
-    assert logged[0]["agents"][3]["status"] == "FAILED"
+    assert calls == [
+        "scout", "filter_agent", "analyst", "grok_director", "paper_trader",
+    ]
+    assert cycle["pipeline_status"] == "DEGRADED"
+    assert cycle["new_entries_allowed"] is False
+    assert cycle["failed_agent"] == "GROK_DIRECTOR"
+    assert cycle["agents"][3]["status"] == "FAILED"
     assert all(
-        item["status"] == "PENDING"
-        for item in logged[0]["agents"][4:]
+        item["status"] == "SKIPPED_GROK_UNAVAILABLE"
+        for item in cycle["agents"][4:7]
     )
+    assert cycle["agents"][7]["status"] == "COMPLETED"
+    assert cycle["paper_management_mode"] == "EXITS_ONLY"
+    assert logged[0]["cycle_id"] == cycle["cycle_id"]
+
+
+def test_default_settings_keep_grok_paper_and_live_safe():
+    assert main.settings.GAT_GROK_DIRECTOR_ENABLED is False
+    assert main.settings.PAPER_TRADING_ENABLED is False
+    assert main.settings.LIVE_TRADING_ENABLED is False
+
+
+def test_grok_disabled_is_a_defined_no_entry_cycle(monkeypatch):
+    for name in ("scout", "filter_agent", "analyst"):
+        monkeypatch.setattr(
+            getattr(main, name), "main", lambda **kwargs: None
+        )
+
+    monkeypatch.setattr(main.settings, "GAT_GROK_DIRECTOR_ENABLED", False)
+    monkeypatch.setattr(
+        main.GrokDirector,
+        "run_cycle",
+        lambda cycle_id=None, scout_evaluations_offset=0: {
+            "status": "DISABLED",
+            "cycle_id": cycle_id,
+            "error_type": "DIRECTOR_DISABLED",
+        },
+    )
+
+    paper_calls = []
+    monkeypatch.setattr(
+        main.paper_trader,
+        "main",
+        lambda **kwargs: paper_calls.append(kwargs) or {"status": "DISABLED"},
+    )
+    logged = []
+    monkeypatch.setattr(main.logger, "main", lambda cycle=None: logged.append(cycle))
+
+    cycle = main.main()
+
+    assert cycle["pipeline_status"] == "DEGRADED"
+    assert cycle["new_entries_allowed"] is False
+    assert cycle["grok_director"]["status"] == "UNAVAILABLE"
+    assert paper_calls[0]["manage_exits_only"] is True
+    assert paper_calls[0]["grok_result"] is None
+    assert logged[0]["cycle_id"] == cycle["cycle_id"]
 
 
 def test_run_service_wallet_worker_is_non_blocking(monkeypatch):
