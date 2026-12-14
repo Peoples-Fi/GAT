@@ -1351,6 +1351,7 @@ def _collect_quotes(candidates, state, now):
         normalized = _normalize_quote({
             "price_usd": position.get("last_price"),
             "price_observed_at": position.get("price_observed_at"),
+            "liquidity_usd": position.get("last_liquidity_usd"),
         }, now)
 
         if normalized is None:
@@ -1375,6 +1376,7 @@ def _collect_quotes(candidates, state, now):
             normalized = _normalize_quote({
                 "price_usd": metrics.get("price_usd"),
                 "price_observed_at": metrics.get("price_observed_at"),
+                "liquidity_usd": metrics.get("liquidity"),
             }, now)
 
             if normalized is not None:
