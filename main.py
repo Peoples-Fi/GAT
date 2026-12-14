@@ -15,6 +15,7 @@ from agents import bi_market_data
 from agents import bi_outcome_labels
 from agents import bi_filter_metrics
 from agents import bi_signal_model
+from agents import bi_grok_value
 from agents import bi_wallet_intelligence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
@@ -135,6 +136,18 @@ def main(listener_tokens=None):
             print(
                 "[BI][SIGNAL_MODEL] Offline training failed: "
                 f"{type(model_error).__name__}"
+            )
+        try:
+            cycle["bi_grok_value"] = bi_grok_value.main()
+        except Exception as value_error:
+            cycle["bi_grok_value"] = {
+                "status": "ERROR",
+                "error_type": type(value_error).__name__,
+                "recommendation": "OFFLINE_ONLY_REVIEW_REQUIRED",
+            }
+            print(
+                "[BI][GROK_VALUE] Monthly review failed: "
+                f"{type(value_error).__name__}"
             )
 
     try:
