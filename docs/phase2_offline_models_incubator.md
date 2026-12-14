@@ -2,7 +2,7 @@
 
 ## Modelo de riesgo y retorno
 
-`agents/bi_model_trainer.py` crea un clasificador logístico L2 para probabilidad observada de rug y una regresión lineal L2 para retorno neto pesimista. Usa una fila por mint etiquetado, variables de primer contacto y la decisión Grok del journal A/B solamente cuando el ciclo está validado y el timestamp cae dentro de la ventana definida.
+`agents/bi_model_trainer.py` crea un clasificador logístico L2 para probabilidad observada de rug y una regresión lineal L2 para retorno neto pesimista. Usa una fila por mint y solo decisiones Grok explícitas (`APPROVE`, `WATCH`, `REJECT`) procedentes de ciclos A/B validados. Cada muestra se ancla en el timestamp de la decisión Grok: las variables de mercado proceden de la última observación del mismo pool ya recibida en ese momento, con antigüedad máxima configurable (300 segundos por defecto), y el resultado rug/retorno neto se vuelve a calcular para las 24 horas posteriores a esa decisión. Se excluyen mints cuyo rug ya había ocurrido antes de Grok. Así se evita introducir el veredicto futuro en una muestra anclada al primer contacto.
 
 El split es cronológico: los mints anteriores entrenan y los posteriores quedan como holdout. Se informa Brier score frente a la prevalencia del entrenamiento y MAE de retorno cuando existen suficientes resultados. El mínimo es 30 mints independientes para entrenamiento y al menos 5 mints separados para validación; por ello la primera ejecución posible requiere 35 etiquetas completas. El modelo se guarda en `data/bi_model_report.json` con estado de investigación. Ningún agente operativo lo carga ni lo consulta.
 
