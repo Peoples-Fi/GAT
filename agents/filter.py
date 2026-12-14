@@ -6395,6 +6395,9 @@ def get_rpc_holder_data(
             "eligible_accounts_checked": filtered_concentration[
                 "eligible_accounts_checked"
             ],
+            "eligible_authorities_checked": filtered_concentration[
+                "eligible_authorities_checked"
+            ],
             "excluded_pool_vault_authority_balance_raw": str(
                 excluded_authority_balance
             ),
