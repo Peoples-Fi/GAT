@@ -977,11 +977,7 @@ class GrokCycleDirector:
 
                 tools = None
                 request_options = {}
-                if (
-                    batch_index == 0
-                    and batch
-                    and settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED
-                ):
+                if batch and settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED:
                     tools = [
                         {
                             "type": "x_search",
