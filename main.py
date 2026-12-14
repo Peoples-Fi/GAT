@@ -11,6 +11,7 @@ from agents import executor
 from agents import paper_trader
 from agents import logger
 from agents import listener
+from agents import listener_incubator
 from agents import bi_market_data
 from agents import bi_outcome_labels
 from agents import bi_filter_metrics
@@ -387,12 +388,22 @@ async def run_service(
         if not isinstance(mint, str) or not mint.strip():
             return
 
-        # Si la cola está llena, esperamos. No descartamos el evento.
-        await event_queue.put(record)
+        # Listener events are incubated only: no full pipeline, no Grok,
+        # no RISK/EXECUTOR/PAPER decision is triggered by this callback.
+        if not settings.GAT_LISTENER_INCUBATOR_ENABLED:
+            return
+        await asyncio.to_thread(incubator.register, record)
 
     listener_task = None
+    incubator_task = None
+    incubator = listener_incubator.ListenerIncubator()
 
     if listener_enabled:
+        if settings.GAT_LISTENER_INCUBATOR_ENABLED:
+            incubator_task = asyncio.create_task(
+                incubator.run(),
+                name="gat-listener-incubator",
+            )
         listener_task = asyncio.create_task(
             listener.run_listener(
                 on_mint=on_mint,
@@ -726,6 +737,14 @@ async def run_service(
                 break
 
     finally:
+        if incubator_task is not None:
+            incubator_task.cancel()
+            await asyncio.gather(
+                incubator_task,
+                return_exceptions=True,
+            )
+            print("[LISTENER][INCUBATOR] Background worker shutdown complete.")
+
         if wallet_intelligence_worker_task is not None:
             wallet_intelligence_worker_task.cancel()
             await asyncio.gather(
