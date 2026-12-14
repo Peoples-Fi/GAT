@@ -50,28 +50,51 @@ def evaluate_execution(candidate, *, require_grok=True):
         ):
             reasons.append("GROK DIRECTOR approval is required")
 
-            for field in (
-            "grok_risk_multiplier",
-            "grok_risk_budget_multiplier",
-            "grok_max_total_exposure_pct",
-            "grok_max_daily_loss_pct",
-        ):
+        if candidate.get("grok_security_assessment") in {
+            "CRITICAL", "INSUFFICIENT_DATA",
+        }:
+            reasons.append("GROK DIRECTOR security decision blocks execution")
+
+        if candidate.get("grok_required_checks"):
+            reasons.append("GROK DIRECTOR requires further security checks")
+
+        posture = candidate.get("grok_capital_posture")
+        if posture not in {
+            "CAPITAL_PRESERVATION", "DEFENSIVE", "BALANCED", "AGGRESSIVE",
+        }:
+            reasons.append("Missing or invalid Grok capital posture")
+
+        numeric_limits = {
+            "grok_risk_multiplier": 1.0,
+            "grok_risk_budget_multiplier": 1.0,
+            "grok_max_total_exposure_pct": 100.0,
+            "grok_max_daily_loss_pct": 100.0,
+        }
+        for field, maximum in numeric_limits.items():
             value = candidate.get(field)
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
                 or not math.isfinite(value)
-                or value < 0
-                or value > (1.0 if field in {
-                    "grok_risk_multiplier",
-                    "grok_risk_budget_multiplier",
-                } else 100.0)
+                or not 0 <= value <= maximum
             ):
-                reasons.append(f"Missing or invalid Grok capital control: {field}")
+                reasons.append(
+                    f"Missing or invalid Grok capital control: {field}"
+                )
+            elif value == 0:
+                reasons.append(
+                    f"Grok capital directive disables execution: {field}"
+                )
 
-        value = candidate.get("grok_max_open_positions")
-        if isinstance(value, bool) or not isinstance(value, int):
-            reasons.append("Missing or invalid Grok capital control: grok_max_open_positions")
+        max_positions = candidate.get("grok_max_open_positions")
+        if (
+            isinstance(max_positions, bool)
+            or not isinstance(max_positions, int)
+            or max_positions < 1
+        ):
+            reasons.append(
+                "Missing or invalid Grok capital control: grok_max_open_positions"
+            )
 
     approved = len(reasons) == 0
 
@@ -95,6 +118,7 @@ def evaluate_execution(candidate, *, require_grok=True):
         "grok_status": candidate.get("grok_status"),
         "grok_decision": candidate.get("grok_decision"),
         "grok_security_assessment": candidate.get("grok_security_assessment"),
+        "grok_required_checks": candidate.get("grok_required_checks", []),
         "grok_capital_posture": candidate.get("grok_capital_posture"),
         "grok_risk_budget_multiplier": candidate.get("grok_risk_budget_multiplier"),
         "grok_risk_multiplier": candidate.get("grok_risk_multiplier"),
@@ -110,7 +134,6 @@ def evaluate_execution(candidate, *, require_grok=True):
         "position_size_usd": 0.0,
         "reasons": reasons,
     }
-
 
 def evaluate_candidates(candidates):
     if not isinstance(candidates, list):
