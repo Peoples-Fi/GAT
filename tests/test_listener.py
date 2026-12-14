@@ -269,6 +269,7 @@ def make_parsed_transaction(
     err=None,
     launchpad_program=None,
     fee_payer=None,
+    cpi_launchpad_program=None,
 ):
     instruction = {
         "program": "spl-token",
@@ -291,8 +292,11 @@ def make_parsed_transaction(
         [{"pubkey": fee_payer, "signer": True}]
         if fee_payer else []
     )
+    inner_instruction_list = [instruction] if inner else []
+    if cpi_launchpad_program:
+        inner_instruction_list.append({"programId": cpi_launchpad_program})
     inner_instructions = (
-        [{"index": 0, "instructions": [instruction]}] if inner else []
+        [{"index": 0, "instructions": inner_instruction_list}] if inner else []
     )
 
     return {
@@ -347,6 +351,20 @@ def test_extract_records_launchpad_programs_and_explicit_fee_payer():
         TOKEN_PROGRAM, "LAUNCHPAD_PROGRAM_ID"
     ]
     assert result[0]["fee_payer_candidate"] == "FEE_PAYER_ADDRESS"
+
+
+def test_extract_records_cpi_launchpad_programs():
+    transaction = make_parsed_transaction(
+        inner=True,
+        cpi_launchpad_program="CPI_LAUNCHPAD_PROGRAM",
+    )
+
+    result = extract_mint_initializations(make_mint_event(), transaction)
+
+    assert len(result) == 1
+    assert result[0]["transaction_program_ids"] == [
+        TOKEN_PROGRAM, "CPI_LAUNCHPAD_PROGRAM"
+    ]
 
 
 def test_extract_initialize_mint2_token_2022():
