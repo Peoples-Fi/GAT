@@ -257,7 +257,9 @@ def _build_ranked_record(
         reasons.append(
             "GROK DIRECTOR decision is missing, invalid, or incomplete."
         )
-    elif require_grok and grok_choice == "REJECT" or grok_security == "CRITICAL":
+    elif require_grok and (
+        grok_choice == "REJECT" or grok_security == "CRITICAL"
+    ):
         decision = "REJECT"
         reasons.append("GROK DIRECTOR rejected the opportunity or found critical risk.")
         reasons.extend(grok_decision.get("security_concerns", []))
@@ -293,8 +295,13 @@ def _build_ranked_record(
     elif conditional_security:
         decision = "TRADE_CANDIDATE"
         reasons.append(
-            "GROK approved with FILTER conditional eligibility; "
-            "capital risk remains reduced."
+            (
+                "GROK approved with FILTER conditional eligibility; "
+                "capital risk remains reduced."
+            ) if require_grok else (
+                "Historical replay: FILTER conditional eligibility remains "
+                "subject to the existing reduced risk policy."
+            )
         )
     elif filter_status != "PASSED":
         decision = "WATCH"
@@ -313,7 +320,7 @@ def _build_ranked_record(
     ):
         decision = "WATCH"
         reasons.append("FILTER security assessment is elevated or incomplete.")
-    elif grok_security != "CLEAR":
+    elif require_grok and grok_security != "CLEAR":
         decision = "WATCH"
         reasons.append("GROK DIRECTOR security assessment is not CLEAR.")
     elif "price" in missing_data or "price_timestamp" in missing_data:
