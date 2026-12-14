@@ -217,18 +217,28 @@ def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
     assert received == events
     assert result["pipeline_status"] == "COMPLETED"
 
-def test_run_service_delivers_listener_events_and_stops(monkeypatch):
+def test_run_service_sends_listener_events_to_incubator_not_pipeline(monkeypatch):
     import asyncio
-    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", True)
 
-    received_batches = []
-    listener_stopped = []
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", True)
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_INCUBATOR_ENABLED", True)
+    monkeypatch.setattr(
+        main.settings, "GAT_LISTENER_KNOWN_LAUNCHPAD_PROGRAM_IDS",
+        ("KnownLaunchpadProgram",),
+    )
 
     event = {
         "mint": "ContinuousListenerMint123",
         "signature": "ContinuousSignature123",
         "program_id": "TokenProgram",
+        "launchpad_program_id": "KnownLaunchpadProgram",
+        "launchpad_verified": True,
+        "creator_address": "CreatorWalletAddress123456789ABCDEFGH",
     }
+    registered = []
+    pipeline_batches = []
+    listener_stopped = []
+    incubator_stopped = []
 
     async def fake_listener(on_mint, **kwargs):
         try:
@@ -237,42 +247,43 @@ def test_run_service_delivers_listener_events_and_stops(monkeypatch):
         finally:
             listener_stopped.append(True)
 
-    def fake_pipeline(listener_tokens=None):
-        received_batches.append(listener_tokens or [])
+    async def fake_incubator_run(self):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            incubator_stopped.append(True)
 
     monkeypatch.setattr(
-        main.listener,
-        "resolve_websocket_endpoint",
+        main.listener, "resolve_websocket_endpoint",
         lambda **kwargs: "wss://example.invalid",
     )
-
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid")
+    monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
     monkeypatch.setattr(
-        main.listener,
-        "run_listener",
-        fake_listener,
+        main.listener_incubator.ListenerIncubator,
+        "register",
+        lambda self, record: registered.append(record) or {"status": "QUEUED"},
     )
-
     monkeypatch.setattr(
-        main.settings,
-        "SOLANA_RPC_URL",
-        "https://rpc.example.invalid",
+        main.listener_incubator.ListenerIncubator,
+        "run",
+        fake_incubator_run,
     )
-
     monkeypatch.setattr(
-        main.settings,
-        "SOLANA_WS_URL",
-        "wss://example.invalid",
+        main, "main",
+        lambda listener_tokens=None: pipeline_batches.append(
+            listener_tokens or []
+        ),
     )
 
-    monkeypatch.setattr(main, "main", fake_pipeline)
-
-    result = asyncio.run(
-        main.run_service(max_cycles=1)
-    )
+    result = asyncio.run(main.run_service(max_cycles=1))
 
     assert result == 1
-    assert received_batches == [[event]]
+    assert registered == [event]
+    assert pipeline_batches == [[]]
     assert listener_stopped == [True]
+    assert incubator_stopped == [True]
 
 
 def test_run_service_bi_worker_does_not_block_pipeline_and_waits_on_shutdown(
