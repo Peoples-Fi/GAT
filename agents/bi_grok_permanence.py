@@ -21,6 +21,7 @@ from config import settings
 
 SHADOW_FILE = Path(settings.GAT_GROK_AB_SHADOW_FILE)
 OBSERVATIONS_FILE = Path(settings.DATA_DIR) / "market_observations.jsonl"
+USAGE_FILE = Path(settings.GAT_GROK_DIRECTOR_USAGE_FILE)
 OUTPUT_FILE = Path(settings.BI_GROK_PERMANENCE_FILE)
 USD_TICKS_PER_DOLLAR = 10_000_000_000
 
@@ -63,6 +64,89 @@ def _read_jsonl(path):
             if isinstance(item, dict):
                 rows.append(item)
     return rows
+
+
+def _read_json(path):
+    source = Path(path)
+    if not source.exists():
+        return None
+    try:
+        with source.open("r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _usage_ledger_month(usage_report, month_start, next_month):
+    """Validate and total exact UTC-day costs from Grok's locked usage ledger."""
+    if (
+        not isinstance(usage_report, dict)
+        or usage_report.get("schema_version") != 1
+        or not isinstance(usage_report.get("days"), dict)
+    ):
+        return {
+            "available": False,
+            "valid": False,
+            "requests": 0,
+            "cost_ticks": 0,
+            "reserved_ticks": 0,
+            "unpriced_requests": 0,
+            "budget_overrun": False,
+            "invalid_days": [],
+        }
+    totals = {
+        "available": True,
+        "valid": True,
+        "requests": 0,
+        "cost_ticks": 0,
+        "reserved_ticks": 0,
+        "unpriced_requests": 0,
+        "budget_overrun": False,
+        "invalid_days": [],
+    }
+    for day, record in usage_report["days"].items():
+        try:
+            day_at = datetime.strptime(day, "%Y-%m-%d").replace(
+                tzinfo=timezone.utc
+            )
+        except (TypeError, ValueError):
+            totals["valid"] = False
+            totals["invalid_days"].append(str(day))
+            continue
+        if not (month_start <= day_at < next_month):
+            continue
+        if not isinstance(record, dict):
+            totals["valid"] = False
+            totals["invalid_days"].append(day)
+            continue
+        fields = (
+            ("requests", "requests"),
+            ("total_cost_in_usd_ticks", "cost_ticks"),
+            ("reserved_cost_in_usd_ticks", "reserved_ticks"),
+            ("unpriced_requests", "unpriced_requests"),
+        )
+        day_valid = True
+        for source_field, target_field in fields:
+            value = record.get(source_field, 0)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+            ):
+                day_valid = False
+                break
+            totals[target_field] += value
+        if not day_valid:
+            totals["valid"] = False
+            totals["invalid_days"].append(day)
+            continue
+        totals["budget_overrun"] = (
+            totals["budget_overrun"] or record.get("budget_overrun") is True
+        )
+    if totals["unpriced_requests"] > 0 or totals["reserved_ticks"] > 0:
+        totals["valid"] = False
+    return totals
 
 
 def _percentile(values, probability):
@@ -227,7 +311,10 @@ def _counterfactual_outcome(
     }
 
 
-def build_report(shadow_rows, market_observations, *, now=None, month=None):
+def build_report(
+    shadow_rows, market_observations, *, now=None, month=None,
+    usage_report=None,
+):
     current = now or datetime.now(timezone.utc)
     if not isinstance(current, datetime) or current.tzinfo is None:
         raise ValueError("now debe tener una zona horaria.")
@@ -250,6 +337,7 @@ def build_report(shadow_rows, market_observations, *, now=None, month=None):
         else month_start.replace(month=month_start.month + 1)
     )
     month_end = min(current, next_month - timedelta(microseconds=1))
+    ledger = _usage_ledger_month(usage_report, month_start, next_month)
 
     cycles = {}
     comparisons = []
@@ -432,16 +520,38 @@ def build_report(shadow_rows, market_observations, *, now=None, month=None):
         seed_material=f"grok-permanence|{month_key}",
     ) if sample_values else None
     independent_mints = len(sample_rows)
+    shadow_costs_reconciled = (
+        ledger["available"]
+        and ledger["valid"]
+        and ledger["cost_ticks"] == api_cost_ticks
+        and ledger["requests"] == request_count
+    )
+    if ledger["available"]:
+        cost_complete = (
+            ledger["valid"]
+            and not cost_incomplete_cycles
+        )
+        total_api_cost_ticks = ledger["cost_ticks"]
+        request_count = ledger["requests"]
+    else:
+        # The A/B journal is not the authoritative request ledger. Without
+        # the daily ledger we cannot assert that all paid/error requests were
+        # represented in cycle-level shadow records.
+        cost_complete = False
+        total_api_cost_ticks = 0
     total_api_cost = (
-        api_cost_ticks / USD_TICKS_PER_DOLLAR
+        total_api_cost_ticks / USD_TICKS_PER_DOLLAR
         if cost_complete else None
     )
     net_month_value = (
         losses_avoided - gains_vetoed - total_api_cost
         if total_api_cost is not None else None
     )
-    allocations_complete = all(
-        item["allocation_complete"] for item in monthly_cycles_with_usage
+    allocations_complete = (
+        shadow_costs_reconciled
+        and all(
+            item["allocation_complete"] for item in monthly_cycles_with_usage
+        )
     )
     if not cost_complete:
         recommendation = "HOLD_COST_DATA_INCOMPLETE"
@@ -482,6 +592,20 @@ def build_report(shadow_rows, market_observations, *, now=None, month=None):
             "minimum_independent_mints": minimum,
             "cost_complete": cost_complete,
             "cost_allocations_complete": allocations_complete,
+            "usage_ledger_available": ledger["available"],
+            "usage_ledger_valid": ledger["valid"],
+            "usage_ledger_invalid_days": ledger["invalid_days"],
+            "usage_ledger_cost_usd": (
+                ledger["cost_ticks"] / USD_TICKS_PER_DOLLAR
+                if ledger["available"] else None
+            ),
+            "usage_ledger_reserved_usd": (
+                ledger["reserved_ticks"] / USD_TICKS_PER_DOLLAR
+                if ledger["available"] else None
+            ),
+            "usage_ledger_unpriced_requests": ledger["unpriced_requests"],
+            "usage_ledger_budget_overrun": ledger["budget_overrun"],
+            "shadow_costs_reconciled_to_usage_ledger": shadow_costs_reconciled,
             "cost_incomplete_cycle_ids": cost_incomplete_cycles,
             "recommendation": recommendation,
             "recommendation_is_automatic": False,
@@ -522,12 +646,18 @@ def _atomic_json(path, payload):
         temporary.unlink(missing_ok=True)
 
 
-def main(*, shadow_path=None, observations_path=None, output_path=None, now=None, month=None):
+def main(
+    *, shadow_path=None, observations_path=None, usage_path=None,
+    output_path=None, now=None, month=None,
+):
     if not settings.GAT_GROK_POSTMORTEM_ENABLED:
         return {"status": "DISABLED", "independent_mints": 0}
     shadow = _read_jsonl(shadow_path or SHADOW_FILE)
     observations = _read_jsonl(observations_path or OBSERVATIONS_FILE)
-    report = build_report(shadow, observations, now=now, month=month)
+    usage = _read_json(usage_path or USAGE_FILE)
+    report = build_report(
+        shadow, observations, now=now, month=month, usage_report=usage
+    )
     _atomic_json(output_path or OUTPUT_FILE, report)
     return {
         "status": report["status"],
