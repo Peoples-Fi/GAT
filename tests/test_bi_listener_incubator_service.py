@@ -65,89 +65,91 @@ class FakeIncubator:
         }
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "overrides",
-    [
+def test_service_fails_closed_on_unsafe_or_missing_configuration():
+    for overrides in (
         {"GAT_LISTENER_ENABLED": False},
         {"BI_LISTENER_INCUBATOR_ENABLED": False},
         {"GAT_LISTENER_FEEDS_PIPELINE": True},
         {"SOLANA_RPC_URL": ""},
-    ],
-)
-async def test_service_fails_closed_on_unsafe_or_missing_configuration(overrides):
-    with pytest.raises(RuntimeError):
-        await service.run_service(settings_module=valid_settings(**overrides))
+    ):
+        with pytest.raises(RuntimeError):
+            asyncio.run(
+                service.run_service(settings_module=valid_settings(**overrides))
+            )
 
 
-@pytest.mark.asyncio
-async def test_listener_callback_registers_launch_without_pipeline():
-    stop_event = asyncio.Event()
-    record = {"event_type": "MINT_INITIALIZATION", "mint": "MINT"}
-    listener = FakeListener(stop_event, record)
-    incubator = FakeIncubator()
-    await asyncio.wait_for(
-        service.run_service(
-            settings_module=valid_settings(),
-            listener_module=listener,
-            incubator_module=incubator,
-            stop_event=stop_event,
-        ),
-        timeout=1,
-    )
+def test_listener_callback_registers_launch_without_pipeline():
+    async def scenario():
+        stop_event = asyncio.Event()
+        record = {"event_type": "MINT_INITIALIZATION", "mint": "MINT"}
+        listener = FakeListener(stop_event, record)
+        incubator = FakeIncubator()
+        await asyncio.wait_for(
+            service.run_service(
+                settings_module=valid_settings(),
+                listener_module=listener,
+                incubator_module=incubator,
+                stop_event=stop_event,
+            ),
+            timeout=1,
+        )
+        assert listener.resolved is True
+        assert listener.kwargs["queue_size"] == 20
+        assert incubator.registered == [record]
 
-    assert listener.resolved is True
-    assert listener.kwargs["queue_size"] == 20
-    assert incubator.registered == [record]
-
-
-@pytest.mark.asyncio
-async def test_checkpoint_worker_runs_and_stops_cleanly():
-    stop_event = asyncio.Event()
-    listener = FakeListener(stop_event)
-    incubator = FakeIncubator(stop_event)
-
-    await asyncio.wait_for(
-        service.run_service(
-            settings_module=valid_settings(),
-            listener_module=listener,
-            incubator_module=incubator,
-            stop_event=stop_event,
-        ),
-        timeout=1,
-    )
-
-    assert incubator.collections == 1
+    asyncio.run(scenario())
 
 
-@pytest.mark.asyncio
-async def test_unexpected_listener_exit_fails_service():
+def test_checkpoint_worker_runs_and_stops_cleanly():
+    async def scenario():
+        stop_event = asyncio.Event()
+        listener = FakeListener(stop_event)
+        incubator = FakeIncubator(stop_event)
+        await asyncio.wait_for(
+            service.run_service(
+                settings_module=valid_settings(),
+                listener_module=listener,
+                incubator_module=incubator,
+                stop_event=stop_event,
+            ),
+            timeout=1,
+        )
+        assert incubator.collections == 1
+
+    asyncio.run(scenario())
+
+
+def test_unexpected_listener_exit_fails_service():
     class ExitingListener(FakeListener):
         async def run_listener(self, **kwargs):
             return None
 
     with pytest.raises(RuntimeError, match="terminó inesperadamente"):
-        await service.run_service(
-            settings_module=valid_settings(),
-            listener_module=ExitingListener(),
-            incubator_module=FakeIncubator(),
+        asyncio.run(
+            service.run_service(
+                settings_module=valid_settings(),
+                listener_module=ExitingListener(),
+                incubator_module=FakeIncubator(),
+            )
         )
 
 
-@pytest.mark.asyncio
-async def test_service_cancellation_cleans_up_workers():
-    stop_event = asyncio.Event()
-    listener = FakeListener(stop_event)
-    incubator = FakeIncubator()
-    task = asyncio.create_task(
-        service.run_service(
-            settings_module=valid_settings(),
-            listener_module=listener,
-            incubator_module=incubator,
-            stop_event=stop_event,
+def test_service_cancellation_cleans_up_workers():
+    async def scenario():
+        stop_event = asyncio.Event()
+        listener = FakeListener(stop_event)
+        incubator = FakeIncubator()
+        task = asyncio.create_task(
+            service.run_service(
+                settings_module=valid_settings(),
+                listener_module=listener,
+                incubator_module=incubator,
+                stop_event=stop_event,
+            )
         )
-    )
-    await asyncio.sleep(0)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
