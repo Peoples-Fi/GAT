@@ -719,9 +719,11 @@ class GrokCycleDirector:
                 "budget_overrun": False,
             })
             state["days"][day] = record
+            # Preserve more than one full month so Phase3 can reconcile
+            # every UTC day in a calendar month after day 30 has passed.
             state["days"] = {
                 key: state["days"][key]
-                for key in sorted(state["days"])[-30:]
+                for key in sorted(state["days"])[-400:]
             }
             _atomic_json(self.usage_path, state)
             return True
