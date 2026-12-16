@@ -605,3 +605,98 @@ def test_run_uses_configured_default_scout_evaluations_path(tmp_path, monkeypatc
     assert result["prefilter"]["input_candidates"] == 0
     assert result["requests_made"] == 0
     assert client.calls == []
+
+
+
+def test_run_sends_only_fresh_risk_prefilter_survivors_and_respects_cycle_cap(
+    tmp_path, monkeypatch
+):
+    now = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
+    quote_at = (now - __import__("datetime").timedelta(seconds=30)).isoformat()
+    events_path = tmp_path / "scout_evaluations.jsonl"
+    events = []
+    for mint, score in ((MINT_A, 84), (MINT_B, 91)):
+        events.append({
+            "event_type": "SCOUT_STRATEGY_EVALUATION",
+            "mint": mint,
+            "symbol": "TEST",
+            "name": "Test token",
+            "pair_address": f"PAIR_{mint}",
+            "dex": "raydium",
+            "observed_at": now.isoformat(),
+            "price_observed_at": quote_at,
+            "price_timestamp_quality": "PROVIDER",
+            "market_observed_at": quote_at,
+            "price_usd": 0.01,
+            "liquidity_usd": 25000,
+            "market_cap_usd": 100000,
+            "volume_1h_usd": 50000,
+            "price_change_1h_pct": 10,
+            "age_hours": 1,
+            "buys_1h": 30,
+            "sells_1h": 10,
+            "discovery_sources": ["LATEST PROFILES"],
+            "strategy": "EARLY-STAGE",
+            "status": "QUALIFIED",
+            "score": score,
+        })
+    events_path.write_text(
+        "".join(json.dumps(item) + "\n" for item in events),
+        encoding="utf-8",
+    )
+    analyst_path = tmp_path / "analyst.json"
+    analyst_path.write_text(json.dumps([
+        {
+            "mint": mint,
+            "opportunity_score": score,
+            "opportunity_class": "STRONG",
+            "filter_status": "PASSED",
+            "security_approved": True,
+            "security_conditional": False,
+            "security_assessment": {
+                "severity": "CLEAR",
+                "verification_complete": True,
+                "critical_findings": [],
+            },
+            "analysis_reasons": [],
+            "filter_reasons": [],
+        }
+        for mint, score in ((MINT_A, 84), (MINT_B, 91))
+    ]), encoding="utf-8")
+
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_SEARCH_ENABLED", False
+    )
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_MAX_CANDIDATES_PER_CYCLE", 1
+    )
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_PREFILTER_MAX_PRICE_AGE_SECONDS", 180.0
+    )
+    client = FakeClient()
+    director = grok_director.GrokCycleDirector(
+        client=client,
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+    )
+
+    result = director.run(
+        "cycle-prefilter-cap",
+        0,
+        scout_events_path=events_path,
+        analyst_results_path=analyst_path,
+        now=now,
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert result["prefilter"]["input_candidates"] == 2
+    assert result["prefilter"]["eligible_candidates"] == 2
+    assert result["prefilter"]["selected_for_grok"] == 1
+    assert result["prefilter"]["truncated_mints"] == [MINT_A]
+    assert result["candidate_count"] == 1
+    assert [item["mint"] for item in result["candidates"]] == [MINT_B]
+    request = json.loads(client.calls[0]["input"])
+    assert [item["mint"] for item in request["candidates"]] == [MINT_B]
+    assert client.calls[0]["tools"] is None
