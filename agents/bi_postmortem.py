@@ -102,6 +102,29 @@ def _deduplicate_trades(trades):
     )
 
 
+def _aggregate_mint_r(rows):
+    """Collapse repeated trades into one independent risk-multiple observation per mint."""
+    grouped = defaultdict(lambda: {"pnl_usd": 0.0, "risk_usd": 0.0, "trades": 0})
+    for trade in rows:
+        mint = trade.get("mint")
+        pnl = _finite(trade.get("pessimistic_realized_pnl_usd"))
+        risk = _finite(trade.get("estimated_stop_loss_usd"))
+        if (
+            not isinstance(mint, str) or not mint.strip()
+            or pnl is None
+            or risk is None or risk <= 0
+        ):
+            continue
+        grouped[mint]["pnl_usd"] += pnl
+        grouped[mint]["risk_usd"] += risk
+        grouped[mint]["trades"] += 1
+    return {
+        mint: values["pnl_usd"] / values["risk_usd"]
+        for mint, values in grouped.items()
+        if values["risk_usd"] > 0
+    }
+
+
 def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
     start = now - timedelta(hours=window_hours)
     selected = [
@@ -109,7 +132,6 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
         if start < item["_closed_at"] <= now
     ]
     pnl_rows = []
-    r_values = []
     nominal_returns = []
     pessimistic_returns = []
     by_strategy = defaultdict(list)
@@ -127,9 +149,6 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
             notional = _finite(trade.get("notional_usd"))
             if notional and notional > 0:
                 pessimistic_returns.append(pessimistic_pnl / notional * 100.0)
-            risk_unit = _finite(trade.get("estimated_stop_loss_usd"))
-            if risk_unit is not None and risk_unit > 0:
-                r_values.append(pessimistic_pnl / risk_unit)
         strategy = trade.get("strategy")
         strategy = strategy if isinstance(strategy, str) and strategy else "UNKNOWN"
         grok_decision = trade.get("grok_decision")
@@ -160,6 +179,8 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
         if isinstance(row.get("mint"), str)
     })
     complete_n = len(pessimistic_values)
+    r_by_mint = _aggregate_mint_r(pnl_rows)
+    r_values = [r_by_mint[mint] for mint in sorted(r_by_mint)]
     ci = _bootstrap_mean_ci(
         r_values,
         iterations=bootstrap_iterations,
@@ -171,7 +192,7 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
         and len(r_values) >= settings.BI_GROK_MIN_INDEPENDENT_MINTS
     )
 
-    def group_summary(groups):
+    def group_summary(groups, group_type):
         result = {}
         for name, group in sorted(groups.items()):
             values = [
@@ -179,15 +200,52 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
                 for item in group
             ]
             values = [value for value in values if value is not None]
+            group_r_by_mint = _aggregate_mint_r(group)
+            group_r = [
+                group_r_by_mint[mint]
+                for mint in sorted(group_r_by_mint)
+            ]
+            group_ci = _bootstrap_mean_ci(
+                group_r,
+                iterations=bootstrap_iterations,
+                seed_material=(
+                    f"postmortem|{window_hours}|{group_type}|{name}|"
+                    f"{now.isoformat()}"
+                ),
+            )
+            group_unique_mints = len({
+                item.get("mint") for item in group
+                if isinstance(item.get("mint"), str)
+            })
+            group_sample_ok = (
+                len(group) >= settings.BI_GROK_MIN_INDEPENDENT_MINTS
+                and group_unique_mints >= settings.BI_GROK_MIN_INDEPENDENT_MINTS
+                and len(group_r) >= settings.BI_GROK_MIN_INDEPENDENT_MINTS
+            )
+            recommendation = "NO_POLICY_CHANGE"
+            if (
+                group_sample_ok
+                and group_ci is not None
+                and group_ci["upper"] < 0
+            ):
+                recommendation = "MANUAL_REVIEW_TEMPORARY_STRATEGY_PAUSE"
             result[name] = {
                 "closed_trades": len(group),
-                "unique_mints": len({
-                    item.get("mint") for item in group
-                    if isinstance(item.get("mint"), str)
-                }),
+                "unique_mints": group_unique_mints,
                 "pessimistic_realized_pnl_usd": sum(values),
                 "wins": sum(value > 0 for value in values),
                 "losses": sum(value < 0 for value in values),
+                "independent_mint_R_samples": len(group_r),
+                "mean_pessimistic_R_per_mint": (
+                    statistics.fmean(group_r) if group_r else None
+                ),
+                "mean_pessimistic_R_ci95": group_ci,
+                "sample_status": (
+                    "ELIGIBLE_FOR_MANUAL_REVIEW"
+                    if group_sample_ok else "INSUFFICIENT_SAMPLE"
+                ),
+                "adaptive_policy_recommendation": recommendation,
+                "automatically_applied": False,
             }
         return result
 
@@ -218,6 +276,7 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
         "mean_pessimistic_return_pct": (
             statistics.fmean(pessimistic_returns) if pessimistic_returns else None
         ),
+        "independent_mint_R_samples": len(r_values),
         "mean_pessimistic_R": statistics.fmean(r_values) if r_values else None,
         "median_pessimistic_R": statistics.median(r_values) if r_values else None,
         "mean_pessimistic_R_ci95": ci,
@@ -225,8 +284,8 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
             "ELIGIBLE_FOR_MANUAL_REVIEW" if sample_ok
             else "INSUFFICIENT_SAMPLE"
         ),
-        "by_strategy": group_summary(by_strategy),
-        "by_grok_decision": group_summary(by_grok_decision),
+        "by_strategy": group_summary(by_strategy, "strategy"),
+        "by_grok_decision": group_summary(by_grok_decision, "grok_decision"),
     }
 
 
@@ -269,6 +328,45 @@ def build_report(trades, *, now=None, bootstrap_iterations=None):
             "automatically_applied": False,
             "basis": "Pessimistic realized R distribution and bootstrap 95% CI",
         })
+    adaptive_policy_proposals = []
+    strategy_names = sorted(
+        set(daily["by_strategy"]) | set(weekly["by_strategy"])
+    )
+    for strategy in strategy_names:
+        daily_group = daily["by_strategy"].get(strategy, {})
+        weekly_group = weekly["by_strategy"].get(strategy, {})
+        daily_ci = daily_group.get("mean_pessimistic_R_ci95")
+        weekly_ci = weekly_group.get("mean_pessimistic_R_ci95")
+        evidence_ready = (
+            daily_group.get("sample_status") == "ELIGIBLE_FOR_MANUAL_REVIEW"
+            and weekly_group.get("sample_status") == "ELIGIBLE_FOR_MANUAL_REVIEW"
+            and daily_ci is not None
+            and weekly_ci is not None
+        )
+        robust_negative = (
+            evidence_ready
+            and daily_ci["upper"] < 0
+            and weekly_ci["upper"] < 0
+        )
+        adaptive_policy_proposals.append({
+            "strategy": strategy,
+            "proposal": (
+                "MANUAL_REVIEW_TEMPORARY_STRATEGY_PAUSE"
+                if robust_negative else "NO_POLICY_CHANGE"
+            ),
+            "evidence_status": (
+                "ROBUST_NEGATIVE_DAILY_AND_WEEKLY"
+                if robust_negative
+                else "INSUFFICIENT_OR_MIXED_EVIDENCE"
+            ),
+            "daily_independent_mints": daily_group.get("unique_mints", 0),
+            "weekly_independent_mints": weekly_group.get("unique_mints", 0),
+            "daily_mean_pessimistic_R_ci95": daily_ci,
+            "weekly_mean_pessimistic_R_ci95": weekly_ci,
+            "requires_manual_approval": True,
+            "automatically_applied": False,
+        })
+
     return {
         "schema_version": 1,
         "generated_at": current.isoformat(),
@@ -287,6 +385,17 @@ def build_report(trades, *, now=None, bootstrap_iterations=None):
         "daily_24h": daily,
         "weekly_7d": weekly,
         "policy_review": recommendations,
+        "adaptive_policy_proposals": adaptive_policy_proposals,
+        "adaptive_policy_changes_applied": False,
+        "anti_overfit_controls": {
+            "independent_sample_unit": "aggregate all closed PAPER trades into one risk-multiple observation per unique mint",
+            "minimum_independent_mints_per_window_and_strategy": (
+                settings.BI_GROK_MIN_INDEPENDENT_MINTS
+            ),
+            "bootstrap_confidence": 0.95,
+            "strategy_pause_review_requires_both_daily_and_weekly_ci_upper_below_zero": True,
+            "automatic_policy_mutation": False,
+        },
         "limitations": [
             "Solo se usan operaciones PAPER cerradas; posiciones abiertas quedan excluidas.",
             "Un mint repetido puede generar varias operaciones, pero el mínimo de muestra también exige mints únicos.",
