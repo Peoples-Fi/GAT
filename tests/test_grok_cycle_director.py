@@ -143,6 +143,11 @@ def test_transport_errors_are_recorded_with_safe_diagnostics(
         "streaming": True,
         "reasoning_effort": "low",
         "search_enabled": True,
+        "max_output_tokens": 1200,
+        "max_input_chars": 20000,
+        "daily_budget_usd": 0.5,
+        "request_reserve_usd": 0.05,
+        "max_requests_per_utc_day": 10,
         "batch_size": 4,
         "batch_count": 1,
     }
