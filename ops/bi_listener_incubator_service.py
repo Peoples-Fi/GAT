@@ -146,7 +146,7 @@ async def run_service(
             watched,
             return_when=asyncio.FIRST_COMPLETED,
         )
-        if stop_task is not None and stop_task in done:
+        if stop_task is not None and (stop_task in done or stop_event.is_set()):
             return
         for task in done:
             if task is stop_task:
