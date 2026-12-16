@@ -38,6 +38,7 @@ class FakeListener:
             await kwargs["on_mint"](self.callback_record)
             if self.stop_event is not None:
                 self.stop_event.set()
+                await asyncio.sleep(0.01)
                 return
         if self.stop_event is not None:
             await self.stop_event.wait()
