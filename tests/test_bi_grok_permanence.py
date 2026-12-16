@@ -67,7 +67,7 @@ def observations_for(mint, *, rug=False, gain=False):
 
     rows = [row(DECISION_AT, 1.0)]
     for hour in range(1, 25):
-        price = 0.05 if rug and hour >= 5 else 1.05 if gain else 1.0
+        price = 0.05 if rug and hour >= 5 else 2.0 if gain else 1.0
         rows.append(row(DECISION_AT + timedelta(hours=hour), price))
     return rows
 
