@@ -12,7 +12,9 @@ Defaults Phase 3: 20 solicitudes/día, presupuesto $0.50/día, lote 5, máximo 1
 
 `agents/bi_postmortem.py` calcula ventanas móviles de 24h y 7d a partir del historial append-only de trades PAPER cerrados. Reporta PnL nominal/pesimista, win rate, profit factor, retorno %, R múltiple con el stop de entrada como unidad de riesgo, bootstrap CI y segmentación por estrategia y decisión Grok.
 
-Las recomendaciones requieren al menos 30 trades y 30 mints independientes, y son exclusivamente para revisión manual. Ninguna política adaptativa se actualiza automáticamente.
+Los intervalos bootstrap usan una sola observación de R por mint: si hubo varias operaciones sobre el mismo mint en la ventana, se agregan sus PnL pesimistas y unidades de riesgo antes de calcular R. Las recomendaciones requieren al menos 30 trades, 30 mints independientes y 30 muestras de R por mint.
+
+Las propuestas de revisar una pausa temporal de estrategia exigen que el límite superior del bootstrap CI 95% de R sea negativo tanto en la ventana diaria como en la semanal. Son propuestas de revisión manual; no se generan cambios de parámetros ni se modifica la política adaptativa.
 
 ## 13. Permanencia de Grok
 
