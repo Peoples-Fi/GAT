@@ -219,12 +219,17 @@ def prefilter_candidates_for_grok(candidates, *, now=None):
         prefilter_candidate_for_grok(candidate, now=now)
         for candidate in candidates
     ]
-    eligible_mints = {
-        item["mint"] for item in decisions if item["eligible"]
-    }
+    # Keep the decision paired with the exact candidate record. A mint may
+    # occur more than once in an input batch; an eligible duplicate must not
+    # accidentally admit a separate record that RISK blocked.
     survivors = [
-        candidate for candidate in candidates
-        if isinstance(candidate, dict) and candidate.get("mint") in eligible_mints
+        candidate
+        for candidate, decision in zip(candidates, decisions)
+        if (
+            isinstance(candidate, dict)
+            and decision.get("eligible") is True
+            and candidate.get("mint") == decision.get("mint")
+        )
     ]
     return survivors, {
         "input_candidates": len(candidates),
