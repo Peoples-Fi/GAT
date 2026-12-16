@@ -10,7 +10,11 @@ El split es cronológico: los mints anteriores entrenan y los posteriores quedan
 
 `agents/bi_listener_incubator.py` registra solo transacciones con un programa incluido en `BI_LAUNCHPAD_PROGRAMS` y crea checkpoints de 5, 15, 30 y 60 minutos. La recolección de mercado usa lotes acotados y escribe snapshots read-only. No ejecuta ciclos GAT, no llama a Grok por evento y no produce órdenes.
 
-El worker requiere simultáneamente `GAT_LISTENER_ENABLED=true` y `GAT_BI_LISTENER_INCUBATOR_ENABLED=true`. La incubadora permanece desactivada por defecto. Los programas configurados inicialmente son Pump.fun (`6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`), Raydium LaunchLab (`LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj`) y Meteora DBC (`dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`). Se pueden añadir programas ya verificados mediante `GAT_BI_LAUNCHPAD_PROGRAM_IDS`, separados por coma; un ID personalizado no se considera verificado por el hecho de configurarlo.
+El worker requiere simultáneamente `GAT_LISTENER_ENABLED=true` y `GAT_BI_LISTENER_INCUBATOR_ENABLED=true`. La incubadora permanece desactivada por defecto. Para que el Listener funcione únicamente como recolector de lanzamientos, configurar también `GAT_LISTENER_FEEDS_PIPELINE=false`: los eventos se registran en la incubadora y no se encolan para SCOUT ni disparan ciclos anticipados del pipeline. El valor predeterminado de esta bandera es `true`, por lo que el comportamiento histórico de ciclos disparados por eventos se conserva hasta que el operador lo cambie explícitamente. Con la bandera en `false`, el servicio sigue ejecutando los ciclos periódicos programados, pero no espera eventos del Listener y no aplica contrapresión de la cola a `on_mint`.
+
+Para operar la incubadora en modo observacional, mantener Grok y PAPER desactivados y confirmar en systemd que no existan variables de entorno que sobrescriban `.env`. LIVE permanece deshabilitado y no implementado.
+
+Los programas configurados inicialmente son Pump.fun (`6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`), Raydium LaunchLab (`LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj`) y Meteora DBC (`dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`). Se pueden añadir programas ya verificados mediante `GAT_BI_LAUNCHPAD_PROGRAM_IDS`, separados por coma; un ID personalizado no se considera verificado por el hecho de configurarlo.
 
 Fuentes oficiales consultadas para los IDs:
 

@@ -346,6 +346,7 @@ def test_pipeline_passes_listener_mints_to_scout(monkeypatch):
 def test_run_service_delivers_listener_events_and_stops(monkeypatch):
     import asyncio
     monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", True)
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_FEEDS_PIPELINE", True)
 
     received_batches = []
     listener_stopped = []
@@ -398,6 +399,68 @@ def test_run_service_delivers_listener_events_and_stops(monkeypatch):
 
     assert result == 1
     assert received_batches == [[event]]
+    assert listener_stopped == [True]
+
+
+def test_run_service_observation_only_listener_registers_without_pipeline_cycles(
+    monkeypatch,
+):
+    import asyncio
+
+    event = {
+        "mint": "IncubatorOnlyMint123",
+        "signature": "IncubatorOnlySignature123",
+        "program_id": "LaunchpadProgram",
+    }
+    registered = []
+    received_batches = []
+    listener_stopped = []
+
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_ENABLED", True)
+    monkeypatch.setattr(main.settings, "GAT_LISTENER_FEEDS_PIPELINE", False)
+    monkeypatch.setattr(main.settings, "BI_LISTENER_INCUBATOR_ENABLED", True)
+    monkeypatch.setattr(
+        main.settings, "BI_LISTENER_INCUBATOR_INTERVAL_SECONDS", 60.0
+    )
+    monkeypatch.setattr(main.settings, "BI_MARKET_DATA_ENABLED", False)
+    monkeypatch.setattr(main.settings, "GAT_WALLET_INTELLIGENCE_ENABLED", False)
+    monkeypatch.setattr(
+        main.listener,
+        "resolve_websocket_endpoint",
+        lambda **kwargs: "wss://example.invalid",
+    )
+    monkeypatch.setattr(
+        main.settings, "SOLANA_RPC_URL", "https://rpc.example.invalid"
+    )
+    monkeypatch.setattr(main.settings, "SOLANA_WS_URL", "wss://example.invalid")
+    monkeypatch.setattr(
+        main.bi_listener_incubator,
+        "register_launch",
+        lambda record: registered.append(record) or {"status": "REGISTERED"},
+    )
+
+    async def fake_listener(on_mint, **kwargs):
+        try:
+            await on_mint(event)
+            await asyncio.Event().wait()
+        finally:
+            listener_stopped.append(True)
+
+    def fake_pipeline(listener_tokens=None):
+        received_batches.append(listener_tokens or [])
+
+    monkeypatch.setattr(main.listener, "run_listener", fake_listener)
+    monkeypatch.setattr(main, "main", fake_pipeline)
+
+    result = asyncio.run(
+        main.run_service(cycle_interval_seconds=0.001, max_cycles=2)
+    )
+
+    assert result == 2
+    assert registered == [event]
+    # The service runs its two scheduled cycles, but the Listener event
+    # neither enters the queue nor triggers an additional pipeline cycle.
+    assert received_batches == [[], []]
     assert listener_stopped == [True]
 
 

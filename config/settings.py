@@ -143,6 +143,13 @@ GAT_LISTENER_ENABLED = (
     in {"1", "true", "yes", "on"}
 )
 
+# Preserve event-triggered pipeline cycles by default. Set false when the
+# Listener is used only as a read-only launch incubator.
+GAT_LISTENER_FEEDS_PIPELINE = _bool_env(
+    "GAT_LISTENER_FEEDS_PIPELINE",
+    True,
+)
+
 GAT_CYCLE_INTERVAL_SECONDS = _positive_float_env(
     "GAT_CYCLE_INTERVAL_SECONDS",
     300.0,
