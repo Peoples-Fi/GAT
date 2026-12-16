@@ -72,6 +72,24 @@ def observations_for(mint, *, rug=False, gain=False):
     return rows
 
 
+def usage_ledger(
+    *, requests=3, cost_ticks=30_000_000,
+    reserved_ticks=0, unpriced_requests=0,
+):
+    return {
+        "schema_version": 1,
+        "days": {
+            "2026-12-01": {
+                "requests": requests,
+                "total_cost_in_usd_ticks": cost_ticks,
+                "reserved_cost_in_usd_ticks": reserved_ticks,
+                "unpriced_requests": unpriced_requests,
+                "budget_overrun": False,
+            }
+        },
+    }
+
+
 def test_monthly_permanence_calculates_avoided_losses_foregone_gains_and_cost():
     shadow = [cycle_record()]
     shadow.extend(
@@ -95,6 +113,7 @@ def test_monthly_permanence_calculates_avoided_losses_foregone_gains_and_cost():
         market,
         now=DECISION_AT + timedelta(hours=30),
         month="2026-12",
+        usage_report=usage_ledger(),
     )
     summary = report["summary"]
 
@@ -136,6 +155,7 @@ def test_monthly_permanence_requires_minimum_independent_mints():
         shadow, [],
         now=DECISION_AT + timedelta(hours=1),
         month="2026-12",
+        usage_report=usage_ledger(requests=1, cost_ticks=10_000_000),
     )
     assert report["summary"]["independent_mints_reviewed"] == 5
     assert report["summary"]["recommendation"] == "COLLECT_MORE_INDEPENDENT_MINTS"
@@ -145,12 +165,43 @@ def test_prefilter_block_is_never_counted_as_a_grok_veto():
     blocked = comparison(100, veto=True)
     blocked["grok_prefilter_status"] = "BLOCKED"
     shadow = [cycle_record(
-        cost_ticks=10_000_000, candidate_count=0, requests=0
+        cost_ticks=0, candidate_count=0, requests=0
     ), blocked]
     report = bi_grok_permanence.build_report(
         shadow, [],
         now=DECISION_AT + timedelta(hours=1),
         month="2026-12",
+        usage_report=usage_ledger(requests=0, cost_ticks=0),
     )
     assert report["summary"]["veto_events"] == 0
     assert report["summary"]["independent_mints_reviewed"] == 0
+
+
+def test_usage_ledger_cost_without_shadow_cycle_blocks_cost_allocation():
+    report = bi_grok_permanence.build_report(
+        [],
+        [],
+        now=DECISION_AT + timedelta(hours=1),
+        month="2026-12",
+        usage_report=usage_ledger(requests=1, cost_ticks=10_000_000),
+    )
+    assert report["summary"]["api_cost_usd"] == 0.001
+    assert report["summary"]["cost_complete"] is True
+    assert report["summary"]["shadow_costs_reconciled_to_usage_ledger"] is False
+    assert report["summary"]["cost_allocations_complete"] is False
+    assert report["summary"]["recommendation"] == "HOLD_COST_ALLOCATION_INCOMPLETE"
+
+
+def test_usage_ledger_open_reservation_blocks_permanence_conclusion():
+    report = bi_grok_permanence.build_report(
+        [],
+        [],
+        now=DECISION_AT + timedelta(hours=1),
+        month="2026-12",
+        usage_report=usage_ledger(
+            requests=1, cost_ticks=0, reserved_ticks=5_000_000_000
+        ),
+    )
+    assert report["summary"]["cost_complete"] is False
+    assert report["summary"]["api_cost_usd"] is None
+    assert report["summary"]["recommendation"] == "HOLD_COST_DATA_INCOMPLETE"
