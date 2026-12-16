@@ -36,6 +36,9 @@ class FakeListener:
         self.kwargs = kwargs
         if self.callback_record is not None:
             await kwargs["on_mint"](self.callback_record)
+            if self.stop_event is not None:
+                self.stop_event.set()
+                return
         if self.stop_event is not None:
             await self.stop_event.wait()
 
@@ -82,15 +85,15 @@ async def test_listener_callback_registers_launch_without_pipeline():
     record = {"event_type": "MINT_INITIALIZATION", "mint": "MINT"}
     listener = FakeListener(stop_event, record)
     incubator = FakeIncubator()
-    task = asyncio.create_task(
+    await asyncio.wait_for(
         service.run_service(
             settings_module=valid_settings(),
             listener_module=listener,
             incubator_module=incubator,
             stop_event=stop_event,
-        )
+        ),
+        timeout=1,
     )
-    await asyncio.wait_for(task, timeout=1)
 
     assert listener.resolved is True
     assert listener.kwargs["queue_size"] == 20
