@@ -104,8 +104,8 @@ def test_monthly_permanence_calculates_avoided_losses_foregone_gains_and_cost():
     for index in range(20):
         market.extend(observations_for(
             f"MINT_{index}",
-            rug=index < 10,
-            gain=index >= 10,
+            rug=index < 18,
+            gain=index >= 18,
         ))
 
     observation_index = bi_grok_permanence._observations_by_mint(
