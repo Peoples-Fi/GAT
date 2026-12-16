@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **T0 — Listener desacoplado:** `GAT_LISTENER_FEEDS_PIPELINE` conserva el comportamiento actual por defecto; al configurarse en `false`, los eventos solo alimentan la incubadora y los ciclos del pipeline permanecen periódicos.
+
 ## 1.2.0 — 2026-12-16
 
 ### Cambios incluidos

@@ -325,9 +325,10 @@ async def run_service(
 ):
     """Run the pipeline while the Solana Listener remains connected.
 
-    New mint events trigger an early pipeline cycle after a short batching
-    window. A periodic cycle also runs when no new mint events arrive.
-    The bounded event queue applies backpressure instead of dropping events.
+    When configured, new mint events trigger an early pipeline cycle after
+    a short batching window. Otherwise Listener events are observation-only
+    and the pipeline runs on its periodic schedule. The bounded event queue
+    applies backpressure only when events are forwarded to the pipeline.
     """
     import asyncio
     import math
@@ -365,6 +366,7 @@ async def run_service(
 
     worker_count = settings.GAT_LISTENER_WORKER_COUNT
     listener_enabled = settings.GAT_LISTENER_ENABLED
+    listener_feeds_pipeline = settings.GAT_LISTENER_FEEDS_PIPELINE
 
     for name, value in (
         ("cycle_interval_seconds", cycle_interval_seconds),
@@ -444,6 +446,11 @@ async def run_service(
                     "[BI][INCUBATOR] Registration failed; "
                     f"error_type={type(exc).__name__}"
                 )
+
+        # In observation-only mode, the incubator owns the event. Do not
+        # enqueue it, wake the pipeline, or apply queue backpressure.
+        if not listener_feeds_pipeline:
+            return
 
         # Si la cola está llena, esperamos. No descartamos el evento.
         await event_queue.put(record)
@@ -657,6 +664,11 @@ async def run_service(
     print(
         f"Listener: {'ACTIVE' if listener_enabled else 'DISABLED'}"
     )
+    if listener_enabled:
+        print(
+            "Listener pipeline: "
+            f"{'CONNECTED' if listener_feeds_pipeline else 'OBSERVATION_ONLY'}"
+        )
     print(
         f"Periodic cycle: {cycle_interval_seconds:g} seconds"
     )
@@ -696,49 +708,56 @@ async def run_service(
                     last_cycle_at + cycle_interval_seconds
                 )
 
-                while not batch and listener_enabled:
-                    ensure_listener_running()
-
+                if listener_enabled and not listener_feeds_pipeline:
+                    # Observation-only Listener: never wait for its events.
+                    # Execute this service cycle only at the periodic deadline.
                     remaining = next_periodic_cycle - loop.time()
-
-                    if remaining <= 0:
-                        break
-
-                    try:
-                        event = await asyncio.wait_for(
-                            event_queue.get(),
-                            timeout=min(remaining, 1.0),
-                        )
-                    except asyncio.TimeoutError:
-                        continue
-
-                    batch = [event]
-
-                    # Agrupar eventos cercanos para reducir ciclos repetidos.
-                    deadline = loop.time() + batch_window_seconds
-
-                    while len(batch) < max_batch_size:
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+                else:
+                    while not batch and listener_enabled:
                         ensure_listener_running()
 
-                        remaining_batch = deadline - loop.time()
+                        remaining = next_periodic_cycle - loop.time()
 
-                        if remaining_batch <= 0:
+                        if remaining <= 0:
                             break
 
                         try:
                             event = await asyncio.wait_for(
                                 event_queue.get(),
-                                timeout=remaining_batch,
+                                timeout=min(remaining, 1.0),
                             )
                         except asyncio.TimeoutError:
-                            break
+                            continue
 
-                        batch.append(event)
+                        batch = [event]
 
-                if not listener_enabled:
-                    remaining = next_periodic_cycle - loop.time()
-                    if remaining > 0:
-                        await asyncio.sleep(remaining)
+                        # Agrupar eventos cercanos para reducir ciclos repetidos.
+                        deadline = loop.time() + batch_window_seconds
+
+                        while len(batch) < max_batch_size:
+                            ensure_listener_running()
+
+                            remaining_batch = deadline - loop.time()
+
+                            if remaining_batch <= 0:
+                                break
+
+                            try:
+                                event = await asyncio.wait_for(
+                                    event_queue.get(),
+                                    timeout=remaining_batch,
+                                )
+                            except asyncio.TimeoutError:
+                                break
+
+                            batch.append(event)
+
+                    if not listener_enabled:
+                        remaining = next_periodic_cycle - loop.time()
+                        if remaining > 0:
+                            await asyncio.sleep(remaining)
 
             ensure_listener_running()
 
