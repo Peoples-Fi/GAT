@@ -1131,7 +1131,8 @@ class GrokCycleDirector:
                 if not self._reserve_request(day, base["cycle_id"], timestamp):
                     base.update(
                         status="DAILY_BUDGET_EXHAUSTED",
-                        error_type="DAILY_REQUEST_LIMIT",
+                        error_type="DAILY_REQUEST_OR_USD_BUDGET",
+                        cost_reporting_status="AVAILABLE_TO_CURRENT_RESERVATION",
                     )
                     return self._save_result(base)
 
@@ -1163,14 +1164,16 @@ class GrokCycleDirector:
                         "parallel_tool_calls": False,
                     }
 
+                request_cost_recorded = False
                 response = client.create_response(
                     input=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                     instructions=DIRECTOR_INSTRUCTIONS,
+                    max_output_tokens=settings.GAT_GROK_DIRECTOR_MAX_OUTPUT_TOKENS,
                     tools=tools,
                     response_format=RESPONSE_FORMAT,
                     store=False,
                     stream=True,
-                    reasoning_effort="high",
+                    reasoning_effort=settings.GAT_GROK_DIRECTOR_REASONING_EFFORT,
                     **request_options,
                 )
                 if not isinstance(response, dict):
@@ -1185,7 +1188,56 @@ class GrokCycleDirector:
                     value = usage.get(key)
                     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                         raise GrokDirectorError("Uso de tokens inválido.")
-                    usage_total[key] += value
+
+                response_id = _text(response.get("id"), 120)
+                if not response_id:
+                    raise GrokDirectorError("xAI no devolvió response id.")
+                cost_ticks = usage.get("cost_in_usd_ticks")
+                if (
+                    isinstance(cost_ticks, bool)
+                    or not isinstance(cost_ticks, int)
+                    or cost_ticks < 0
+                ):
+                    self._record_outcome(
+                        day,
+                        "COST_UNAVAILABLE",
+                        usage={
+                            "input_tokens": usage["input_tokens"],
+                            "output_tokens": usage["output_tokens"],
+                        },
+                        response_id=response_id,
+                        cost_ticks=None,
+                    )
+                    request_cost_recorded = True
+                    base.update({
+                        "status": "COST_UNAVAILABLE",
+                        "error_type": "XAI_COST_IN_USD_TICKS_MISSING",
+                        "cost_reporting_status": "UNAVAILABLE_RESERVE_RETAINED",
+                        "requests_made": base["requests_made"] + 1,
+                        "usage": usage_total,
+                    })
+                    return self._save_result(base)
+
+                self._record_outcome(
+                    day,
+                    "RESPONSE_RECEIVED",
+                    usage={
+                        "input_tokens": usage["input_tokens"],
+                        "output_tokens": usage["output_tokens"],
+                    },
+                    response_id=response_id,
+                    cost_ticks=cost_ticks,
+                )
+                request_cost_recorded = True
+                response_ids.append(response_id)
+                base["requests_made"] += 1
+                for key in ("input_tokens", "output_tokens"):
+                    usage_total[key] += usage[key]
+                usage_total["cost_in_usd_ticks"] += cost_ticks
+                base["usage_cost_usd"] = (
+                    usage_total["cost_in_usd_ticks"] / USD_TICKS_PER_DOLLAR
+                )
+                base["cost_reporting_status"] = "PROVIDER_REPORTED"
 
                 expected_mints = [item["mint"] for item in batch]
                 validated = self._validate_batch_response(
@@ -1195,21 +1247,6 @@ class GrokCycleDirector:
                 )
                 portfolio_directives.append(validated["portfolio_directive"])
                 decisions.extend(validated["candidates"])
-                response_id = _text(response.get("id"), 120)
-                if not response_id:
-                    raise GrokDirectorError("xAI no devolvió response id.")
-                response_ids.append(response_id)
-
-                self._record_outcome(
-                    day,
-                    "COMPLETED",
-                    usage={
-                        "input_tokens": usage["input_tokens"],
-                        "output_tokens": usage["output_tokens"],
-                    },
-                    response_id=response_id,
-                )
-                base["requests_made"] += 1
 
         except Exception as exc:
             error_type = type(exc).__name__
@@ -1228,10 +1265,11 @@ class GrokCycleDirector:
                     1 if base["requests_made"] < len(batches) else 0
                 ),
             )
-            try:
-                self._record_outcome(day, status, usage=None)
-            except Exception:
-                pass
+            if not locals().get("request_cost_recorded", False):
+                try:
+                    self._record_outcome(day, status, usage=None, cost_ticks=None)
+                except Exception:
+                    pass
             return self._save_result(base)
 
         posture_priority = {
@@ -1283,6 +1321,10 @@ class GrokCycleDirector:
             "requests_made": len(response_ids),
             "response_ids": response_ids,
             "usage": usage_total,
+            "usage_cost_usd": (
+                usage_total["cost_in_usd_ticks"] / USD_TICKS_PER_DOLLAR
+            ),
+            "cost_reporting_status": "PROVIDER_REPORTED",
             "portfolio_directive": portfolio_directive,
             "candidates": decisions,
         })
