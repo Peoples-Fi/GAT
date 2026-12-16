@@ -52,6 +52,12 @@ def build_comparisons(
         grok_status == "COMPLETED"
         and result.get("cycle_id") == cycle_id
     )
+    prefilter = result.get("prefilter") if isinstance(result.get("prefilter"), dict) else {}
+    prefilter_by_mint = {
+        item.get("mint"): item
+        for item in prefilter.get("decisions", [])
+        if isinstance(item, dict) and isinstance(item.get("mint"), str)
+    }
     cycle_cost = _finite_number(result.get("usage_cost_usd"))
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     timestamp = observed_at or datetime.now(timezone.utc).isoformat()
@@ -62,7 +68,11 @@ def build_comparisons(
         live = actual.get(mint, {})
         base_decision = base.get("decision", "NOT_PRESENT")
         actual_decision = live.get("decision", "NOT_PRESENT")
-        if not valid_grok:
+        prefilter_item = prefilter_by_mint.get(mint, {})
+        prefilter_status = prefilter_item.get("status")
+        if prefilter_status == "BLOCKED":
+            comparison = "RISK_PREFILTER_BLOCKED"
+        elif not valid_grok:
             comparison = "GROK_UNAVAILABLE"
         elif (
             base_decision == "TRADE_CANDIDATE"
@@ -91,7 +101,19 @@ def build_comparisons(
             "filter_status": live.get("filter_status", base.get("filter_status")),
             "grok_status": grok_status,
             "grok_cycle_id_valid": valid_grok,
-            "grok_decision": live.get("grok_decision"),
+            "grok_assessed_at": result.get("assessed_at"),
+            "grok_prefilter_status": prefilter_status or (
+                "NOT_RECORDED" if valid_grok else "GROK_UNAVAILABLE"
+            ),
+            "grok_prefilter_reason_codes": (
+                prefilter_item.get("reason_codes", [])
+                if isinstance(prefilter_item.get("reason_codes"), list)
+                else []
+            ),
+            "grok_decision": (
+                live.get("grok_decision")
+                if prefilter_status != "BLOCKED" else None
+            ),
             "grok_score": _finite_number(live.get("grok_score")),
             "grok_requests_made": _finite_number(result.get("requests_made")),
             "grok_usage": usage,
@@ -136,9 +158,18 @@ def build_cycle_record(cycle_id, grok_result=None, *, observed_at=None):
         "grok_status": status,
         "grok_cycle_id_valid": valid,
         "requests_made": requests,
+        "candidate_count": result.get("candidate_count", 0),
         "usage": usage,
+        "cost_in_usd_ticks": (
+            result.get("usage", {}).get("cost_in_usd_ticks")
+            if isinstance(result.get("usage"), dict) else None
+        ),
         "cycle_cost_usd": round(cost, 8) if cost is not None else None,
-        "cost_reporting_status": "AVAILABLE" if cost is not None else "UNAVAILABLE",
+        "cost_reporting_status": result.get(
+            "cost_reporting_status",
+            "AVAILABLE" if cost is not None else "UNAVAILABLE",
+        ),
+        "prefilter": result.get("prefilter"),
         "comparison_scope": (
             "OPPORTUNITY_RANKER_ONLY; FILTER hard vetoes and market-data "
             "requirements remain active; no downstream execution is simulated"
@@ -256,6 +287,9 @@ def record_cycle(
         "actual_trade_candidate_count": sum(
             item.get("decision") == "TRADE_CANDIDATE"
             for item in actual_records if isinstance(item, dict)
+        ),
+        "risk_prefilter_blocked_count": sum(
+            item.get("comparison") == "RISK_PREFILTER_BLOCKED" for item in rows
         ),
         "candidate_comparison_count": len(rows),
         "comparison_counts": comparison_counts,
