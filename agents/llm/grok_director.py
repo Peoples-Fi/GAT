@@ -506,6 +506,7 @@ def build_cycle_candidates(events, analyst_results, history_path=None):
             "discovery_sources": [],
             "scout_evaluations": [],
             "market_data": {},
+            "trading_allowed": False,
             "grok_discovery": None,
             "analyst_evidence": None,
         })
@@ -1361,6 +1362,28 @@ class GrokCycleDirector:
                 analyst_results,
                 self.history_path,
             )
+            from agents import risk
+
+            eligible, prefilter_summary = risk.prefilter_candidates_for_grok(
+                candidates,
+                now=now,
+            )
+            eligible.sort(key=lambda item: (
+                -(
+                    _finite_number(
+                        (item.get("analyst_evidence") or {}).get("opportunity_score")
+                    ) or 0.0
+                ),
+                item["mint"],
+            ))
+            candidate_limit = settings.GAT_GROK_DIRECTOR_MAX_CANDIDATES_PER_CYCLE
+            selected = eligible[:candidate_limit]
+            prefilter_summary["candidate_limit"] = candidate_limit
+            prefilter_summary["eligible_before_limit"] = len(eligible)
+            prefilter_summary["selected_for_grok"] = len(selected)
+            prefilter_summary["truncated_mints"] = [
+                item["mint"] for item in eligible[candidate_limit:]
+            ]
         except Exception as exc:
             result = {
                 "schema_version": 1,
@@ -1378,9 +1401,10 @@ class GrokCycleDirector:
 
         return self.analyze(
             cycle_id,
-            candidates,
+            selected,
             now=now,
             portfolio_context=build_portfolio_context(),
+            prefilter_summary=prefilter_summary,
         )
 
 
