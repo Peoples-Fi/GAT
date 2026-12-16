@@ -6,12 +6,25 @@ collects scheduled market checkpoints only.
 """
 import asyncio
 import logging
+import math
+import os
 
 
 LOGGER = logging.getLogger("gat.bi_listener_incubator_service")
 
 
 def _validate_configuration(settings):
+    enabled_values = {"1", "true", "yes", "on"}
+    for variable in (
+        "LIVE_TRADING_ENABLED",
+        "GAT_LIVE_TRADING_ENABLED",
+        "PAPER_TRADING_ENABLED",
+        "GAT_PAPER_TRADING_ENABLED",
+    ):
+        if os.getenv(variable, "false").strip().lower() in enabled_values:
+            raise RuntimeError(
+                f"{variable} debe permanecer deshabilitado en el incubador."
+            )
     if settings.GAT_LISTENER_ENABLED is not True:
         raise RuntimeError("GAT_LISTENER_ENABLED debe estar habilitado.")
     if settings.BI_LISTENER_INCUBATOR_ENABLED is not True:
@@ -25,7 +38,7 @@ def _validate_configuration(settings):
     if not isinstance(settings.SOLANA_RPC_URL, str) or not settings.SOLANA_RPC_URL.strip():
         raise RuntimeError("SOLANA_RPC_URL no está configurada.")
     interval = settings.BI_LISTENER_INCUBATOR_INTERVAL_SECONDS
-    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval <= 0:
+    if (isinstance(interval, bool) or not isinstance(interval, (int, float))\n            or not math.isfinite(interval) or interval <= 0):
         raise RuntimeError("El intervalo de incubación debe ser positivo.")
     return interval
 
