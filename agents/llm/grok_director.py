@@ -800,6 +800,29 @@ class GrokCycleDirector:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    def _read_daily_cost_state(self, day):
+        lock_path = self.usage_path.with_name(self.usage_path.name + ".lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            record = self._read_usage()["days"].get(day, {})
+            if not isinstance(record, dict):
+                raise GrokDirectorError("El registro diario de Grok es inválido.")
+            return {
+                "budget_overrun": record.get("budget_overrun") is True,
+                "total_cost_in_usd_ticks": record.get(
+                    "total_cost_in_usd_ticks", 0
+                ),
+                "reserved_cost_in_usd_ticks": record.get(
+                    "reserved_cost_in_usd_ticks", 0
+                ),
+                "unpriced_requests": record.get("unpriced_requests", 0),
+            }
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
     def _get_client(self):
         if self.client is not None:
             return self.client
