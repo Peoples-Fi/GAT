@@ -224,7 +224,8 @@ def _trade_metrics(rows, *, window_hours, now, bootstrap_iterations):
             )
             recommendation = "NO_POLICY_CHANGE"
             if (
-                group_sample_ok
+                group_type == "strategy"
+                and group_sample_ok
                 and group_ci is not None
                 and group_ci["upper"] < 0
             ):
@@ -377,7 +378,10 @@ def build_report(trades, *, now=None, bootstrap_iterations=None):
             "closed_trade_source": "PAPER_STATE.trade_history",
             "risk_multiple_denominator": "estimated_stop_loss_usd_at_entry",
             "net_pnl_basis": "pessimistic_realized_pnl_usd_after_fees_and_slippage",
-            "independent_sample_unit": "unique_mint_and_trade_id",
+            "independent_sample_unit": (
+                "one aggregate risk-multiple observation per unique mint; "
+                "trade_id is used only to deduplicate source records"
+            ),
             "minimum_independent_mints": settings.BI_GROK_MIN_INDEPENDENT_MINTS,
             "bootstrap_iterations": iterations,
             "recommendations_are_manual_review_only": True,
