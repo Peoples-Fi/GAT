@@ -468,6 +468,36 @@ def test_default_grok_request_uses_low_reasoning_and_no_search(tmp_path, monkeyp
     )
 
 
+def test_daily_usage_ledger_retains_complete_calendar_month(tmp_path):
+    director = grok_director.GrokCycleDirector(
+        client=FakeClient(),
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+        max_requests_per_day=20,
+    )
+    start = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    for day_index in range(31):
+        current = start + __import__("datetime").timedelta(days=day_index)
+        day = current.date().isoformat()
+        assert director._reserve_request(
+            day, f"cycle-{day_index}", current.isoformat()
+        ) is True
+        director._record_outcome(
+            day,
+            "COMPLETED",
+            usage={"input_tokens": 0, "output_tokens": 0},
+            response_id=f"response-{day_index}",
+            cost_ticks=0,
+        )
+
+    usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
+    assert len(usage["days"]) == 31
+    assert "2026-12-01" in usage["days"]
+    assert "2026-12-31" in usage["days"]
+
+
 def test_director_rejects_grok_approval_with_critical_security_assessment():
     payload = make_response([MINT_A])
     payload["candidates"][0]["security_assessment"] = "CRITICAL"
