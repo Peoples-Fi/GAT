@@ -18,6 +18,8 @@ from agents import bi_wallet_intelligence
 from agents import bi_model_trainer
 from agents import bi_discovery_reweighting
 from agents import bi_listener_incubator
+from agents import bi_postmortem
+from agents import bi_grok_permanence
 from agents import wallet_intelligence
 from agents import opportunity_ranker
 from agents.llm.director import GrokDirector
@@ -64,6 +66,30 @@ def _refresh_phase1_measurements():
             "error_type": type(exc).__name__,
         }
         print(f"[BI][DISCOVERY_REVIEW] Refresh failed: {type(exc).__name__}")
+
+    return results
+
+
+def _refresh_phase3_measurements():
+    """Refresh closed-trade and Grok-value BI without touching operational policy."""
+    results = {}
+    try:
+        results["paper_postmortem"] = bi_postmortem.main()
+    except Exception as exc:
+        results["paper_postmortem"] = {
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+        }
+        print(f"[BI][POSTMORTEM] Refresh failed: {type(exc).__name__}")
+
+    try:
+        results["grok_permanence"] = bi_grok_permanence.main()
+    except Exception as exc:
+        results["grok_permanence"] = {
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+        }
+        print(f"[BI][GROK_PERMANENCE] Refresh failed: {type(exc).__name__}")
 
     return results
 
@@ -188,6 +214,9 @@ def main(listener_tokens=None):
                     "requests_made": candidate_result.get("requests_made", 0),
                     "portfolio_directive": candidate_result["portfolio_directive"],
                     "usage": candidate_result.get("usage", {}),
+                    "usage_cost_usd": candidate_result.get("usage_cost_usd"),
+                    "cost_reporting_status": candidate_result.get("cost_reporting_status"),
+                    "prefilter": candidate_result.get("prefilter"),
                 }
             else:
                 grok_error = (
@@ -244,6 +273,7 @@ def main(listener_tokens=None):
                 isinstance(paper_result, dict)
                 and paper_result.get("status") == "ACTIVE"
                 and grok_result.get("status") == "COMPLETED"
+                and paper_result.get("entries_opened")
             )
             cycle["pipeline_status"] = "COMPLETED"
 
@@ -269,11 +299,13 @@ def main(listener_tokens=None):
         except Exception as logger_error:
             print(f"LOGGER ALSO FAILED: {type(logger_error).__name__}")
         cycle["phase1_measurements"] = _refresh_phase1_measurements()
+        cycle["phase3_measurements"] = _refresh_phase3_measurements()
         raise
 
     print("\n[LOGGER] Persisting cycle...")
     logger.main(cycle)
     cycle["phase1_measurements"] = _refresh_phase1_measurements()
+    cycle["phase3_measurements"] = _refresh_phase3_measurements()
     print("\n" + "=" * 60)
     print(f"GAT | PIPELINE {cycle['pipeline_status']}")
     if cycle["pipeline_status"] == "DEGRADED":
