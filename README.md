@@ -30,6 +30,8 @@ Pipeline principal:
 
 Grok dirige las decisiones analíticas y la asignación dentro del sobre permitido; FILTER y RISK siguen siendo barreras deterministas independientes. Las propuestas de políticas adaptativas permanecen PENDING hasta disponer de artefactos independientes de BACKTEST, SHADOW y comparación PAPER, y no pueden activarse por una respuesta del modelo.
 
+La implementación pública unificada del Director está en `agents/llm/director.py`. El Director operativo por ciclo reside internamente en `agents/llm/director_cycle.py`; `agents/llm/grok_director.py` se conserva como alias de compatibilidad.
+
 ## Prompt pack GrokBots
 
 GAT incluye un paquete local de prompts en [agents/llm/prompts](agents/llm/prompts/README.md), adaptado al contexto Solana a partir de los materiales públicos de [GrokBots.trade](https://grokbots.trade/) y [AI Trading Desk](https://github.com/blsssdsavip/ai-trading-desk).
@@ -125,3 +127,8 @@ El informe Helius conserva únicamente la última observación por mint, pero BI
 Los límites de riesgo configurados y los techos independientes de RISK prevalecen sobre cualquier prompt, análisis del modelo o puntuación de oportunidad. Las revisiones condicionales conservan su etiqueta de seguridad y, cuando cumplen los criterios explícitos, solo pueden optar a simulación con presupuesto reducido. Datos incompletos, alertas críticas y cotizaciones no válidas permanecen bloqueados.
 
 GAT es software experimental. Los backtests y la simulación no demuestran rentabilidad futura ni protección completa frente a pérdidas.
+
+
+## Criterios de ingeniería y promoción
+
+La compuerta documental previa a cualquier consideración de dinero real está definida en [Fase 4 — Ingeniería y promoción](docs/phase4_engineering_promotion.md). No habilita PAPER ni LIVE ni sustituye un diseño independiente de seguridad de claves.

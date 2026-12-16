@@ -27,6 +27,7 @@ from agents.llm.decision_journal import (
 )
 from agents.llm.xai_client import XAIResponsesClient
 from agents.llm.prompt_library import compose_prompts
+from agents.llm.director_cycle import GrokCycleDirector
 
 
 class GrokDirectorError(RuntimeError):
@@ -76,13 +77,13 @@ Los valores máximos de risk_guard son techos absolutos, no objetivos.
 La política activa es el baseline contra el que debes comparar cualquier
 propuesta.
 
-7. Usa PROPOSE_STRATEGY exclusivamente para modificar parámetros del
+11. Usa PROPOSE_STRATEGY exclusivamente para modificar parámetros del
    catálogo strategy_parameter_catalog recibido en el contexto.
-8. En strategy_changes utiliza rutas exactas del catálogo y valores numéricos.
+12. En strategy_changes utiliza rutas exactas del catálogo y valores numéricos.
    Nunca inventes rutas ni incluyas parámetros de riesgo.
-9. PROPOSE_POLICY es exclusivamente para los cuatro parámetros RISK y los
+13. PROPOSE_POLICY es exclusivamente para los cuatro parámetros RISK y los
    cinco umbrales FILTER autorizados por el contrato.
-10. Una propuesta estratégica es un challenger pendiente. No afirmes que está
+14. Una propuesta estratégica es un challenger pendiente. No afirmes que está
     activa ni que fue validada si no existen resultados verificables.
 """.strip()
 
@@ -669,8 +670,6 @@ class GrokDirector:
         returns token decisions and conservative portfolio controls. This
         method keeps strategic and operational analysis under one authority.
         """
-        from agents.llm.grok_director import GrokCycleDirector
-
         return GrokCycleDirector().run(
             cycle_id=cycle_id,
             scout_evaluations_offset=scout_evaluations_offset,
