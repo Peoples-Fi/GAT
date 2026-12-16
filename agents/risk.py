@@ -43,6 +43,17 @@ def is_valid_solana_mint(value):
     return leading_zeros + decoded_bytes == 32
 
 
+def _finite_number(value):
+    """Return finite numeric evidence without accepting booleans or NaN/inf."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _prefilter_timestamp(value):
     from datetime import datetime, timezone
 
