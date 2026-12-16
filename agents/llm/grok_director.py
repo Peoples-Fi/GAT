@@ -25,6 +25,16 @@ from agents.llm.xai_client import (
 )
 
 
+USD_TICKS_PER_DOLLAR = 10_000_000_000
+
+
+def _usd_to_ticks(value):
+    number = _finite_number(value)
+    if number is None or number <= 0:
+        raise ValueError("USD budget values must be positive and finite.")
+    return int(round(number * USD_TICKS_PER_DOLLAR))
+
+
 MAX_TEXT = 500
 MAX_HISTORY_BYTES = 2_000_000
 
@@ -523,6 +533,11 @@ def build_cycle_candidates(events, analyst_results, history_path=None):
 
         market_data = {
             "price_usd": _finite_number(event.get("price_usd")),
+            "price_observed_at": _text(event.get("price_observed_at"), 40),
+            "price_timestamp_quality": _text(
+                event.get("price_timestamp_quality"), 30
+            ).upper(),
+            "market_observed_at": _text(event.get("market_observed_at"), 40),
             "liquidity_usd": _finite_number(event.get("liquidity_usd")),
             "market_cap_usd": _finite_number(event.get("market_cap_usd")),
             "volume_1h_usd": _finite_number(event.get("volume_1h_usd")),
@@ -584,6 +599,8 @@ class GrokCycleDirector:
         output_path=None,
         batch_size=None,
         max_requests_per_day=None,
+        daily_budget_usd=None,
+        request_reserve_usd=None,
     ):
         self.enabled = (
             settings.GAT_GROK_DIRECTOR_ENABLED
@@ -613,6 +630,18 @@ class GrokCycleDirector:
             settings.GAT_GROK_DIRECTOR_MAX_REQUESTS_PER_UTC_DAY
             if max_requests_per_day is None else max_requests_per_day
         )
+        daily_budget = (
+            settings.GAT_GROK_DIRECTOR_DAILY_BUDGET_USD
+            if daily_budget_usd is None else daily_budget_usd
+        )
+        request_reserve = (
+            settings.GAT_GROK_DIRECTOR_REQUEST_RESERVE_USD
+            if request_reserve_usd is None else request_reserve_usd
+        )
+        self.daily_budget_ticks = _usd_to_ticks(daily_budget)
+        self.request_reserve_ticks = _usd_to_ticks(request_reserve)
+        if self.request_reserve_ticks > self.daily_budget_ticks:
+            raise ValueError("Request reserve cannot exceed daily Grok budget.")
         if (
             isinstance(self.batch_size, bool)
             or not isinstance(self.batch_size, int)
@@ -653,19 +682,30 @@ class GrokCycleDirector:
             if not isinstance(record, dict):
                 raise GrokDirectorError("El registro diario de Grok es inválido.")
             count = record.get("requests", 0)
-            if (
-                isinstance(count, bool)
-                or not isinstance(count, int)
-                or count < 0
+            spent = record.get("total_cost_in_usd_ticks", 0)
+            reserved = record.get("reserved_cost_in_usd_ticks", 0)
+            for value, field in (
+                (count, "requests"),
+                (spent, "total_cost_in_usd_ticks"),
+                (reserved, "reserved_cost_in_usd_ticks"),
             ):
-                raise GrokDirectorError("El contador diario de Grok es inválido.")
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise GrokDirectorError(f"Contador diario Grok inválido: {field}.")
+            if record.get("budget_overrun") is True:
+                return False
             if count >= self.max_requests_per_day:
+                return False
+            if spent + reserved + self.request_reserve_ticks > self.daily_budget_ticks:
                 return False
             record.update({
                 "requests": count + 1,
+                "reserved_cost_in_usd_ticks": reserved + self.request_reserve_ticks,
                 "last_attempt_at": timestamp,
                 "last_cycle_id": cycle_id,
                 "last_status": "REQUEST_RESERVED",
+                "daily_budget_usd": self.daily_budget_ticks / USD_TICKS_PER_DOLLAR,
+                "request_reserve_usd": self.request_reserve_ticks / USD_TICKS_PER_DOLLAR,
+                "budget_overrun": False,
             })
             state["days"][day] = record
             state["days"] = {
@@ -678,7 +718,9 @@ class GrokCycleDirector:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
-    def _record_outcome(self, day, status, usage=None, response_id=None):
+    def _record_outcome(
+        self, day, status, usage=None, response_id=None, *, cost_ticks=None
+    ):
         lock_path = self.usage_path.with_name(self.usage_path.name + ".lock")
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -688,6 +730,35 @@ class GrokCycleDirector:
             record = state["days"].get(day)
             if not isinstance(record, dict):
                 raise GrokDirectorError("No existe reserva diaria de Grok.")
+            record.setdefault("total_cost_in_usd_ticks", 0)
+            record.setdefault("reserved_cost_in_usd_ticks", 0)
+            record.setdefault("unpriced_requests", 0)
+            record.setdefault("budget_overrun", False)
+            if cost_ticks is None:
+                # Keep the per-request reserve. The actual provider charge is
+                # unknown, so the remaining daily budget must fail closed.
+                record["unpriced_requests"] += 1
+                record["last_cost_status"] = "UNAVAILABLE_RESERVE_RETAINED"
+            else:
+                if (
+                    isinstance(cost_ticks, bool)
+                    or not isinstance(cost_ticks, int)
+                    or cost_ticks < 0
+                ):
+                    raise GrokDirectorError("xAI cost_in_usd_ticks inválido.")
+                record["reserved_cost_in_usd_ticks"] = max(
+                    0,
+                    record["reserved_cost_in_usd_ticks"] - self.request_reserve_ticks,
+                )
+                record["total_cost_in_usd_ticks"] += cost_ticks
+                record["last_request_cost_in_usd_ticks"] = cost_ticks
+                record["last_cost_status"] = "PROVIDER_REPORTED"
+                if (
+                    record["total_cost_in_usd_ticks"]
+                    + record["reserved_cost_in_usd_ticks"]
+                    > self.daily_budget_ticks
+                ):
+                    record["budget_overrun"] = True
             record["last_status"] = status
             record["last_usage"] = usage
             record["last_response_id"] = response_id
@@ -698,6 +769,9 @@ class GrokCycleDirector:
             record["total_output_tokens"] = (
                 int(record.get("total_output_tokens", 0))
                 + (usage.get("output_tokens", 0) if isinstance(usage, dict) else 0)
+            )
+            record["total_cost_usd"] = (
+                record["total_cost_in_usd_ticks"] / USD_TICKS_PER_DOLLAR
             )
             state["days"][day] = record
             _atomic_json(self.usage_path, state)
@@ -712,11 +786,8 @@ class GrokCycleDirector:
             enabled=True,
             api_key=settings.XAI_API_KEY,
             timeout_seconds=settings.GAT_GROK_DIRECTOR_TIMEOUT_SECONDS,
-            max_output_tokens=min(
-                8192,
-                max(4096, settings.GAT_LLM_MAX_OUTPUT_TOKENS),
-            ),
-            max_input_chars=100000,
+            max_output_tokens=settings.GAT_GROK_DIRECTOR_MAX_OUTPUT_TOKENS,
+            max_input_chars=settings.GAT_GROK_DIRECTOR_MAX_INPUT_CHARS,
             tools_enabled=settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
             max_tool_calls=2,
             store_responses=False,
