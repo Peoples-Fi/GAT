@@ -1284,6 +1284,16 @@ class GrokCycleDirector:
                     usage_total["cost_in_usd_ticks"] / USD_TICKS_PER_DOLLAR
                 )
                 base["cost_reporting_status"] = "PROVIDER_REPORTED"
+                daily_cost_state = self._read_daily_cost_state(day)
+                if daily_cost_state["budget_overrun"]:
+                    base.update({
+                        "status": "DAILY_BUDGET_OVERRUN",
+                        "error_type": "XAI_ACTUAL_COST_EXCEEDED_DAILY_BUDGET",
+                        "candidates": [],
+                        "portfolio_directive": None,
+                        "usage": usage_total,
+                    })
+                    return self._save_result(base)
 
                 expected_mints = [item["mint"] for item in batch]
                 validated = self._validate_batch_response(
