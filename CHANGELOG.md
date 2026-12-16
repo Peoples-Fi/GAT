@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0 — 2026-12-16
+
+### Cambios incluidos
+- **Fase 0 — bloqueantes:** PAPER puede gestionar salidas aunque Grok/xAI esté caído; defaults de Director coherentes y fail-safe; write-off, slippage sensible a liquidez, timestamps de proveedor y PnL pesimista; vetos críticos de FILTER antes de decisiones WATCH/APPROVE y comprobación de ciclo.
+- **Fase 1 — medición:** baseline A/B en sombra sin Grok; etiquetado de resultados de lanzamientos a 24 horas por fuentes; métricas de FILTER por estado/severidad y exclusión verificable de pool/vault en holders.
+- **Fase 2 — señal:** entrenamiento BI offline de probabilidad de rug y retorno neto con validación temporal y controles de muestra; incubadora Listener con checkpoints 5/15/30/60 minutos; propuestas medidas de revisión de fuentes sin reponderación automática.
+- **Fase 3 — uso de Grok:** prefilter FILTER/RISK; límites diarios de peticiones y presupuesto USD; razonamiento low y búsqueda desactivada por defecto; postmortem offline y evaluación mensual del valor de Grok sin desactivación automática.
+- **Fase 4 — ingeniería y promoción:** Director unificado con alias de compatibilidad; prompt con reglas 1–14; `agents/filter.py` modularizado en componentes por responsabilidad manteniendo la fachada y los monkeypatches existentes; tests de consistencia de umbrales; criterios documentados de promoción usando retorno neto %, múltiplos R, intervalos de confianza, drawdown y pérdidas por rug.
+
+### Verificación
+- CI de la integración de Fase 4: **989 pruebas aprobadas en Python 3.12** y **989 pruebas aprobadas en Python 3.14**.
+- `python -m compileall -q agents config main.py`: correcto en Python 3.12 y 3.14.
+- Los umbrales hard de FILTER/RISK se mantienen; la auditoría confirmó que los cinco umbrales FILTER continúan activos.
+
+### Estado operativo y limitaciones
+- Oracle no fue modificado ni desplegado como parte de estas fases.
+- PAPER permanece deshabilitado por defecto; LIVE permanece deshabilitado y no implementado.
+- La compuerta documental de promoción no está superada por el mero hecho de integrar el código: requiere muestra independiente y validación temporal BACKTEST, SHADOW y PAPER.
+- GAT no ha demostrado rentabilidad. Los cambios no garantizan una ventaja estadística ni resultados futuros.
+
+---
 All notable repository changes are recorded here. This file describes source-code status; it does not certify profitability or authorize trading.
 
 ## 1.1.0 — 2026-12-14

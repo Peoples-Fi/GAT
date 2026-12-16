@@ -1,6 +1,6 @@
 # GAT · Grok Autonomous Trader
 
-Sistema experimental para descubrimiento, investigación, evaluación de riesgo y simulación de tokens Solana. GAT no ha demostrado rentabilidad y no debe considerarse listo para operar con dinero real. Este repositorio documenta el código fuente y las pruebas; una compilación o simulación aprobada no constituye autorización para operar. **Versión del código: 1.1.0.**
+Sistema experimental para descubrimiento, investigación, evaluación de riesgo y simulación de tokens Solana. GAT no ha demostrado rentabilidad y no debe considerarse listo para operar con dinero real. Este repositorio documenta el código fuente y las pruebas; una compilación o simulación aprobada no constituye autorización para operar. **Versión del código: 1.2.0.**
 
 ## Estado y autoridad
 
