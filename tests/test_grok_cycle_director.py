@@ -59,8 +59,9 @@ def make_response(mints, **portfolio_overrides):
 
 
 class FakeClient:
-    def __init__(self, response_factory=None):
+    def __init__(self, response_factory=None, *, cost_ticks=10_000_000):
         self.response_factory = response_factory
+        self.cost_ticks = cost_ticks
         self.calls = []
 
     def create_response(self, **kwargs):
@@ -78,7 +79,11 @@ class FakeClient:
             "status": "completed",
             "text": json.dumps(payload),
             "function_calls": [],
-            "usage": {"input_tokens": 20, "output_tokens": 10},
+            "usage": {
+                "input_tokens": 20,
+                "output_tokens": 10,
+                "cost_in_usd_ticks": self.cost_ticks,
+            },
             "raw": {"citations": [], "output": []},
         }
 
@@ -136,7 +141,7 @@ def test_transport_errors_are_recorded_with_safe_diagnostics(
     assert result["request_diagnostics"] == {
         "timeout_seconds": 900.0,
         "streaming": True,
-        "reasoning_effort": "high",
+        "reasoning_effort": "low",
         "search_enabled": True,
         "batch_size": 4,
         "batch_count": 1,
@@ -282,17 +287,25 @@ def test_director_analyzes_every_candidate_and_uses_conservative_portfolio_merge
     assert client.calls[0]["max_turns"] == 1
     assert client.calls[0]["parallel_tool_calls"] is False
     assert client.calls[0]["stream"] is True
-    assert client.calls[0]["reasoning_effort"] == "high"
+    assert client.calls[0]["reasoning_effort"] == "low"
     assert client.calls[1]["tools"][0]["type"] == "x_search"
     assert client.calls[1]["tools"][1]["type"] == "web_search"
     assert client.calls[1]["max_turns"] == 1
     assert client.calls[1]["parallel_tool_calls"] is False
     assert client.calls[1]["stream"] is True
-    assert client.calls[1]["reasoning_effort"] == "high"
+    assert client.calls[1]["reasoning_effort"] == "low"
 
     usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
     assert usage["days"]["2026-12-14"]["requests"] == 2
-    assert result["usage"] == {"input_tokens": 40, "output_tokens": 20}
+    assert result["usage"] == {
+        "input_tokens": 40,
+        "output_tokens": 20,
+        "cost_in_usd_ticks": 20_000_000,
+    }
+    assert result["usage_cost_usd"] == 0.002
+    daily = usage["days"]["2026-12-14"]
+    assert daily["total_cost_in_usd_ticks"] == 20_000_000
+    assert daily["reserved_cost_in_usd_ticks"] == 0
     assert len((tmp_path / "history.jsonl").read_text(encoding="utf-8").splitlines()) == 2
     assert (os.stat(tmp_path / "history.jsonl").st_mode & 0o777) == 0o600
 
@@ -362,8 +375,97 @@ def test_empty_cycle_still_calls_grok_for_portfolio_direction(tmp_path):
     assert result["status"] == "COMPLETED"
     assert result["candidate_count"] == 0
     assert result["candidates"] == []
-    assert result["portfolio_directive"]["capital_posture"] == "BALANCED"
+    assert result["portfolio_directive"]["capital_posture"] == "CAPITAL_PRESERVATION"
+    assert result["portfolio_directive"]["risk_budget_multiplier"] == 0
+    assert result["requests_made"] == 0
+    assert result["usage_cost_usd"] == 0
+    assert result["cost_reporting_status"] == "NO_REQUESTS"
+    assert client.calls == []
+
+
+def test_missing_provider_cost_retains_reserve_and_blocks_later_calls(tmp_path):
+    class UnpricedClient(FakeClient):
+        def create_response(self, **kwargs):
+            response = super().create_response(**kwargs)
+            response["usage"].pop("cost_in_usd_ticks")
+            return response
+
+    client = UnpricedClient()
+    director = grok_director.GrokCycleDirector(
+        client=client,
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+        max_requests_per_day=20,
+    )
+    now = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
+    first = director.analyze("unpriced-1", [{"mint": MINT_A}], now=now)
+    second = director.analyze("unpriced-2", [{"mint": MINT_B}], now=now)
+
+    assert first["status"] == "COST_UNAVAILABLE"
+    assert first["cost_reporting_status"] == "UNAVAILABLE_RESERVE_RETAINED"
+    assert second["status"] == "DAILY_BUDGET_EXHAUSTED"
     assert len(client.calls) == 1
+    usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
+    daily = usage["days"]["2026-12-14"]
+    assert daily["unpriced_requests"] == 1
+    assert daily["reserved_cost_in_usd_ticks"] == 5_000_000_000
+
+
+def test_provider_cost_over_daily_usd_budget_discards_cycle_decisions(tmp_path):
+    client = FakeClient(cost_ticks=6_000_000_000)
+    director = grok_director.GrokCycleDirector(
+        client=client,
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+        daily_budget_usd=0.50,
+        request_reserve_usd=0.05,
+    )
+    result = director.analyze(
+        "over-budget-cycle",
+        [{"mint": MINT_A}],
+        now=datetime(2026, 12, 14, 12, tzinfo=timezone.utc),
+    )
+
+    assert result["status"] == "DAILY_BUDGET_OVERRUN"
+    assert result["usage_cost_usd"] == 0.6
+    assert result["candidates"] == []
+    assert result["portfolio_directive"] is None
+    usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
+    assert usage["days"]["2026-12-14"]["budget_overrun"] is True
+    assert not (tmp_path / "history.jsonl").exists()
+
+
+def test_default_grok_request_uses_low_reasoning_and_no_search(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_SEARCH_ENABLED", False
+    )
+    monkeypatch.setattr(
+        grok_director.settings, "GAT_GROK_DIRECTOR_REASONING_EFFORT", "low"
+    )
+    client = FakeClient()
+    director = grok_director.GrokCycleDirector(
+        client=client,
+        enabled=True,
+        usage_path=tmp_path / "usage.json",
+        history_path=tmp_path / "history.jsonl",
+        output_path=tmp_path / "result.json",
+    )
+    result = director.analyze(
+        "low-cost-cycle",
+        [{"mint": MINT_A}],
+        now=datetime(2026, 12, 14, 12, tzinfo=timezone.utc),
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert client.calls[0]["tools"] is None
+    assert client.calls[0]["reasoning_effort"] == "low"
+    assert client.calls[0]["max_output_tokens"] == (
+        grok_director.settings.GAT_GROK_DIRECTOR_MAX_OUTPUT_TOKENS
+    )
 
 
 def test_director_rejects_grok_approval_with_critical_security_assessment():
@@ -436,8 +538,12 @@ def test_director_run_uses_only_scout_events_after_cycle_offset(tmp_path):
     )
 
     assert result["status"] == "COMPLETED"
-    assert [item["mint"] for item in result["candidates"]] == [MINT_B]
-    assert client.calls[0]["input"]
+    assert result["candidate_count"] == 0
+    assert result["candidates"] == []
+    assert result["prefilter"]["input_candidates"] == 1
+    assert result["prefilter"]["eligible_candidates"] == 0
+    assert result["prefilter"]["rejected_candidates"] == 1
+    assert client.calls == []
 
 
 
@@ -466,4 +572,6 @@ def test_run_uses_configured_default_scout_evaluations_path(tmp_path, monkeypatc
 
     assert result["status"] == "COMPLETED"
     assert result["candidate_count"] == 0
-    assert len(client.calls) == 1
+    assert result["prefilter"]["input_candidates"] == 0
+    assert result["requests_made"] == 0
+    assert client.calls == []
