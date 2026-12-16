@@ -383,3 +383,171 @@ def test_risk_blocks_when_adaptive_policy_is_corrupt(tmp_path, monkeypatch):
     assert result["simulation_allowed"] is False
     assert "Active adaptive policy is unavailable or invalid" in result["reasons"]
     assert result["effective_risk_per_trade_pct"] == 0.0
+
+
+def _grok_prefilter_candidate(now, **overrides):
+    market = {
+        "price_usd": 0.01,
+        "price_observed_at": (now - __import__("datetime").timedelta(seconds=30)).isoformat(),
+        "price_timestamp_quality": "PROVIDER",
+        "liquidity_usd": 25000,
+    }
+    evidence = {
+        "opportunity_score": 82,
+        "filter_status": "PASSED",
+        "security_approved": True,
+        "security_conditional": False,
+        "security_assessment": {
+            "severity": "CLEAR",
+            "verification_complete": True,
+            "critical_findings": [],
+        },
+    }
+    candidate = {
+        "mint": "So11111111111111111111111111111111111111112",
+        "trading_allowed": False,
+        "market_data": market,
+        "analyst_evidence": evidence,
+    }
+    candidate.update(overrides)
+    return candidate
+
+
+def test_pre_grok_risk_prefilter_accepts_only_verified_fresh_candidate(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        risk.adaptive_policy, "load_policy",
+        lambda path: risk.adaptive_policy.default_document(),
+    )
+    candidate = _grok_prefilter_candidate(now)
+
+    result = risk.prefilter_candidate_for_grok(candidate, now=now)
+
+    assert result["eligible"] is True
+    assert result["status"] == "ELIGIBLE_FOR_GROK"
+    assert result["reason_codes"] == []
+    assert result["execution_authorized"] is False
+    assert result["trading_allowed"] is False
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        (
+            lambda candidate: candidate.update(trading_allowed=True),
+            "RISK_PREFILTER_TRADING_AUTHORITY_INVALID",
+        ),
+        (
+            lambda candidate: candidate["analyst_evidence"].update(
+                filter_status="REJECTED"
+            ),
+            "RISK_PREFILTER_FILTER_VETO",
+        ),
+        (
+            lambda candidate: candidate["analyst_evidence"].update(
+                opportunity_score=59
+            ),
+            "RISK_PREFILTER_OPPORTUNITY_SCORE_BELOW_THRESHOLD",
+        ),
+        (
+            lambda candidate: candidate["market_data"].update(
+                price_timestamp_quality="UNKNOWN"
+            ),
+            "RISK_PREFILTER_PROVIDER_TIMESTAMP_REQUIRED",
+        ),
+        (
+            lambda candidate: candidate["analyst_evidence"].update(
+                security_assessment={
+                    "severity": "CRITICAL",
+                    "verification_complete": True,
+                    "critical_findings": ["critical"],
+                }
+            ),
+            "RISK_PREFILTER_FILTER_VETO",
+        ),
+    ],
+)
+def test_pre_grok_risk_prefilter_fails_closed(mutation, expected_reason, monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        risk.adaptive_policy, "load_policy",
+        lambda path: risk.adaptive_policy.default_document(),
+    )
+    candidate = _grok_prefilter_candidate(now)
+    mutation(candidate)
+
+    result = risk.prefilter_candidate_for_grok(candidate, now=now)
+
+    assert result["eligible"] is False
+    assert expected_reason in result["reason_codes"]
+
+
+def test_pre_grok_risk_prefilter_rejects_stale_quotes_and_incomplete_review():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+    stale = _grok_prefilter_candidate(now)
+    stale["market_data"]["price_observed_at"] = (
+        now - timedelta(seconds=181)
+    ).isoformat()
+    result = risk.prefilter_candidate_for_grok(stale, now=now)
+    assert "RISK_PREFILTER_PRICE_STALE" in result["reason_codes"]
+
+    review = _grok_prefilter_candidate(now)
+    review["analyst_evidence"].update({
+        "filter_status": "REVIEW",
+        "security_approved": False,
+        "security_conditional": True,
+        "security_assessment": {
+            "severity": "ELEVATED",
+            "verification_complete": True,
+            "conditional_eligible": False,
+            "critical_findings": [],
+        },
+    })
+    result = risk.prefilter_candidate_for_grok(review, now=now)
+    assert "RISK_PREFILTER_REVIEW_NOT_CONDITIONALLY_ELIGIBLE" in result["reason_codes"]
+
+
+def test_pre_grok_risk_prefilter_blocks_unavailable_adaptive_policy(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+
+    def fail_loading(path):
+        raise ValueError("corrupt policy")
+
+    monkeypatch.setattr(risk.adaptive_policy, "load_policy", fail_loading)
+    result = risk.prefilter_candidate_for_grok(
+        _grok_prefilter_candidate(now), now=now
+    )
+
+    assert result["eligible"] is False
+    assert "RISK_PREFILTER_ACTIVE_POLICY_UNAVAILABLE" in result["reason_codes"]
+
+
+def test_prefilter_candidates_summary_never_grants_execution_authority(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        risk.adaptive_policy, "load_policy",
+        lambda path: risk.adaptive_policy.default_document(),
+    )
+    good = _grok_prefilter_candidate(now)
+    bad = _grok_prefilter_candidate(now)
+    bad["analyst_evidence"]["filter_status"] = "REJECTED"
+
+    eligible, summary = risk.prefilter_candidates_for_grok(
+        [good, bad], now=now
+    )
+
+    assert len(eligible) == 1
+    assert eligible[0]["mint"] == good["mint"]
+    assert summary["eligible_candidates"] == 1
+    assert summary["rejected_candidates"] == 1
+    assert all(item["trading_allowed"] is False for item in summary["decisions"])
