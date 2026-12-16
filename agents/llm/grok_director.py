@@ -691,7 +691,10 @@ class GrokCycleDirector:
             ):
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                     raise GrokDirectorError(f"Contador diario Grok inválido: {field}.")
-            if record.get("budget_overrun") is True:
+            unpriced = record.get("unpriced_requests", 0)
+            if isinstance(unpriced, bool) or not isinstance(unpriced, int) or unpriced < 0:
+                raise GrokDirectorError("Contador de solicitudes sin coste Grok inválido.")
+            if record.get("budget_overrun") is True or unpriced > 0:
                 return False
             if count >= self.max_requests_per_day:
                 return False
@@ -1128,6 +1131,8 @@ class GrokCycleDirector:
             client = self._get_client()
             for batch_index, batch in enumerate(batches):
                 current_batch_index = batch_index + 1
+                request_reserved = False
+                request_cost_recorded = False
                 if not self._reserve_request(day, base["cycle_id"], timestamp):
                     base.update(
                         status="DAILY_BUDGET_EXHAUSTED",
@@ -1135,6 +1140,7 @@ class GrokCycleDirector:
                         cost_reporting_status="AVAILABLE_TO_CURRENT_RESERVATION",
                     )
                     return self._save_result(base)
+                request_reserved = True
 
                 payload = {
                     "cycle_id": base["cycle_id"],
@@ -1164,7 +1170,6 @@ class GrokCycleDirector:
                         "parallel_tool_calls": False,
                     }
 
-                request_cost_recorded = False
                 response = client.create_response(
                     input=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                     instructions=DIRECTOR_INSTRUCTIONS,
@@ -1262,7 +1267,10 @@ class GrokCycleDirector:
                 error_detail=_safe_error_detail(exc),
                 failed_batch_index=current_batch_index,
                 requests_made=base["requests_made"] + (
-                    1 if base["requests_made"] < len(batches) else 0
+                    1
+                    if locals().get("request_reserved", False)
+                    and not locals().get("request_cost_recorded", False)
+                    else 0
                 ),
             )
             if not locals().get("request_cost_recorded", False):
