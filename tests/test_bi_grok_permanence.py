@@ -108,6 +108,18 @@ def test_monthly_permanence_calculates_avoided_losses_foregone_gains_and_cost():
             gain=index >= 10,
         ))
 
+    observation_index = bi_grok_permanence._observations_by_mint(
+        market, now=DECISION_AT + timedelta(hours=30)
+    )
+    sample_outcome = bi_grok_permanence._counterfactual_outcome(
+        "MINT_0",
+        DECISION_AT,
+        observation_index,
+        now=DECISION_AT + timedelta(hours=30),
+        discovery_sources=["LATEST PROFILES"],
+    )
+    assert sample_outcome["status"] == "COMPLETED", sample_outcome
+
     report = bi_grok_permanence.build_report(
         shadow,
         market,
