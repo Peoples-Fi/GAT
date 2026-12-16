@@ -8,6 +8,7 @@ def disable_phase1_artifact_writes(monkeypatch):
     monkeypatch.setattr(main.settings, "BI_FILTER_METRICS_ENABLED", False)
     monkeypatch.setattr(main.settings, "BI_MODEL_TRAINING_ENABLED", False)
     monkeypatch.setattr(main.settings, "BI_DISCOVERY_REWEIGHTING_ENABLED", False)
+    monkeypatch.setattr(main.settings, "GAT_GROK_POSTMORTEM_ENABLED", False)
 
 
 def _stub_grok_director(monkeypatch, calls=None, status="COMPLETED"):
@@ -73,6 +74,17 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         lambda: calls.append("discovery_reweighting") or {"status": "COMPLETED"},
     )
 
+    monkeypatch.setattr(
+        main.bi_postmortem,
+        "main",
+        lambda: calls.append("postmortem") or {"status": "COMPLETED"},
+    )
+    monkeypatch.setattr(
+        main.bi_grok_permanence,
+        "main",
+        lambda: calls.append("grok_permanence") or {"status": "COMPLETED"},
+    )
+
     main.main()
 
     assert calls == [
@@ -89,6 +101,8 @@ def test_pipeline_executes_agents_in_order(monkeypatch):
         "filter_metrics",
         "model_training",
         "discovery_reweighting",
+        "postmortem",
+        "grok_permanence",
     ]
 
 
@@ -153,6 +167,29 @@ def test_phase2_measurements_are_fail_isolated(monkeypatch):
         "status": "ERROR", "error_type": "RuntimeError"
     }
     assert result["discovery_reweighting"]["status"] == "COMPLETED"
+
+
+def test_phase3_measurements_are_independent_and_fail_isolated(monkeypatch):
+    calls = []
+
+    def fail_postmortem():
+        calls.append("postmortem")
+        raise RuntimeError("postmortem failure")
+
+    monkeypatch.setattr(main.bi_postmortem, "main", fail_postmortem)
+    monkeypatch.setattr(
+        main.bi_grok_permanence,
+        "main",
+        lambda: calls.append("permanence") or {"status": "COMPLETED"},
+    )
+
+    result = main._refresh_phase3_measurements()
+
+    assert calls == ["postmortem", "permanence"]
+    assert result["paper_postmortem"] == {
+        "status": "ERROR", "error_type": "RuntimeError"
+    }
+    assert result["grok_permanence"]["status"] == "COMPLETED"
 
 
 def test_pipeline_stops_after_agent_failure(monkeypatch):

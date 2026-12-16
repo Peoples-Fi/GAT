@@ -43,6 +43,204 @@ def is_valid_solana_mint(value):
     return leading_zeros + decoded_bytes == 32
 
 
+def _finite_number(value):
+    """Return finite numeric evidence without accepting booleans or NaN/inf."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _prefilter_timestamp(value):
+    from datetime import datetime, timezone
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def prefilter_candidate_for_grok(
+    candidate,
+    *,
+    now=None,
+    max_price_age_seconds=None,
+):
+    """Independent RISK prefilter: Grok sees only verified, fresh, eligible candidates.
+
+    This check is deliberately stricter than ANALYST. It never grants trading
+    approval; evaluate_candidate remains the mandatory post-Grok RISK gate.
+    """
+    from datetime import datetime, timezone
+
+    if not isinstance(candidate, dict):
+        return {
+            "mint": None,
+            "eligible": False,
+            "status": "BLOCKED",
+            "reason_codes": ["INVALID_CANDIDATE"],
+        }
+
+    reasons = []
+    mint = candidate.get("mint")
+    evidence = candidate.get("analyst_evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    market = candidate.get("market_data")
+    market = market if isinstance(market, dict) else {}
+
+    if not is_valid_solana_mint(mint):
+        reasons.append("RISK_PREFILTER_INVALID_MINT")
+
+    filter_status = evidence.get("filter_status")
+    assessment = evidence.get("security_assessment")
+    if not isinstance(assessment, dict):
+        assessment = {}
+    severity = assessment.get("severity")
+    critical = assessment.get("critical_findings")
+    verification_complete = assessment.get("verification_complete") is True
+
+    if (
+        severity == "CRITICAL"
+        or isinstance(critical, list) and bool(critical)
+        or filter_status in {"REJECTED", "NOT_FOUND", "UNKNOWN", "NOT_EVALUATED"}
+    ):
+        reasons.append("RISK_PREFILTER_FILTER_VETO")
+    elif filter_status == "PASSED":
+        if (
+            severity != "CLEAR"
+            or not verification_complete
+            or critical not in (None, [])
+            or evidence.get("security_approved") is not True
+        ):
+            reasons.append("RISK_PREFILTER_SECURITY_NOT_VERIFIED_CLEAR")
+    elif filter_status == "REVIEW":
+        conditional = (
+            evidence.get("security_conditional") is True
+            and severity == "ELEVATED"
+            and verification_complete
+            and assessment.get("conditional_eligible") is True
+            and not critical
+        )
+        if not conditional:
+            reasons.append("RISK_PREFILTER_REVIEW_NOT_CONDITIONALLY_ELIGIBLE")
+    else:
+        reasons.append("RISK_PREFILTER_FILTER_STATUS_INVALID")
+
+    score = _finite_number(evidence.get("opportunity_score"))
+    if (
+        score is None
+        or score < settings.MIN_OPPORTUNITY_SCORE
+        or score > 100
+    ):
+        reasons.append("RISK_PREFILTER_OPPORTUNITY_SCORE_BELOW_THRESHOLD")
+
+    if candidate.get("trading_allowed") is not False:
+        reasons.append("RISK_PREFILTER_TRADING_AUTHORITY_INVALID")
+
+    price = _finite_number(market.get("price_usd"))
+    liquidity = _finite_number(market.get("liquidity_usd"))
+    if price is None or price <= 0:
+        reasons.append("RISK_PREFILTER_PRICE_INVALID")
+    if liquidity is None or liquidity <= 0:
+        reasons.append("RISK_PREFILTER_LIQUIDITY_INVALID")
+
+    if market.get("price_timestamp_quality") != "PROVIDER":
+        reasons.append("RISK_PREFILTER_PROVIDER_TIMESTAMP_REQUIRED")
+    price_at = _prefilter_timestamp(market.get("price_observed_at"))
+    current = now or datetime.now(timezone.utc)
+    if not isinstance(current, datetime) or current.tzinfo is None:
+        raise ValueError("now debe ser datetime con zona horaria.")
+    current = current.astimezone(timezone.utc)
+    maximum_age = (
+        settings.GAT_GROK_PREFILTER_MAX_PRICE_AGE_SECONDS
+        if max_price_age_seconds is None else max_price_age_seconds
+    )
+    if (
+        isinstance(maximum_age, bool)
+        or not isinstance(maximum_age, (int, float))
+        or not math.isfinite(maximum_age)
+        or maximum_age <= 0
+    ):
+        raise ValueError("max_price_age_seconds debe ser positivo y finito.")
+    if price_at is None:
+        reasons.append("RISK_PREFILTER_PROVIDER_PRICE_TIME_INVALID")
+    else:
+        age_seconds = (current - price_at).total_seconds()
+        if age_seconds < -5:
+            reasons.append("RISK_PREFILTER_PRICE_TIMESTAMP_IN_FUTURE")
+        elif age_seconds > maximum_age:
+            reasons.append("RISK_PREFILTER_PRICE_STALE")
+
+    try:
+        policy_document = adaptive_policy.load_policy(
+            settings.ADAPTIVE_POLICY_FILE
+        )
+        active_policy = policy_document.get("active_policy")
+        adaptive_policy.validate_policy(active_policy)
+        if (
+            active_policy["risk_per_trade_pct"] > MAX_RISK_PER_TRADE_PCT
+            or active_policy["daily_loss_limit_pct"] > MAX_DAILY_LOSS_PCT
+            or active_policy["max_total_exposure_pct"] > MAX_TOTAL_EXPOSURE_PCT
+            or active_policy["max_open_positions"] > MAX_OPEN_POSITIONS
+        ):
+            reasons.append("RISK_PREFILTER_POLICY_EXCEEDS_HARD_LIMITS")
+    except Exception:
+        reasons.append("RISK_PREFILTER_ACTIVE_POLICY_UNAVAILABLE")
+
+    return {
+        "mint": mint if isinstance(mint, str) else None,
+        "eligible": not reasons,
+        "status": "ELIGIBLE_FOR_GROK" if not reasons else "BLOCKED",
+        "reason_codes": reasons,
+        "opportunity_score": score,
+        "filter_status": filter_status,
+        "price_age_seconds": (
+            max(0.0, (current - price_at).total_seconds())
+            if price_at is not None else None
+        ),
+        "execution_authorized": False,
+        "trading_allowed": False,
+    }
+
+
+def prefilter_candidates_for_grok(candidates, *, now=None):
+    """Return eligible records and deterministic audit outcomes for this cycle."""
+    if not isinstance(candidates, list):
+        raise ValueError("candidates debe ser una lista.")
+    decisions = [
+        prefilter_candidate_for_grok(candidate, now=now)
+        for candidate in candidates
+    ]
+    # Keep the decision paired with the exact candidate record. A mint may
+    # occur more than once in an input batch; an eligible duplicate must not
+    # accidentally admit a separate record that RISK blocked.
+    survivors = [
+        candidate
+        for candidate, decision in zip(candidates, decisions)
+        if (
+            isinstance(candidate, dict)
+            and decision.get("eligible") is True
+            and candidate.get("mint") == decision.get("mint")
+        )
+    ]
+    return survivors, {
+        "input_candidates": len(candidates),
+        "eligible_candidates": len(survivors),
+        "rejected_candidates": len(candidates) - len(survivors),
+        "eligible_mints": [item["mint"] for item in decisions if item["eligible"]],
+        "decisions": decisions,
+        "mode": "RISK_PREFILTER_ONLY; FINAL_POST_GROK_RISK_GATE_REMAINS_MANDATORY",
+    }
+
+
 
 def load_analyst_results():
     if not INPUT.exists():
