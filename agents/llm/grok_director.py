@@ -699,16 +699,23 @@ class GrokCycleDirector:
                 return False
             if count >= self.max_requests_per_day:
                 return False
-            if spent + reserved + self.request_reserve_ticks > self.daily_budget_ticks:
+            remaining = self.daily_budget_ticks - spent - reserved
+            # Reserve the entire unspent daily balance for the one in-flight
+            # request. Once its exact provider cost is known, the remainder
+            # can be reserved for the next batch. A crash keeps the reserve and
+            # blocks further calls for that UTC day.
+            if remaining < self.request_reserve_ticks:
                 return False
+            reservation_ticks = remaining
             record.update({
                 "requests": count + 1,
-                "reserved_cost_in_usd_ticks": reserved + self.request_reserve_ticks,
+                "reserved_cost_in_usd_ticks": reserved + reservation_ticks,
+                "last_reservation_ticks": reservation_ticks,
                 "last_attempt_at": timestamp,
                 "last_cycle_id": cycle_id,
                 "last_status": "REQUEST_RESERVED",
                 "daily_budget_usd": self.daily_budget_ticks / USD_TICKS_PER_DOLLAR,
-                "request_reserve_usd": self.request_reserve_ticks / USD_TICKS_PER_DOLLAR,
+                "minimum_request_reserve_usd": self.request_reserve_ticks / USD_TICKS_PER_DOLLAR,
                 "budget_overrun": False,
             })
             state["days"][day] = record
@@ -750,10 +757,20 @@ class GrokCycleDirector:
                     or cost_ticks < 0
                 ):
                     raise GrokDirectorError("xAI cost_in_usd_ticks inválido.")
+                reservation_ticks = record.get(
+                    "last_reservation_ticks", self.request_reserve_ticks
+                )
+                if (
+                    isinstance(reservation_ticks, bool)
+                    or not isinstance(reservation_ticks, int)
+                    or reservation_ticks < 0
+                ):
+                    raise GrokDirectorError("Reserva diaria de Grok inválida.")
                 record["reserved_cost_in_usd_ticks"] = max(
                     0,
-                    record["reserved_cost_in_usd_ticks"] - self.request_reserve_ticks,
+                    record["reserved_cost_in_usd_ticks"] - reservation_ticks,
                 )
+                record["last_reservation_ticks"] = 0
                 record["total_cost_in_usd_ticks"] += cost_ticks
                 record["last_request_cost_in_usd_ticks"] = cost_ticks
                 record["last_cost_status"] = "PROVIDER_REPORTED"
