@@ -1005,6 +1005,7 @@ class GrokCycleDirector:
         candidates,
         now=None,
         portfolio_context=None,
+        prefilter_summary=None,
     ):
         current = _utc_now(now)
         timestamp = current.isoformat()
@@ -1018,13 +1019,20 @@ class GrokCycleDirector:
             "requests_made": 0,
             "candidate_count": len(candidates) if isinstance(candidates, list) else 0,
             "candidates": [],
+            "prefilter": prefilter_summary if isinstance(prefilter_summary, dict) else None,
             "portfolio_context": (
                 portfolio_context
                 if isinstance(portfolio_context, dict)
                 else build_portfolio_context()
             ),
             "portfolio_directive": None,
-            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_in_usd_ticks": 0,
+            },
+            "usage_cost_usd": 0.0,
+            "cost_reporting_status": "NO_REQUESTS_YET",
             "error_type": None,
         }
 
@@ -1033,9 +1041,6 @@ class GrokCycleDirector:
             return self._save_result(base)
         if not self.enabled:
             base.update(status="DISABLED", error_type="DIRECTOR_DISABLED")
-            return self._save_result(base)
-        if not settings.XAI_API_KEY and self.client is None:
-            base.update(status="XAI_NOT_CONFIGURED", error_type="MISSING_API_KEY")
             return self._save_result(base)
         if not isinstance(candidates, list):
             base.update(status="INVALID_INPUT", error_type="CANDIDATES_NOT_LIST")
@@ -1054,6 +1059,40 @@ class GrokCycleDirector:
             seen.add(mint)
             normalized.append(item)
 
+        if not normalized:
+            base.update({
+                "status": "COMPLETED",
+                "candidate_count": 0,
+                "requests_made": 0,
+                "candidates": [],
+                "portfolio_directive": {
+                    "capital_posture": "CAPITAL_PRESERVATION",
+                    "risk_budget_multiplier": 0.0,
+                    "max_open_positions": 0,
+                    "max_total_exposure_pct": 0.0,
+                    "max_daily_loss_pct": 0.0,
+                    "rationale": "No candidate passed the independent RISK prefilter.",
+                    "security_alerts": ["NO_GROK_ELIGIBLE_CANDIDATES"],
+                },
+                "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cost_in_usd_ticks": 0,
+                },
+                "usage_cost_usd": 0.0,
+                "cost_reporting_status": "NO_REQUESTS",
+                "request_diagnostics": {
+                    "requests_skipped": True,
+                    "reasoning_effort": settings.GAT_GROK_DIRECTOR_REASONING_EFFORT,
+                    "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
+                },
+            })
+            return self._save_result(base)
+
+        if not settings.XAI_API_KEY and self.client is None:
+            base.update(status="XAI_NOT_CONFIGURED", error_type="MISSING_API_KEY")
+            return self._save_result(base)
+
         batches = [
             normalized[index:index + self.batch_size]
             for index in range(0, len(normalized), self.batch_size)
@@ -1064,8 +1103,13 @@ class GrokCycleDirector:
         base["request_diagnostics"] = {
             "timeout_seconds": settings.GAT_GROK_DIRECTOR_TIMEOUT_SECONDS,
             "streaming": True,
-            "reasoning_effort": "high",
+            "reasoning_effort": settings.GAT_GROK_DIRECTOR_REASONING_EFFORT,
             "search_enabled": settings.GAT_GROK_DIRECTOR_SEARCH_ENABLED,
+            "max_output_tokens": settings.GAT_GROK_DIRECTOR_MAX_OUTPUT_TOKENS,
+            "max_input_chars": settings.GAT_GROK_DIRECTOR_MAX_INPUT_CHARS,
+            "daily_budget_usd": settings.GAT_GROK_DIRECTOR_DAILY_BUDGET_USD,
+            "request_reserve_usd": settings.GAT_GROK_DIRECTOR_REQUEST_RESERVE_USD,
+            "max_requests_per_utc_day": self.max_requests_per_day,
             "batch_size": self.batch_size,
             "batch_count": len(batches),
         }
@@ -1074,7 +1118,11 @@ class GrokCycleDirector:
         decisions = []
         response_ids = []
         portfolio_directives = []
-        usage_total = {"input_tokens": 0, "output_tokens": 0}
+        usage_total = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_in_usd_ticks": 0,
+        }
 
         try:
             client = self._get_client()
