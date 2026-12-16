@@ -761,6 +761,16 @@ def _close_position(state, mint, price, reason, now, quote=None):
         ),
         "exit_reason": reason,
         "policy_version": position["policy_version"],
+        "risk_budget_usd": position.get("risk_budget_usd"),
+        "estimated_stop_loss_usd": position.get("estimated_stop_loss_usd"),
+        "grok_cycle_id": position.get("grok_cycle_id"),
+        "grok_assessed_at": position.get("grok_assessed_at"),
+        "grok_decision": position.get("grok_decision"),
+        "grok_score": position.get("grok_score"),
+        "grok_security_assessment": position.get("grok_security_assessment"),
+        "opportunity_score": position.get("opportunity_score"),
+        "filter_status": position.get("filter_status"),
+        "risk_status": position.get("risk_status"),
         "risk_multiplier": position.get("risk_multiplier", 1.0),
         "effective_risk_per_trade_pct": position["policy_snapshot"].get(
             "effective_risk_per_trade_pct",
@@ -784,6 +794,8 @@ def process_cycle(
     *,
     require_grok=True,
     portfolio_directive=None,
+    grok_context=None,
+    cycle_id=None,
 ):
     """Mark positions, close exit conditions, and open approved paper entries.
 
@@ -1211,6 +1223,26 @@ def process_cycle(
             "trade_id": str(uuid4()),
             "policy_version": policy_version,
             "policy_snapshot": policy_snapshot,
+            "grok_cycle_id": (
+                grok_context.get("cycle_id")
+                if isinstance(grok_context, dict)
+                else cycle_id
+            ),
+            "grok_assessed_at": (
+                grok_context.get("assessed_at")
+                if isinstance(grok_context, dict)
+                else None
+            ),
+            "grok_decision": candidate.get("grok_decision"),
+            "grok_score": _finite_number(candidate.get("grok_score")),
+            "grok_security_assessment": candidate.get(
+                "grok_security_assessment"
+            ),
+            "opportunity_score": _finite_number(
+                candidate.get("opportunity_score")
+            ),
+            "filter_status": candidate.get("filter_status"),
+            "risk_status": candidate.get("risk_status"),
             "mint": mint,
             "symbol": candidate.get("symbol"),
             "strategy": candidate.get("strategy"),
@@ -1514,6 +1546,8 @@ def main(*, cycle_id=None, grok_result=None, manage_exits_only=False):
         quotes=quotes,
         now=now,
         portfolio_directive=portfolio_controls,
+        grok_context=grok_result,
+        cycle_id=cycle_id,
     )
     summary["grok_cycle_id"] = cycle_id
     summary["grok_assessed_at"] = grok_result.get("assessed_at")
