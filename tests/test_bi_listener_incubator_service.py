@@ -153,3 +153,10 @@ def test_service_cancellation_cleans_up_workers():
             await task
 
     asyncio.run(scenario())
+
+
+
+def test_service_rejects_trading_enabled_environment(monkeypatch):
+    monkeypatch.setenv("GAT_PAPER_TRADING_ENABLED", "true")
+    with pytest.raises(RuntimeError, match="GAT_PAPER_TRADING_ENABLED"):
+        service._validate_configuration(valid_settings())
