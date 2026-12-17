@@ -38,7 +38,12 @@ def _validate_configuration(settings):
     if not isinstance(settings.SOLANA_RPC_URL, str) or not settings.SOLANA_RPC_URL.strip():
         raise RuntimeError("SOLANA_RPC_URL no está configurada.")
     interval = settings.BI_LISTENER_INCUBATOR_INTERVAL_SECONDS
-    if (isinstance(interval, bool) or not isinstance(interval, (int, float))\n            or not math.isfinite(interval) or interval <= 0):
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, (int, float))
+        or not math.isfinite(interval)
+        or interval <= 0
+    ):
         raise RuntimeError("El intervalo de incubación debe ser positivo.")
     return interval
 
