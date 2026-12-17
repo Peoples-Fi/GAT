@@ -1,0 +1,64 @@
+[Unit]
+Description=GAT read-only BI Solana Listener incubator (release %i)
+Documentation=https://github.com/Peoples-Fi/GAT
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/opt/gat/releases/%i/.venv/bin/python
+ConditionPathExists=/opt/gat/releases/%i/.env
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/gat/releases/%i
+UMask=0077
+
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=GAT_LISTENER_ENABLED=true
+Environment=GAT_BI_LISTENER_INCUBATOR_ENABLED=true
+Environment=GAT_LISTENER_FEEDS_PIPELINE=false
+Environment=LIVE_TRADING_ENABLED=false
+Environment=GAT_LIVE_TRADING_ENABLED=false
+Environment=PAPER_TRADING_ENABLED=false
+Environment=GAT_PAPER_TRADING_ENABLED=false
+
+ExecStartPre=/usr/bin/test -x /opt/gat/releases/%i/.venv/bin/python
+ExecStartPre=/usr/bin/test -f /opt/gat/releases/%i/.env
+ExecStartPre=/opt/gat/releases/%i/.venv/bin/python -c "from config import settings; from agents.listener import resolve_websocket_endpoint; from ops.bi_listener_incubator_service import _validate_configuration; _validate_configuration(settings); resolve_websocket_endpoint(rpc_url=settings.SOLANA_RPC_URL, ws_url=settings.SOLANA_WS_URL or None)"
+ExecStart=/opt/gat/releases/%i/.venv/bin/python -m ops.bi_listener_incubator_service
+
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=90s
+TimeoutStopSec=120s
+KillSignal=SIGINT
+SendSIGKILL=yes
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/opt/gat/releases/%i/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gat-bi-listener-incubator-%i
+
+[Install]
+WantedBy=multi-user.target
