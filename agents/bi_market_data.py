@@ -293,22 +293,21 @@ class MarketDataProviderError(RuntimeError):
 def _backfill_error_details(error):
     """Return bounded diagnostics without persisting credentials or URLs."""
     message = " ".join(str(error).split())
-    message = re.sub(r"https?://\\S+", "[URL_REDACTED]", message)
+    message = re.sub(r"https?://\S+", "[URL_REDACTED]", message)
     message = re.sub(
-        r"(?i)\\b(api[_-]?key|token|secret|authorization)\\b"
-        r"\\s*[:=]\\s*['\\\"]?[^,\\s'\\\"]+",
-        r"\\1=[REDACTED]",
+        r"(?i)\b(api[_-]?key|token|secret|authorization)\b"
+        r"\s*[:=]\s*['\"]?[^,\s'\"]+",
+        r"\1=[REDACTED]",
         message,
     )
     message = re.sub(
-        r"(?i)\\bBearer\\s+\\S+", "Bearer [REDACTED]", message
+        r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", message
     )
     message = message[:180]
     return {
         "last_error": f"{type(error).__name__}: {message}"[:240],
         "last_error_at": datetime.now(timezone.utc).isoformat(),
     }
-
 
 def _finite_number(value):
     if isinstance(value, bool):
