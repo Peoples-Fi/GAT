@@ -1,5 +1,7 @@
 from pathlib import Path
 import subprocess
+import sys
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +17,46 @@ def test_data_collection_installer_has_valid_bash_syntax():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+
+
+def test_zip_validation_returns_only_release_root_on_stdout(tmp_path):
+    source = INSTALLER.read_text(encoding="utf-8")
+    start_marker = 'RELEASE_ROOT="$(python3.12 - "$ZIP_PATH" <<\\'PY\\'\n'
+    end_marker = '\nPY\n)" || fail "La validación estructural del ZIP falló."'
+    assert start_marker in source
+    validation_script = source.split(start_marker, 1)[1].split(end_marker, 1)[0]
+
+    archive_path = tmp_path / "source.zip"
+    root = "gat-abcdef123456"
+    required_paths = (
+        "main.py",
+        "requirements.txt",
+        "config/settings.py",
+        "agents/listener.py",
+        "agents/bi_listener_incubator.py",
+        "ops/bi_listener_incubator_service.py",
+        "ops/install_oracle_data_collection_release.sh",
+        "ops/systemd/gat-data-collection@.service",
+    )
+    with ZipFile(archive_path, "w") as archive:
+        for relative_path in required_paths:
+            archive.writestr(f"{root}/{relative_path}", "")
+
+    result = subprocess.run(
+        [sys.executable, "-", str(archive_path)],
+        input=validation_script,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{root}\\n"
+    assert f"ARCHIVE_ROOT: {root}" in result.stderr
+    assert "ARCHIVE_FILES: 8" in result.stderr
+    assert "PRIVATE_CONTENT: NONE" in result.stderr
+    assert "REQUIRED_FILES: OK" in result.stderr
 
 
 def test_installer_never_runs_paper_grok_or_starts_services():
