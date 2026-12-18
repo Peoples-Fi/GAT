@@ -23,10 +23,10 @@ def test_data_collection_installer_has_valid_bash_syntax():
 
 def test_zip_validation_returns_only_release_root_on_stdout(tmp_path):
     source = INSTALLER.read_text(encoding="utf-8")
-    start_marker = 'RELEASE_ROOT="$(python3.12 - "$ZIP_PATH" <<\\'PY\\'\n'
-    end_marker = '\nPY\n)" || fail "La validación estructural del ZIP falló."'
-    assert start_marker in source
-    validation_script = source.split(start_marker, 1)[1].split(end_marker, 1)[0]
+    command_start = source.index('RELEASE_ROOT="$(python3.12')
+    heredoc_start = source.index("<<'PY'\\n", command_start) + len("<<'PY'\\n")
+    heredoc_end = source.index("\\nPY\\n)", heredoc_start)
+    validation_script = source[heredoc_start:heredoc_end]
 
     archive_path = tmp_path / "source.zip"
     root = "gat-abcdef123456"
@@ -52,7 +52,7 @@ def test_zip_validation_returns_only_release_root_on_stdout(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"{root}\\n"
+    assert result.stdout == root + chr(10)
     assert f"ARCHIVE_ROOT: {root}" in result.stderr
     assert "ARCHIVE_FILES: 8" in result.stderr
     assert "PRIVATE_CONTENT: NONE" in result.stderr
