@@ -2263,3 +2263,173 @@ def test_gecko_includes_empty_intervals_and_marks_zero_volume(
     assert candles[0]["volume_usd"] == 0.0
     assert candles[0]["has_market_activity"] is False
     assert candles[0]["is_empty_interval"] is True
+
+
+def _single_mint_backfill_fixture(tmp_path):
+    history_file = tmp_path / "scout_history.json"
+    output_file = tmp_path / "market_ohlcv.jsonl"
+    state_file = tmp_path / "bi_backfill_state.json"
+    observed_at = datetime.fromtimestamp(1000, timezone.utc).isoformat()
+    history_file.write_text(json.dumps({
+        MINT: {
+            "first_seen_at": observed_at,
+            "first_market_observation_at": observed_at,
+            "first_market_pair_address": POOL,
+        },
+    }), encoding="utf-8")
+    return history_file, output_file, state_file
+
+
+def test_backfill_persists_provider_error_and_preserves_cursor(
+    tmp_path, monkeypatch
+):
+    history_file, output_file, state_file = _single_mint_backfill_fixture(
+        tmp_path
+    )
+    monkeypatch.setattr(
+        market.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+
+    def fail_fetch(**kwargs):
+        raise market.MarketDataProviderError("GeckoTerminal HTTP 429")
+
+    monkeypatch.setattr(market, "fetch_gecko_ohlcv", fail_fetch)
+
+    result = market.collect_pending_market_data(
+        history_path=history_file,
+        output_path=output_file,
+        max_requests=2,
+        now=datetime.fromtimestamp(2000, timezone.utc),
+        state_path=state_file,
+    )
+
+    key = market._backfill_entry_key(MINT, POOL, "minute", 5)
+    entry = market.load_backfill_state(state_file)["entries"][key]
+
+    assert result["tokens"][0]["backfill_status"] == "PROVIDER_ERROR"
+    assert entry["status"] == "PROVIDER_ERROR"
+    assert entry["next_cursor"] == 2000
+    assert entry["last_error"] == (
+        "MarketDataProviderError: GeckoTerminal HTTP 429"
+    )
+    assert datetime.fromisoformat(entry["last_error_at"]).tzinfo is not None
+
+
+def test_backfill_persists_transport_or_os_error_details(
+    tmp_path, monkeypatch
+):
+    history_file, output_file, state_file = _single_mint_backfill_fixture(
+        tmp_path
+    )
+    monkeypatch.setattr(
+        market.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+
+    def fail_fetch(**kwargs):
+        raise OSError("simulated local write failure")
+
+    monkeypatch.setattr(market, "fetch_gecko_ohlcv", fail_fetch)
+
+    market.collect_pending_market_data(
+        history_path=history_file,
+        output_path=output_file,
+        max_requests=2,
+        now=datetime.fromtimestamp(2000, timezone.utc),
+        state_path=state_file,
+    )
+
+    key = market._backfill_entry_key(MINT, POOL, "minute", 5)
+    entry = market.load_backfill_state(state_file)["entries"][key]
+
+    assert entry["status"] == "PROVIDER_ERROR"
+    assert entry["next_cursor"] == 2000
+    assert entry["last_error"].startswith("OSError:")
+    assert "simulated local write failure" in entry["last_error"]
+
+
+def test_backfill_persists_invalid_pagination_metadata(
+    tmp_path, monkeypatch
+):
+    history_file, output_file, state_file = _single_mint_backfill_fixture(
+        tmp_path
+    )
+    monkeypatch.setattr(
+        market.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+
+    def invalid_page(**kwargs):
+        return {
+            "candles": [],
+            "pagination": {
+                "reached_start": "false",
+                "provider_exhausted": False,
+                "has_more": None,
+                "pagination_error": True,
+                "stop_reason": "INVALID_CURSOR",
+            },
+        }
+
+    monkeypatch.setattr(market, "fetch_gecko_ohlcv", invalid_page)
+
+    market.collect_pending_market_data(
+        history_path=history_file,
+        output_path=output_file,
+        max_requests=2,
+        now=datetime.fromtimestamp(2000, timezone.utc),
+        state_path=state_file,
+    )
+
+    key = market._backfill_entry_key(MINT, POOL, "minute", 5)
+    entry = market.load_backfill_state(state_file)["entries"][key]
+
+    assert entry["status"] == "PROVIDER_ERROR"
+    assert entry["next_cursor"] == 2000
+    assert "Invalid pagination metadata" in entry["last_error"]
+    assert "INVALID_CURSOR" in entry["last_error"]
+
+
+def test_backfill_clears_stale_error_after_valid_empty_page(
+    tmp_path, monkeypatch
+):
+    history_file, output_file, state_file = _single_mint_backfill_fixture(
+        tmp_path
+    )
+    key = market._backfill_entry_key(MINT, POOL, "minute", 5)
+    market.save_backfill_state({
+        "version": market.BACKFILL_STATE_VERSION,
+        "entries": {
+            key: {
+                "mint": MINT,
+                "pool_address": POOL,
+                "timeframe": "minute",
+                "aggregate": 5,
+                "status": "PROVIDER_ERROR",
+                "next_cursor": 2000,
+                "last_error": "MarketDataProviderError: old HTTP 429",
+                "last_error_at": "2026-12-18T00:00:00+00:00",
+            },
+        },
+    }, state_file)
+    monkeypatch.setattr(
+        market.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+
+    def empty_page(**kwargs):
+        kwargs["request_budget"]["used"] += 1
+        return _backfill_page([], provider_exhausted=True)
+
+    monkeypatch.setattr(market, "fetch_gecko_ohlcv", empty_page)
+
+    market.collect_pending_market_data(
+        history_path=history_file,
+        output_path=output_file,
+        max_requests=2,
+        now=datetime.fromtimestamp(2000, timezone.utc),
+        state_path=state_file,
+    )
+
+    entry = market.load_backfill_state(state_file)["entries"][key]
+    assert entry["status"] == "PROVIDER_EXHAUSTED"
+    assert entry["next_cursor"] is None
+    assert "last_error" not in entry
+    assert "last_error_at" not in entry
