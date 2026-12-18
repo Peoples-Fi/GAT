@@ -24,8 +24,9 @@ def test_data_collection_installer_has_valid_bash_syntax():
 def test_zip_validation_returns_only_release_root_on_stdout(tmp_path):
     source = INSTALLER.read_text(encoding="utf-8")
     command_start = source.index('RELEASE_ROOT="$(python3.12')
-    heredoc_start = source.index("<<'PY'\\n", command_start) + len("<<'PY'\\n")
-    heredoc_end = source.index("\\nPY\\n)", heredoc_start)
+    newline = chr(10)
+    heredoc_start = source.index("<<'PY'" + newline, command_start) + len("<<'PY'" + newline)
+    heredoc_end = source.index(newline + "PY" + newline + ")", heredoc_start)
     validation_script = source[heredoc_start:heredoc_end]
 
     archive_path = tmp_path / "source.zip"
