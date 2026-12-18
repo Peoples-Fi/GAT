@@ -57,3 +57,7 @@ La tasa de recolección debe medirse desde bi_outcome_labels.json (summary.mints
 ## Seguridad
 
 No copiar claves a scripts, comandos ni logs. El servicio no recibe permisos de escritura fuera de la carpeta data del release. No se implementa LIVE, firma ni envío de transacciones.
+
+## Verificación operativa posterior a la instalación
+
+Antes de instalar o activar systemd, comprobar la configuración efectiva de la release: `GAT_LISTENER_ENABLED=true`, `GAT_BI_LISTENER_INCUBATOR_ENABLED=true`, `GAT_LISTENER_FEEDS_PIPELINE=false`, ciclos periódicos de 300 segundos, incubadora cada 60 segundos, BI Market Data y Outcome Labels activos, y Grok/PAPER/LIVE desactivados. Validar también que la unidad use únicamente `ReadWritePaths=/opt/gat/releases/<id>/data`. No habilitar ni iniciar el servicio como parte del instalador.
