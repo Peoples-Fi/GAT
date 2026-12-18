@@ -9,6 +9,7 @@ This module never submits transactions or invokes GMGN trading commands.
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -288,6 +289,25 @@ def save_backfill_state(state, path=None):
 class MarketDataProviderError(RuntimeError):
     """Provider request or payload failed."""
 
+
+def _backfill_error_details(error):
+    """Return bounded diagnostics without persisting credentials or URLs."""
+    message = " ".join(str(error).split())
+    message = re.sub(r"https?://\S+", "[URL_REDACTED]", message)
+    message = re.sub(
+        r"(?i)\b(api[_-]?key|token|secret|authorization)\b"
+        r"\s*[:=]\s*['\"]?[^,\s'\"]+",
+        r"\1=[REDACTED]",
+        message,
+    )
+    message = re.sub(
+        r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", message
+    )
+    message = message[:180]
+    return {
+        "last_error": f"{type(error).__name__}: {message}"[:240],
+        "last_error_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 def _finite_number(value):
     if isinstance(value, bool):
@@ -1994,6 +2014,7 @@ def collect_pending_market_data(
 
             entry["status"] = "PROVIDER_ERROR"
             entry["next_cursor"] = request_cursor
+            entry.update(_backfill_error_details(exc))
 
             try:
                 save_backfill_state(state, state_file)
@@ -2013,6 +2034,7 @@ def collect_pending_market_data(
         except (ValueError, OSError) as exc:
             entry["status"] = "PROVIDER_ERROR"
             entry["next_cursor"] = request_cursor
+            entry.update(_backfill_error_details(exc))
 
             try:
                 save_backfill_state(state, state_file)
@@ -2047,14 +2069,26 @@ def collect_pending_market_data(
         if not flags_valid or pagination_error or has_more is None:
             entry["status"] = "PROVIDER_ERROR"
             entry["next_cursor"] = request_cursor
+            entry.update(_backfill_error_details(ValueError(
+                "Invalid pagination metadata: "
+                f"reached_start={reached_start!r}, "
+                f"provider_exhausted={provider_exhausted!r}, "
+                f"has_more={has_more!r}, "
+                f"pagination_error={pagination_error!r}, "
+                f"stop_reason={pagination.get('stop_reason')!r}"
+            )))
 
         elif reached_start:
             entry["status"] = "COMPLETED"
             entry["next_cursor"] = None
+            entry.pop("last_error", None)
+            entry.pop("last_error_at", None)
 
         elif provider_exhausted:
             entry["status"] = "PROVIDER_EXHAUSTED"
             entry["next_cursor"] = None
+            entry.pop("last_error", None)
+            entry.pop("last_error_at", None)
 
         elif has_more is True:
             next_cursor = pagination.get("next_cursor")
@@ -2067,15 +2101,25 @@ def collect_pending_market_data(
             ):
                 entry["status"] = "PROVIDER_ERROR"
                 entry["next_cursor"] = request_cursor
+                entry.update(_backfill_error_details(ValueError(
+                    f"Invalid next_cursor: {next_cursor!r}; "
+                    f"request_cursor={request_cursor!r}"
+                )))
             else:
                 entry["status"] = "IN_PROGRESS"
                 entry["next_cursor"] = next_cursor
+                entry.pop("last_error", None)
+                entry.pop("last_error_at", None)
 
         else:
             # Un resultado sin condición terminal ni cursor nuevo no
             # demuestra que el intervalo histórico esté completo.
             entry["status"] = "PROVIDER_ERROR"
             entry["next_cursor"] = request_cursor
+            entry.update(_backfill_error_details(ValueError(
+                "Pagination returned no terminal condition or next cursor; "
+                f"stop_reason={pagination.get('stop_reason')!r}"
+            )))
 
         try:
             save_backfill_state(state, state_file)
