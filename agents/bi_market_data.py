@@ -9,6 +9,7 @@ This module never submits transactions or invokes GMGN trading commands.
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -292,11 +293,17 @@ class MarketDataProviderError(RuntimeError):
 def _backfill_error_details(error):
     """Return bounded diagnostics without persisting credentials or URLs."""
     message = " ".join(str(error).split())
-    # Provider errors are intentionally reduced to their safe, stable reason.
-    if isinstance(error, MarketDataProviderError):
-        message = message.split("?", 1)[0]
-    else:
-        message = message[:180]
+    message = re.sub(r"https?://\\S+", "[URL_REDACTED]", message)
+    message = re.sub(
+        r"(?i)\\b(api[_-]?key|token|secret|authorization)\\b"
+        r"\\s*[:=]\\s*['\\\"]?[^,\\s'\\\"]+",
+        r"\\1=[REDACTED]",
+        message,
+    )
+    message = re.sub(
+        r"(?i)\\bBearer\\s+\\S+", "Bearer [REDACTED]", message
+    )
+    message = message[:180]
     return {
         "last_error": f"{type(error).__name__}: {message}"[:240],
         "last_error_at": datetime.now(timezone.utc).isoformat(),
