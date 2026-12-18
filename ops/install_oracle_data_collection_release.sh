@@ -145,13 +145,7 @@ RELEASE_CREATED=1
 rmdir -- "$STAGING"
 STAGING=""
 
-install -m 600 -- "$ENV_SOURCE" "$RELEASE_PATH/.env"
-mkdir -p "$RELEASE_PATH/data"
-cp -R -- "$DATA_SOURCE"/. "$RELEASE_PATH/data"/
-find "$RELEASE_PATH/data" -type d -exec chmod 700 {} +
-find "$RELEASE_PATH/data" -type f -exec chmod 600 {} +
-chmod 700 "$RELEASE_PATH/data"
-chmod 600 "$RELEASE_PATH/.env"
+# Do not copy secrets or production data into the test environment.
 chown -R ubuntu:ubuntu "$RELEASE_PATH"
 
 printf '\n========== CREAR ENTORNO PYTHON ==========\n'
@@ -163,10 +157,36 @@ python -m pip install --no-input -r requirements.txt
 python -m pip check
 python -m compileall -q agents config main.py ops
 
-# Environment values override any legacy switches in .env.
+# Match CI's safe environment. No .env secrets or user data are present during tests.
+export LIVE_TRADING_ENABLED=false
+export GAT_LIVE_TRADING_ENABLED=false
+export PAPER_TRADING_ENABLED=false
+export GAT_PAPER_TRADING_ENABLED=false
+export GAT_LISTENER_ENABLED=false
+export GAT_GROK_SCOUT_ENABLED=false
+export GAT_LLM_ENABLED=false
+export GAT_WALLET_INTELLIGENCE_ENABLED=false
+
+printf '\n========== PRUEBAS COMPLETAS (SIN .ENV NI DATOS REALES) ==========\n'
+python -m pytest -q
+
+# Clean test artifacts, then stage the private runtime configuration and user data.
+rm -rf -- "$RELEASE_PATH/data"
+mkdir -p "$RELEASE_PATH/data"
+install -m 600 -- "$ENV_SOURCE" "$RELEASE_PATH/.env"
+cp -R -- "$DATA_SOURCE"/. "$RELEASE_PATH/data"/
+find "$RELEASE_PATH/data" -type d -exec chmod 700 {} +
+find "$RELEASE_PATH/data" -type f -exec chmod 600 {} +
+chmod 700 "$RELEASE_PATH/data"
+chown -R ubuntu:ubuntu "$RELEASE_PATH/data"
+
+# Runtime profile: periodic pipeline cycles, observation-only Listener and BI collectors.
 export GAT_LISTENER_ENABLED=true
 export GAT_BI_LISTENER_INCUBATOR_ENABLED=true
 export GAT_LISTENER_FEEDS_PIPELINE=false
+export GAT_CYCLE_INTERVAL_SECONDS=300
+export GAT_BI_LISTENER_INCUBATOR_INTERVAL_SECONDS=60
+export GAT_BI_MARKET_DATA_INTERVAL_SECONDS=300
 export LIVE_TRADING_ENABLED=false
 export GAT_LIVE_TRADING_ENABLED=false
 export PAPER_TRADING_ENABLED=false
@@ -204,6 +224,7 @@ if rpc.scheme != "https" or rpc.hostname != "mainnet.global.z2.helius-rpc.com":
     raise SystemExit("SOLANA_RPC_ENDPOINT: NOT_Z2_HELIUS")
 if parse_qs(rpc.query, keep_blank_values=True).get("api-key") != [helius_key.strip()]:
     raise SystemExit("SOLANA_RPC_API_KEY: MISMATCH")
+
 checks = {
     "GAT_LISTENER_ENABLED": settings.GAT_LISTENER_ENABLED is True,
     "GAT_LISTENER_FEEDS_PIPELINE": settings.GAT_LISTENER_FEEDS_PIPELINE is False,
@@ -230,16 +251,14 @@ ws = resolve_websocket_endpoint(
 )
 if urlsplit(ws).scheme != "wss":
     raise SystemExit("SOLANA_WS_ENDPOINT: INVALID")
-print("SOLANA_RPC: CONFIGURED")
+print("HELIUS_KEY_FINGERPRINT: MATCH")
+print("SOLANA_RPC_ENDPOINT: Z2")
 print("SOLANA_WS_ENDPOINT: VALID_WSS")
 PY
 
 printf '\n========== PREFLIGHT HELIUS READ-ONLY ==========\n'
 python -m ops.helius_rpc_preflight
 python -m ops.helius_rpc_preflight --check-network
-
-printf '\n========== PRUEBAS COMPLETAS ==========\n'
-python -m pytest -q
 
 printf '\n========== RELEASE PREPARADO; SERVICIO SIN ACTIVAR ==========\n'
 printf 'ORACLE_RELEASE_ID=%s\n' "$RELEASE_ID"

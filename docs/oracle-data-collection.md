@@ -25,7 +25,7 @@ El instalador ops/install_oracle_data_collection_release.sh:
 3. Crea un backup de /opt/gat/app/data.
 4. Extrae en una release nueva bajo /opt/gat/releases/<id>.
 5. Copia el .env privado y los datos al release; no cambia /opt/gat/app.
-6. Crea el virtualenv, instala dependencias, ejecuta pip check, compileall, validación de configuración y la suite completa de tests.
+6. Crea el virtualenv, instala dependencias y ejecuta pip check/compileall; corre la suite completa con data/ vacío y sin .env, limpia artefactos de prueba y solo después copia .env y los datos respaldados.
 7. No instala, habilita ni inicia unidades systemd.
 
 No usar ops/install_oracle_release.sh para esta operación: ese instalador ejecuta un smoke test PAPER de un ciclo y un preflight Grok.

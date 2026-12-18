@@ -48,6 +48,10 @@ def test_installer_never_runs_paper_grok_or_starts_services():
         "ops.helius_rpc_preflight --check-network",
     ):
         assert marker in source
+    assert source.index("python -m pytest -q") < source.index('cp -R -- "$DATA_SOURCE"')
+    assert source.index("python -m pytest -q") < source.index('install -m 600 -- "$ENV_SOURCE"')
+    assert "PRUEBAS COMPLETAS (SIN .ENV NI DATOS REALES)" in source
+    assert "rm -rf -- \"$RELEASE_PATH/data\"" in source
 
 
 def test_systemd_data_collection_unit_is_continuous_and_read_only():
