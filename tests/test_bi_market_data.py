@@ -2433,3 +2433,74 @@ def test_backfill_clears_stale_error_after_valid_empty_page(
     assert entry["next_cursor"] is None
     assert "last_error" not in entry
     assert "last_error_at" not in entry
+
+
+def test_backfill_persists_real_gecko_http_400(
+    tmp_path, monkeypatch
+):
+    history_file, output_file, state_file = _single_mint_backfill_fixture(
+        tmp_path
+    )
+    monkeypatch.setattr(
+        market.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+    monkeypatch.setattr(
+        market, "_respect_gecko_rate_limit", lambda: None
+    )
+    monkeypatch.setattr(market.time, "sleep", lambda _: None)
+    monkeypatch.setattr(market, "GECKO_MAX_RETRIES", 0)
+    monkeypatch.setattr(
+        market.requests, "get",
+        lambda *args, **kwargs: FakeResponse(400),
+    )
+
+    market.collect_pending_market_data(
+        history_path=history_file,
+        output_path=output_file,
+        max_requests=2,
+        now=datetime.fromtimestamp(2000, timezone.utc),
+        state_path=state_file,
+    )
+
+    key = market._backfill_entry_key(MINT, POOL, "minute", 5)
+    entry = market.load_backfill_state(state_file)["entries"][key]
+    assert entry["status"] == "PROVIDER_ERROR"
+    assert entry["last_error"] == (
+        "MarketDataProviderError: GeckoTerminal HTTP 400"
+    )
+
+
+def test_backfill_persists_real_gecko_transport_failure(
+    tmp_path, monkeypatch
+):
+    history_file, output_file, state_file = _single_mint_backfill_fixture(
+        tmp_path
+    )
+    monkeypatch.setattr(
+        market.settings, "BI_MARKET_DATA_ENABLED", True
+    )
+    monkeypatch.setattr(
+        market, "_respect_gecko_rate_limit", lambda: None
+    )
+    monkeypatch.setattr(market.time, "sleep", lambda _: None)
+    monkeypatch.setattr(market, "GECKO_MAX_RETRIES", 0)
+
+    def fail_request(*args, **kwargs):
+        raise market.requests.ConnectionError("simulated network outage")
+
+    monkeypatch.setattr(market.requests, "get", fail_request)
+
+    market.collect_pending_market_data(
+        history_path=history_file,
+        output_path=output_file,
+        max_requests=2,
+        now=datetime.fromtimestamp(2000, timezone.utc),
+        state_path=state_file,
+    )
+
+    key = market._backfill_entry_key(MINT, POOL, "minute", 5)
+    entry = market.load_backfill_state(state_file)["entries"][key]
+    assert entry["status"] == "PROVIDER_ERROR"
+    assert entry["last_error"] == (
+        "MarketDataProviderError: GeckoTerminal transport failure"
+    )
