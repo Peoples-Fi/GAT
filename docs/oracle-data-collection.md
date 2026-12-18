@@ -61,3 +61,5 @@ No copiar claves a scripts, comandos ni logs. El servicio no recibe permisos de 
 ## Verificación operativa posterior a la instalación
 
 Antes de instalar o activar systemd, comprobar la configuración efectiva de la release: `GAT_LISTENER_ENABLED=true`, `GAT_BI_LISTENER_INCUBATOR_ENABLED=true`, `GAT_LISTENER_FEEDS_PIPELINE=false`, ciclos periódicos de 300 segundos, incubadora cada 60 segundos, BI Market Data y Outcome Labels activos, y Grok/PAPER/LIVE desactivados. Validar también que la unidad use únicamente `ReadWritePaths=/opt/gat/releases/<id>/data`. No habilitar ni iniciar el servicio como parte del instalador.
+
+El instalador valida el host Z2 de Helius, la huella de la API key y ejecuta exactamente una consulta getHealth de solo lectura antes de dejar la release preparada.
