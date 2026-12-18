@@ -16,7 +16,11 @@ command -v tar >/dev/null 2>&1 || fail "tar no está disponible."
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ZIP_INPUT="${1:-}"
 SHA_INPUT="${2:-$SCRIPT_DIR/SHA256SUMS}"
-ENV_INPUT="${GAT_ENV_SOURCE:-/opt/gat/releases/e0a085574db2/.env}"
+# Resolve a relative manifest next to the installer when the caller's CWD differs.
+if [[ "$SHA_INPUT" != /* && ! -e "$SHA_INPUT" && -e "$SCRIPT_DIR/$SHA_INPUT" ]]; then
+    SHA_INPUT="$SCRIPT_DIR/$SHA_INPUT"
+fi
+ENV_INPUT="${GAT_ENV_SOURCE:-/opt/gat/releases/c6ab088ca345/.env}"
 DATA_INPUT="${GAT_DATA_SOURCE:-/opt/gat/app/data}"
 RELEASE_BASE="/opt/gat/releases"
 BACKUP_DIR="/opt/gat/backups"
@@ -30,12 +34,48 @@ if [[ -z "$ZIP_INPUT" ]]; then
 fi
 
 [[ -f "$ZIP_INPUT" && ! -L "$ZIP_INPUT" ]] || fail "ZIP no válido."
-[[ -f "$SHA_INPUT" && ! -L "$SHA_INPUT" ]] || fail "SHA256SUMS no válido."
+[[ -f "$SHA_INPUT" && ! -L "$SHA_INPUT" ]] || fail "SHA256SUMS no válido: no existe como archivo regular en la ruta indicada."
 [[ -f "$ENV_INPUT" && ! -L "$ENV_INPUT" ]] || fail "No existe el .env privado de origen."
 [[ -d "$DATA_INPUT" && ! -L "$DATA_INPUT" ]] || fail "No existe el directorio de datos de origen."
 [[ "$(stat -c '%a' "$ENV_INPUT")" == "600" ]] || fail "El .env de origen debe tener permisos 600."
 [[ "$(stat -c '%U' "$ENV_INPUT")" == "ubuntu" ]] || fail "El .env de origen debe pertenecer a ubuntu."
 [[ -z "$(find "$DATA_INPUT" -type l -print -quit)" ]] || fail "Los datos contienen enlaces simbólicos."
+
+# Validate the private credential source before creating backups or releases.
+python3.12 - "$ENV_INPUT" <<'PY'
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import hashlib
+import sys
+
+path = Path(sys.argv[1])
+values = {}
+for raw in path.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    if line.startswith("export "):
+        line = line[7:].lstrip()
+    name, sep, value = line.partition("=")
+    if not sep:
+        continue
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\\"":
+        value = value[1:-1]
+    values[name.strip()] = value
+
+key = values.get("HELIUS_API_KEY", "").strip()
+rpc = values.get("SOLANA_RPC_URL", "").strip()
+if not key or hashlib.sha256(key.encode()).hexdigest()[:12] != "39e57aa038b5":
+    raise SystemExit("ENV_SOURCE_HELIUS_KEY: INVALID")
+parsed = urlsplit(rpc)
+if parsed.scheme != "https" or parsed.hostname != "mainnet.global.z2.helius-rpc.com":
+    raise SystemExit("ENV_SOURCE_RPC: NOT_Z2")
+if parse_qs(parsed.query, keep_blank_values=True).get("api-key") != [key]:
+    raise SystemExit("ENV_SOURCE_RPC_KEY: MISMATCH")
+print("ENV_SOURCE_HELIUS: VALID")
+print("ENV_SOURCE_RPC: Z2")
+PY
 
 ZIP_PATH="$(realpath -- "$ZIP_INPUT")"
 SHA_FILE="$(realpath -- "$SHA_INPUT")"
