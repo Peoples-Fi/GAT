@@ -20,13 +20,14 @@ Los ciclos normales siguen el intervalo periódico GAT_CYCLE_INTERVAL_SECONDS (p
 
 El instalador ops/install_oracle_data_collection_release.sh:
 
-1. Comprueba SHA-256, raíz del ZIP, rutas, enlaces simbólicos y archivos privados.
-2. Rechaza sobrescribir una release existente.
-3. Crea un backup de /opt/gat/app/data.
-4. Extrae en una release nueva bajo /opt/gat/releases/<id>.
-5. Copia el .env privado y los datos al release; no cambia /opt/gat/app.
-6. Crea el virtualenv, instala dependencias y ejecuta pip check/compileall; corre la suite completa con data/ vacío y sin .env, limpia artefactos de prueba y solo después copia .env y los datos respaldados.
-7. No instala, habilita ni inicia unidades systemd.
+1. Comprueba SHA-256, resuelve `SHA256SUMS` relativo al directorio del instalador, valida raíz del ZIP, rutas, enlaces simbólicos y archivos privados.
+2. Valida antes del backup el `.env` de `/opt/gat/releases/c6ab088ca345/.env`: propietario/permisos, huella Helius esperada y coincidencia de clave con el RPC Z2.
+3. Rechaza sobrescribir una release existente.
+4. Crea un backup de /opt/gat/app/data.
+5. Extrae en una release nueva bajo /opt/gat/releases/<id>.
+6. Copia el .env privado y los datos al release; no cambia /opt/gat/app.
+7. Crea el virtualenv, instala dependencias y ejecuta pip check/compileall; corre la suite completa con data/ vacío y sin .env, limpia artefactos de prueba y solo después copia .env y los datos respaldados.
+8. No instala, habilita ni inicia unidades systemd.
 
 No usar ops/install_oracle_release.sh para esta operación: ese instalador ejecuta un smoke test PAPER de un ciclo y un preflight Grok.
 

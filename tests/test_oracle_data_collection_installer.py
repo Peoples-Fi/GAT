@@ -123,3 +123,19 @@ def test_systemd_data_collection_unit_is_continuous_and_read_only():
         assert marker in source
     assert "systemctl enable" not in source
     assert "systemctl start" not in source
+
+def test_installer_uses_verified_helius_env_and_validates_it_before_backup():
+    source = INSTALLER.read_text(encoding="utf-8")
+    assert 'ENV_INPUT="${GAT_ENV_SOURCE:-/opt/gat/releases/c6ab088ca345/.env}"' in source
+    assert 'ENV_SOURCE_HELIUS_KEY: INVALID' in source
+    assert 'ENV_SOURCE_RPC: NOT_Z2' in source
+    assert 'ENV_SOURCE_RPC_KEY: MISMATCH' in source
+    assert source.index("ENV_SOURCE_HELIUS: VALID") < source.index("RESPALDAR DATOS EXISTENTES")
+
+
+def test_installer_resolves_relative_sha_manifest_from_installer_directory():
+    source = INSTALLER.read_text(encoding="utf-8")
+    assert 'if [[ "$SHA_INPUT" != /* && ! -e "$SHA_INPUT" && -e "$SCRIPT_DIR/$SHA_INPUT" ]]; then' in source
+    assert 'SHA_INPUT="$SCRIPT_DIR/$SHA_INPUT"' in source
+    assert "no existe como archivo regular en la ruta indicada" in source
+
