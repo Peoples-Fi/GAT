@@ -1,0 +1,76 @@
+[Unit]
+Description=GAT periodic BI data collection and read-only Solana Listener (release %i)
+Documentation=https://github.com/Peoples-Fi/GAT
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/opt/gat/releases/%i/.venv/bin/python
+ConditionPathExists=/opt/gat/releases/%i/.env
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/gat/releases/%i
+UMask=0077
+
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=GAT_LISTENER_ENABLED=true
+Environment=GAT_BI_LISTENER_INCUBATOR_ENABLED=true
+Environment=GAT_LISTENER_FEEDS_PIPELINE=false
+Environment=GAT_CYCLE_INTERVAL_SECONDS=300
+Environment=GAT_BI_LISTENER_INCUBATOR_INTERVAL_SECONDS=60
+Environment=GAT_BI_MARKET_DATA_INTERVAL_SECONDS=300
+Environment=LIVE_TRADING_ENABLED=false
+Environment=GAT_LIVE_TRADING_ENABLED=false
+Environment=PAPER_TRADING_ENABLED=false
+Environment=GAT_PAPER_TRADING_ENABLED=false
+Environment=GAT_LLM_ENABLED=false
+Environment=GAT_LLM_TOOLS_ENABLED=false
+Environment=GAT_GROK_DIRECTOR_ENABLED=false
+Environment=GAT_GROK_SCOUT_ENABLED=false
+Environment=GAT_WALLET_INTELLIGENCE_ENABLED=false
+Environment=GAT_BI_MARKET_DATA_ENABLED=true
+Environment=GAT_BI_OUTCOME_LABELS_ENABLED=true
+Environment=GAT_BI_MODEL_TRAINING_ENABLED=false
+Environment=GAT_BI_DISCOVERY_REWEIGHTING_ENABLED=false
+
+ExecStartPre=/usr/bin/test -x /opt/gat/releases/%i/.venv/bin/python
+ExecStartPre=/usr/bin/test -f /opt/gat/releases/%i/.env
+ExecStartPre=/opt/gat/releases/%i/.venv/bin/python -c "from urllib.parse import urlsplit; from config import settings; from agents import executor; from agents.listener import resolve_websocket_endpoint; from ops.bi_listener_incubator_service import _validate_configuration; _validate_configuration(settings); assert urlsplit(settings.SOLANA_RPC_URL).hostname == \"mainnet.global.z2.helius-rpc.com\"; assert bool(settings.HELIUS_API_KEY); assert settings.BI_MARKET_DATA_ENABLED is True; assert settings.BI_OUTCOME_LABELS_ENABLED is True; assert settings.BI_MODEL_TRAINING_ENABLED is False; assert settings.BI_DISCOVERY_REWEIGHTING_ENABLED is False; assert settings.GAT_LLM_ENABLED is False; assert settings.GAT_GROK_DIRECTOR_ENABLED is False; assert settings.GAT_GROK_SCOUT_ENABLED is False; assert settings.PAPER_TRADING_ENABLED is False; assert executor.LIVE_TRADING_ENABLED is False; resolve_websocket_endpoint(rpc_url=settings.SOLANA_RPC_URL, ws_url=settings.SOLANA_WS_URL or None)"
+ExecStart=/opt/gat/releases/%i/.venv/bin/python -m main
+
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=90s
+TimeoutStopSec=120s
+KillSignal=SIGINT
+SendSIGKILL=yes
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/opt/gat/releases/%i/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gat-data-collection-%i
+
+[Install]
+WantedBy=multi-user.target

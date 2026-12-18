@@ -1,0 +1,101 @@
+name: GAT Oracle Data Collection Release
+
+on:
+  push:
+    branches:
+      - "automation/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gat-oracle-data-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Audit and package read-only data collection release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact source revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Audit tracked release contents and installer syntax
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python - <<'PY'
+          import subprocess
+          import sys
+
+          paths = subprocess.check_output(
+              ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+              text=True,
+          ).splitlines()
+          forbidden = []
+          for path in paths:
+              parts = path.split("/")
+              name = parts[-1].lower()
+              if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+                  forbidden.append(path)
+              if any(part.startswith(".venv") for part in parts):
+                  forbidden.append(path)
+              if name.endswith((".pem", ".key", ".p12", ".pfx", ".sqlite", ".db")):
+                  forbidden.append(path)
+              if path.startswith("data/") and path != "data/.gitkeep":
+                  forbidden.append(path)
+
+          required = [
+              "main.py",
+              "requirements.txt",
+              "agents/listener.py",
+              "agents/bi_listener_incubator.py",
+              "ops/bi_listener_incubator_service.py",
+              "ops/install_oracle_data_collection_release.sh",
+              "ops/systemd/gat-data-collection@.service",
+              "tests/test_oracle_data_collection_installer.py",
+              "docs/oracle-data-collection.md",
+          ]
+          missing = [path for path in required if path not in paths]
+          print(f"TRACKED_FILES: {len(paths)}")
+          print(f"FORBIDDEN_FILES: {len(set(forbidden))}")
+          print(f"REQUIRED_FILES: {'OK' if not missing else ','.join(missing)}")
+          if forbidden or missing:
+              for path in sorted(set(forbidden)):
+                  print(f"FORBIDDEN: {path}")
+              sys.exit("Release audit failed.")
+          PY
+          bash -n ops/install_oracle_data_collection_release.sh
+
+      - name: Build archive and SHA-256 manifest
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          ZIP="gat-oracle-data-collection-source-${SHORT_SHA}.zip"
+          git archive --format=zip --prefix="gat-${SHORT_SHA}/" --output="$ZIP" "$GITHUB_SHA"
+          cp ops/install_oracle_data_collection_release.sh ./install_oracle_data_collection_release.sh
+          unzip -t "$ZIP"
+          if unzip -Z1 "$ZIP" | grep -E '(^|/)(\.env$|\.venv[^/]*|data/[^/]+\.(json|jsonl)|[^/]+\.(pem|key|p12|pfx|sqlite|db)$)' ; then
+            echo "Forbidden content found in archive."
+            exit 1
+          fi
+          sha256sum "$ZIP" install_oracle_data_collection_release.sh | tee SHA256SUMS
+          printf 'COMMIT=%s\nARCHIVE=%s\n' "$GITHUB_SHA" "$ZIP" > RELEASE_MANIFEST.txt
+          cat RELEASE_MANIFEST.txt
+
+      - name: Upload data collection release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gat-oracle-data-collection-${{ github.sha }}
+          path: |
+            gat-oracle-data-collection-source-*.zip
+            install_oracle_data_collection_release.sh
+            SHA256SUMS
+            RELEASE_MANIFEST.txt
+          if-no-files-found: error
+          retention-days: 30

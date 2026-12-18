@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **Fase 0 — recolección Oracle:** agrega un servicio continuo que ejecuta SCOUT en ciclos periódicos y mantiene Listener/incubadora, BI Market Data y Outcome Labels activos en modo observacional. Los eventos Listener no disparan ciclos extra; Grok, PAPER, LIVE, entrenamiento y reponderación permanecen desactivados. El nuevo instalador crea una release aislada, respalda datos y no activa servicios.
 - **T0 — Listener desacoplado:** `GAT_LISTENER_FEEDS_PIPELINE` conserva el comportamiento actual por defecto; al configurarse en `false`, los eventos solo alimentan la incubadora y los ciclos del pipeline permanecen periódicos.
 
 ## 1.2.0 — 2026-12-16
