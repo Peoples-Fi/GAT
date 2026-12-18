@@ -107,10 +107,10 @@ with ZipFile(sys.argv[1]) as archive:
     if missing:
         raise SystemExit("Archivos obligatorios ausentes: " + ", ".join(missing))
 
-    print(f"ARCHIVE_ROOT: {root}")
-    print(f"ARCHIVE_FILES: {len(names)}")
-    print("PRIVATE_CONTENT: NONE")
-    print("REQUIRED_FILES: OK")
+    print(f"ARCHIVE_ROOT: {root}", file=sys.stderr)
+    print(f"ARCHIVE_FILES: {len(names)}", file=sys.stderr)
+    print("PRIVATE_CONTENT: NONE", file=sys.stderr)
+    print("REQUIRED_FILES: OK", file=sys.stderr)
     print(root)
 PY
 )" || fail "La validación estructural del ZIP falló."
