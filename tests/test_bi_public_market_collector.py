@@ -229,7 +229,7 @@ def test_expired_window_is_marked_complete_only_with_recent_coverage(tmp_path):
         for observed_at in sample_times
     ]
     (tmp_path / "bi_public_market_observations.jsonl").write_text(
-        "".join(json.dumps(row) + "\\n" for row in observations)
+        "".join(json.dumps(row) + "\n" for row in observations)
     )
     session = FakeSession([])
     collector = PublicMarketCollector(
