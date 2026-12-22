@@ -510,24 +510,73 @@ class PublicMarketCollector:
         }
 
     def _finish_expired_windows(self, now: datetime) -> int:
-        changed = 0
-        for record in self.state["launches"].values():
+        """Close only windows whose persisted same-pool observations cover every gap."""
+        due = {}
+        for mint, record in self.state["launches"].items():
             if record.get("status") != "TRACKING":
                 continue
             window_end = _parse_time(record.get("window_end_at"))
-            last_observed = _parse_time(record.get("last_observed_at"))
-            if window_end is None or now < window_end:
+            first_at = _parse_time(record.get("first_market_observation_at"))
+            if window_end is None or first_at is None or now < window_end:
                 continue
-            coverage_ok = (
-                last_observed is not None
-                and (window_end - last_observed).total_seconds()
-                <= self.coverage_max_gap
-                and int(record.get("snapshot_count", 0)) >= 4
-            )
-            record["status"] = (
-                "WINDOW_COMPLETE" if coverage_ok else "WINDOW_INCOMPLETE"
-            )
-            record["last_status"] = record["status"]
+            pair = record.get("pair_address")
+            if isinstance(pair, str) and pair.strip():
+                due[mint] = {
+                    "record": record,
+                    "first_at": first_at,
+                    "window_end": window_end,
+                    "pair": pair,
+                    "timestamps": set(),
+                    "readable": False,
+                }
+
+        if not due:
+            return 0
+
+        try:
+            with self.observations_file.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(item, dict):
+                        continue
+                    target = due.get(item.get("mint"))
+                    if target is None or item.get("pair_address") != target["pair"]:
+                        continue
+                    observed_at = _parse_time(item.get("observed_at"))
+                    if observed_at is None:
+                        continue
+                    if target["first_at"] <= observed_at <= target["window_end"]:
+                        target["timestamps"].add(observed_at)
+            for target in due.values():
+                target["readable"] = True
+        except OSError:
+            LOGGER.error("Could not read public observations; closing windows as incomplete.")
+
+        changed = 0
+        for target in due.values():
+            timestamps = sorted(target["timestamps"])
+            complete = target["readable"] and len(timestamps) >= 4
+            if complete:
+                complete = timestamps[0] == target["first_at"]
+            if complete:
+                complete = (
+                    (target["window_end"] - timestamps[-1]).total_seconds()
+                    <= self.coverage_max_gap
+                )
+            if complete:
+                complete = all(
+                    (right - left).total_seconds() <= self.coverage_max_gap
+                    for left, right in zip(timestamps, timestamps[1:])
+                )
+            status = "WINDOW_COMPLETE" if complete else "WINDOW_INCOMPLETE"
+            target["record"]["status"] = status
+            target["record"]["last_status"] = status
+            target["record"]["verified_observation_count"] = len(timestamps)
             changed += 1
         return changed
 
