@@ -12,6 +12,7 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/gat/releases/%i
 Environment=GAT_PUBLIC_MARKET_DATA_DIR=/opt/gat/releases/%i/data
+Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=GAT_PUBLIC_MARKET_DISCOVERY_INTERVAL_SECONDS=60
 Environment=GAT_PUBLIC_MARKET_SNAPSHOT_INTERVAL_SECONDS=60
 Environment=GAT_PUBLIC_MARKET_MAX_TRACKED_MINTS=60
