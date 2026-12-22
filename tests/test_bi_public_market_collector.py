@@ -70,6 +70,7 @@ def discovery_responses(mint=MINT):
         }]),
         FakeResponse([]),
         FakeResponse([]),
+        FakeResponse([]),
     ]
 
 
@@ -87,7 +88,7 @@ def test_discovers_solana_token_and_saves_first_market_snapshot(tmp_path):
     assert result["status"] == "COMPLETED"
     assert result["discovery"]["new_mints"] == 1
     assert result["snapshot"]["snapshots_added"] == 1
-    assert len(session.calls) == 4
+    assert len(session.calls) == 5
 
     registry = json.loads(
         (tmp_path / "bi_public_market_registry.json").read_text()
