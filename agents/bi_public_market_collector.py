@@ -186,7 +186,7 @@ class PublicMarketCollector:
             "GAT_PUBLIC_MARKET_MAX_TRACKED_MINTS", 60, 1, 300
         )
         self.max_total_mints = _env_int(
-            "GAT_PUBLIC_MARKET_MAX_TOTAL_MINTS", 60, 1, 1000
+            "GAT_PUBLIC_MARKET_MAX_TOTAL_MINTS", 180, 1, 1000
         )
         self.max_new_mints_per_poll = _env_int(
             "GAT_PUBLIC_MARKET_MAX_NEW_MINTS_PER_POLL", 10, 1, 100
