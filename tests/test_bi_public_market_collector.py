@@ -184,6 +184,7 @@ def test_expired_window_is_marked_complete_only_with_recent_coverage(tmp_path):
         "updated_at": BASE.isoformat(),
         "feed_last_polled_at": {
             "DEXSCREENER_TOKEN_PROFILE": BASE.isoformat(),
+            "DEXSCREENER_COMMUNITY_TAKEOVER": BASE.isoformat(),
             "DEXSCREENER_TOKEN_BOOST_LATEST": BASE.isoformat(),
             "DEXSCREENER_TOKEN_BOOST_TOP": BASE.isoformat(),
         },
@@ -215,6 +216,21 @@ def test_expired_window_is_marked_complete_only_with_recent_coverage(tmp_path):
     (tmp_path / "bi_public_market_registry.json").write_text(
         json.dumps(registry)
     )
+    first_at = BASE - timedelta(hours=24)
+    sample_times = [
+        first_at + timedelta(hours=hour) for hour in range(24)
+    ] + [BASE - timedelta(minutes=2)]
+    observations = [
+        {
+            "mint": MINT,
+            "pair_address": "POOL_A",
+            "observed_at": observed_at.isoformat(),
+        }
+        for observed_at in sample_times
+    ]
+    (tmp_path / "bi_public_market_observations.jsonl").write_text(
+        "".join(json.dumps(row) + "\\n" for row in observations)
+    )
     session = FakeSession([])
     collector = PublicMarketCollector(
         tmp_path, session=session, now_fn=lambda: BASE
@@ -227,6 +243,67 @@ def test_expired_window_is_marked_complete_only_with_recent_coverage(tmp_path):
     )
     assert saved["launches"][MINT]["status"] == "WINDOW_COMPLETE"
     assert not session.calls
+
+
+def test_expired_window_rejects_large_internal_observation_gap(tmp_path):
+    registry = {
+        "schema_version": 1,
+        "updated_at": BASE.isoformat(),
+        "feed_last_polled_at": {
+            "DEXSCREENER_TOKEN_PROFILE": BASE.isoformat(),
+            "DEXSCREENER_COMMUNITY_TAKEOVER": BASE.isoformat(),
+            "DEXSCREENER_TOKEN_BOOST_LATEST": BASE.isoformat(),
+            "DEXSCREENER_TOKEN_BOOST_TOP": BASE.isoformat(),
+        },
+        "cooldown_until": None,
+        "launches": {
+            MINT: {
+                "schema_version": 1,
+                "mint": MINT,
+                "status": "TRACKING",
+                "first_discovered_at": (BASE - timedelta(hours=24)).isoformat(),
+                "first_market_observation_at": (
+                    BASE - timedelta(hours=24)
+                ).isoformat(),
+                "window_end_at": BASE.isoformat(),
+                "pair_address": "POOL_A",
+                "pair_created_at": None,
+                "discovery_sources": ["DEXSCREENER_TOKEN_PROFILE"],
+                "initial_attempts": 0,
+                "snapshot_count": 5,
+                "missing_snapshot_count": 0,
+                "last_observed_at": (
+                    BASE - timedelta(minutes=2)
+                ).isoformat(),
+                "next_snapshot_at": BASE.isoformat(),
+                "last_status": "SNAPSHOT_SAVED",
+            }
+        },
+    }
+    (tmp_path / "bi_public_market_registry.json").write_text(json.dumps(registry))
+    sample_times = [
+        BASE - timedelta(hours=24),
+        BASE - timedelta(hours=18),
+        BASE - timedelta(hours=12),
+        BASE - timedelta(hours=6),
+        BASE - timedelta(minutes=2),
+    ]
+    observations = [
+        {"mint": MINT, "pair_address": "POOL_A", "observed_at": at.isoformat()}
+        for at in sample_times
+    ]
+    (tmp_path / "bi_public_market_observations.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in observations)
+    )
+    collector = PublicMarketCollector(
+        tmp_path, session=FakeSession([]), now_fn=lambda: BASE
+    )
+
+    collector.run_once()
+
+    saved = json.loads((tmp_path / "bi_public_market_registry.json").read_text())
+    assert saved["launches"][MINT]["status"] == "WINDOW_INCOMPLETE"
+    assert saved["launches"][MINT]["verified_observation_count"] == 5
 
 
 def test_invalid_registry_fails_closed(tmp_path):
