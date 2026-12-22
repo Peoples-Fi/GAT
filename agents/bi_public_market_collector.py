@@ -13,7 +13,6 @@ import math
 import os
 import re
 import tempfile
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -26,6 +25,7 @@ LOGGER = logging.getLogger("gat.bi_public_market_collector")
 DEX_BASE_URL = "https://api.dexscreener.com"
 DISCOVERY_FEEDS = (
     ("/token-profiles/latest/v1", "DEXSCREENER_TOKEN_PROFILE", 60),
+    ("/community-takeovers/latest/v1", "DEXSCREENER_COMMUNITY_TAKEOVER", 60),
     ("/token-boosts/latest/v1", "DEXSCREENER_TOKEN_BOOST_LATEST", 60),
     ("/token-boosts/top/v1", "DEXSCREENER_TOKEN_BOOST_TOP", 300),
 )
@@ -565,6 +565,12 @@ class PublicMarketCollector:
                         record.get("missing_snapshot_count", 0)
                     ) + 1
                     record["last_status"] = "PROVIDER_ERROR"
+                    if record.get("status") == "PENDING_INITIAL_SNAPSHOT":
+                        record["initial_attempts"] = int(
+                            record.get("initial_attempts", 0)
+                        ) + 1
+                        if record["initial_attempts"] >= self.max_initial_attempts:
+                            record["status"] = "NO_VALID_BASELINE"
                     record["next_snapshot_at"] = _iso(
                         now + timedelta(seconds=self.snapshot_interval)
                     )
