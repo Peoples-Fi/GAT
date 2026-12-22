@@ -1,0 +1,47 @@
+[Unit]
+Description=GAT Helius-independent public Solana market collector (release %i)
+Documentation=https://github.com/Peoples-Fi/GAT
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/gat/releases/%i
+Environment=GAT_PUBLIC_MARKET_DATA_DIR=/opt/gat/releases/%i/data
+Environment=GAT_PUBLIC_MARKET_DISCOVERY_INTERVAL_SECONDS=60
+Environment=GAT_PUBLIC_MARKET_SNAPSHOT_INTERVAL_SECONDS=60
+Environment=GAT_PUBLIC_MARKET_MAX_TRACKED_MINTS=60
+Environment=GAT_PUBLIC_MARKET_MAX_TOTAL_MINTS=60
+Environment=GAT_PUBLIC_MARKET_MAX_NEW_MINTS_PER_POLL=10
+Environment=GAT_PUBLIC_MARKET_BATCH_SIZE=30
+Environment=GAT_PUBLIC_MARKET_MAX_BATCH_REQUESTS_PER_POLL=3
+Environment=GAT_PUBLIC_MARKET_MAX_API_REQUESTS_PER_POLL=8
+Environment=GAT_PUBLIC_MARKET_COVERAGE_MAX_GAP_SECONDS=3600
+Environment=GAT_PUBLIC_MARKET_HTTP_TIMEOUT_SECONDS=12
+Environment=GAT_PUBLIC_MARKET_LOOP_SLEEP_SECONDS=5
+UMask=0077
+ExecStart=/opt/gat/releases/%i/.venv/bin/python -m agents.bi_public_market_collector
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/opt/gat/releases/%i/data
+
+[Install]
+WantedBy=multi-user.target
